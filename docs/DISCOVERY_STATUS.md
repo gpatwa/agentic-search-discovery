@@ -2,6 +2,22 @@
 
 Last updated 2026-11-06 from `origin/main` (PRs #73 to #107 are merged; no PR for Discovery is open). Owner decisions are recorded as the owner's selections from the options offered in the session; they are not infrastructure approvals. **Azure changes made on 2026-11-06 are listed in the next section; nothing else has been created, changed or deployed.**
 
+## Update 2026-11-29: CI, OIDC deploy, and the intent layer (PRs #1 to #18 in this repository)
+
+Written from `origin/main` at `b687ad7`. No PR is open; CI on main is green. The sections below this one are older and
+describe the monorepo era; where they disagree, this section wins. Component map: `docs/DISCOVERY_ARCHITECTURE.md`.
+
+| Area | State |
+|---|---|
+| Deploy | First OIDC deploy ran 2026-11-11 (API and web images `d95a10d`); web returns 401 behind the Entra wall, as expected. Deploy is manual dispatch only. Not re-checked since. |
+| Drift | Infra plan after that deploy reported "No changes" (2026-11-11). Deploy logs were scanned for secret values with a pattern search and none were found (pattern scan only). |
+| CI | `ubuntu-24.04` runners are pinned for the CI workflows (`ubuntu-latest` moved to 26.04, which has no Python 3.12.3). Deploy, infra and VM workflows still use `ubuntu-latest`. |
+| Intent layer | Typed rewrites, catalogue guardrail, head-query cache, telemetry, Azure chat provider (off by default), offline snapshot, snapshot serving in `/v1/search` (off unless `DISCOVERY_INTENT_SNAPSHOT_PATH` is set). Merged, not deployed. |
+| Live model runs | Offline only, owner-approved: `gpt-6-luna` on `compass-pilot-openai`, account key read into process memory, no role or cloud change. |
+| Evidence | Safety bars met except live latency (p95 9.8 s vs 1.5 s bar; the snapshot removes the model from the query path). Relevance: golden corpus +0.19 nDCG (tiny, hand-written); real ESCI 200 held-out queries +0.009 (95% CI -0.026 to +0.041), not distinguishable from zero; weight tuning on dev found nothing. Details in `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md`. |
+| ESCI data | Downloaded locally for a benchmark only (untracked scratch folder, never committed); data terms still unconfirmed by the owner. A bug it exposed (`splitlines()` on U+2028/U+0085) is fixed (PR #16). |
+| Open owner decisions | Whether to keep the intent layer at all given no measured gain; ESCI data terms; any README claim change beyond the model-use correction in this PR; deploying anything. |
+
 ## Update 2026-11-06: what changed in Azure and what ran
 
 The owner asked for all remaining work to be completed without further approval stops. These cloud changes were made under that instruction:

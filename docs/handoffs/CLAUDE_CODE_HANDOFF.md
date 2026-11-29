@@ -1,20 +1,39 @@
 # Claude Code Handoff: agentic-search-discovery
 
-Updated: 2026-11-10 (the day this repository was extracted from the monorepo `gpatwa/enterprise-agentic-rag`).
+Updated: 2026-11-29. Supersedes the 2026-11-10 extraction note (history is in `git log`).
 
-## Where this came from
+## Read first
 
-Extracted with `git filter-repo` (script: `scripts/separation/extract.sh` in the original repository; plan:
-`docs/REPO_SEPARATION_EXTRACTION_PLAN.md` there). History and paths are preserved. Product history before the extraction
-includes work on the sibling products' shared tooling.
+`CLAUDE.md` (rules), `docs/DISCOVERY_ARCHITECTURE.md` (components), `docs/DISCOVERY_STATUS.md` (top section is current),
+`docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md` (the intent-layer log with every number and its limits).
 
-## State
+## State (from `origin/main` at `b687ad7`, before this docs PR)
 
-- The deployed pilots are unchanged by the split: Azure resources, state keys and URLs did not move.
-- Open decisions that are the owner's: GitHub secrets for deploy workflows, any licence other than MIT, and the items listed
-  in `CLAUDE.md` as human gates.
-- Verified at extraction: the test command in `README.md` passes in a fresh clone of this repository.
+- No open PRs; CI on main green. Deploys are manual dispatch; the pilot last ran images `d95a10d` (2026-11-11). Not re-checked.
+- Intent layer merged and OFF by default: `intent_provider=none`, `DISCOVERY_INTENT_SNAPSHOT_PATH` unset, `no_model=True`.
+- Live model evidence: no measurable relevance gain on real ESCI (+0.009 nDCG@10, CI -0.026 to +0.041). Do not quote the
+  golden-corpus +0.19.
+- ESCI files are local and untracked in a session scratch folder (may be gone); data terms unconfirmed. Never commit them.
 
-## Next actions
+## Human gates still open (never infer approval)
 
-1. Read `CLAUDE.md`, then verify real state (`git status -sb`, `gh pr list`) and report; the owner decides what comes next.
+- Keep, change or retire the intent layer given the evidence.
+- ESCI data terms; any hosted use of ESCI.
+- README wording on model use (this PR corrects a stale sentence only; the owner reviews it).
+- Any deploy or cloud change; any serving use of model output; spend ceilings for live runs.
+
+## Gotchas learned
+
+- `ubuntu-latest` is Ubuntu 26.04; CI is pinned to `ubuntu-24.04`. Deploy, infra and VM workflows are not.
+- The Azure CLI identity gets 401 on Azure OpenAI (Owner has no data-plane role); evaluations used the account key in
+  process memory. Granting `Cognitive Services OpenAI User` is a cloud change that needs the owner's request.
+- The shared safety policy does not redact emails or phone numbers.
+- Never use `str.splitlines()` on product text (U+2028, U+0085).
+- Live evaluation scripts refuse to run without `--confirm-live` and read keys only from a named environment variable.
+
+## Next actions (owner chooses)
+
+1. Decide the fate of the intent layer; if kept, the untried levers are a score threshold, a different prompt, a larger
+   sample, and score-level fusion, each tuned on dev only.
+2. Re-check what is live in Azure before any deploy conversation.
+3. Confirm ESCI terms if the benchmark should continue.
