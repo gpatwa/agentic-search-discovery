@@ -1,0 +1,155 @@
+# Discovery architecture (component level)
+
+Written 2026-11-29 from `origin/main` at `b687ad7`. One-line descriptions of modules come from each module's own docstring;
+statements about behaviour come from code and tests I read or ran in the intent-layer work (marked "verified"). Modules I did
+not read beyond their docstring are listed but not described further. This is a map, not a design approval. The decision
+records are the ADRs in `docs/adr/`; this file does not replace them.
+
+Model use is optional and off by default (`no_model=True`). The only model call in the default code path is Azure OpenAI
+embeddings, and only when `embedding_provider=azure_openai`. The agentic capability is roadmap, not a feature.
+
+## 1. System context
+
+```
+ browser --(Entra sign-in wall, easy-auth)--> discovery-web (nginx, static React app)
+                                                  |  /api/discovery/*
+                                                  v
+                                           discovery-api (FastAPI)
+                                       /          |            \
+                         in-memory demo catalog   OpenSearch      Azure OpenAI embeddings
+                         (default, fake provider) (search VM)     (optional, billable)
+```
+
+| Piece | Where | Notes |
+|---|---|---|
+| `apps/discovery-web` | Azure Container App | Vite and React, served by nginx; calls the API under `/api/discovery` |
+| `services/discovery-api` | Azure Container App (internal ingress) | FastAPI; routes mounted at `/api/discovery`; `/health` is dependency-free |
+| OpenSearch | on-demand Linux VM (`search` NIC, subnet, NSG, nightly shutdown schedule) | Optional backend; the API falls back to the in-memory catalog if the cluster is unreachable |
+| Azure OpenAI | `compass-pilot-openai` (owned by the Compass pilot) | Embeddings today; the optional chat provider is off |
+| Blob storage | storage account with a `datasets` container | Product subsets and data; Entra auth only |
+| Identity | Entra app registrations, user-assigned identity for the apps, GitHub OIDC identities for deploy and infra | No stored secrets in CI |
+
+Infrastructure is Terraform in `infra/terraform/azure-discovery-pilot` (resources: container apps and environment, ACR, VNet
+and subnets, VM, storage, Log Analytics, budget, role assignments, app registrations) and `infra/terraform/github-repo`.
+Workflows: `ci-discovery` and `ci-gate` (lint, test, Docker builds, Terraform validate), `infra` (plan on PRs, apply on
+main, destroys need approval), `deploy-discovery-pilot-azure` (manual dispatch), `discovery-search-vm` (start and stop).
+After the last deploy, an Infra plan reported no drift (checked 2026-11-11).
+
+## 2. API surface (`app/routes`, mounted at `/api/discovery`)
+
+| Route module | Purpose |
+|---|---|
+| `search.py` | `POST /v1/search`: typed experience search over the catalog |
+| `products.py` | `POST /v1/products/search`: BM25 product search over the ESCI-style subset (needs the OpenSearch backend) |
+| `home.py` | Personalised home feed |
+| `interactions.py` | Interaction events, feedback, explanations |
+
+`security/auth.py` verifies Entra bearer tokens when `auth_enabled`, and makes the verified identity authoritative for the
+request. `app/main.py` wires the backend, embedder, auth verifier and the optional intent snapshot at startup.
+
+## 3. Search request path (`routes/search.py`)
+
+1. Bind identity, build the discovery context, compile eligibility (`policy/eligibility.py`, fail-closed on age, safety,
+   consent). A rejected context returns a typed error and no token.
+2. `query/parser.py` parses the query deterministically into text plus constraints (locale, device, age rating, genres,
+   themes), bounded by closed enums.
+3. Retrieval, one or more candidate sources (`search/lexical.py`, `search/vector.py`, or the OpenSearch retriever):
+   - `LocalSearchService` over the in-memory catalog; `OpenSearchSearchService` (`opensearch/service.py`) ranks through
+     OpenSearch and degrades to the local service on failure.
+   - Feature flags (`lexical`, `vector`, `hybrid`, `learned`, `llm`) pick sources; vector and hybrid need an embedder.
+4. **Optional intent suggestions** (section 4): up to 3 extra lexical sources, off unless a snapshot file is configured.
+5. Blocked IDs are removed from every source; `search/fusion.py` fuses sources (unique source names, per-request scope
+   checked).
+6. `ranking/router.py` routes the fused list through the bounded ranking stage; results are paged, an impression token is
+   issued, and a decision trace records each stage's outcome and the source names.
+
+Not on the search path today: the candidate orchestrator, learned ranker, pre-ranker, exploration and final re-rank modules
+exist under `candidates/` and `ranking/` with their own tests; I did not trace which routes use them in this pass.
+
+## 4. Intent layer (`app/intelligence`), the part added in November 2026
+
+Purpose: optionally turn a query into extra search phrases ("expansions" and typed "rewrites") without letting a model
+change meaning, identity or eligibility. Everything is behind the `IntentProvider` protocol. Verified by tests unless noted.
+
+| Module | Role |
+|---|---|
+| `intent.py` | `StructuredDiscoveryIntent` (strict, frozen, `extra=forbid`, version `imd-intent-v2`): parser-owned fields plus bounded `expansions` and typed `rewrites` (`synonym`, `broader`, `substitute`). No identity, tenant, safety or eligibility fields exist in it. |
+| `adapter.py` | `BoundedIntentAdapter`: treats provider output as untrusted; validates it; rejects any change to parser-owned meaning or caller catalog IDs; on timeout, miss or invalid output returns the deterministic intent with a reason (`model_off`, `provider_timeout`, `provider_miss`, `provider_invalid`). Includes `ScriptedIntentProvider` (fake) and the `IntentMiss` signal. |
+| `guardrail.py` | `CatalogVocabulary` and `apply_catalog_guardrail`: drop expansions and rewrites sharing no word with the catalogue vocabulary or the query. A lexical check, not a semantic one. |
+| `cache.py` | `CachedIntentProvider`: exact normalised-query cache with TTL and size bound, scoped by provider name and intent version; never stores failures, invalid output or caller catalog IDs; hits are re-validated by the adapter. In-memory, per process. |
+| `telemetry.py` | `ObservedIntentAdapter`: one record per request (outcome, cache result, bucketed latency, guardrail drops, estimated cost); no query text or identifiers. |
+| `chat_provider.py` | `ChatIntentProvider`: Azure OpenAI chat provider. **Off by default** (`intent_provider=none`; enabling needs `no_model=False` and full https and auth config). Query goes in as quoted JSON data; the model may supply only `expansions` and `rewrites`; request cap, spend ceiling, bounded retries, errors carry status only; runs the safety policy first. Tested with a fake transport; run live only in offline evaluations. |
+| `precompute.py` | Offline head-query snapshot: `select_head_queries`, `build_snapshot` (full adapter plus guardrail), atomic `save_snapshot`, strict `load_snapshot` (format and intent-version checked), `SnapshotIntentProvider` (serving; no network; a miss raises `IntentMiss`). Entries hold only expansions and rewrites; the served intent is rebuilt from the real query's parse. |
+| `safety.py` | `IntelligenceSafetyPolicy`: kill switch, input and output token budgets, secret redaction (bearer tokens, key/token/password values; **emails and phone numbers are not redacted**), prompt-injection quarantine. |
+| `judge.py`, `refinement.py` | Offline relevance judge with a scripted provider (no model client) and session refinement over the adapter. Not read in depth in this pass. |
+
+### Two flows
+
+Serving (no model call):
+```
+query -> parse -> adapter.resolve(query)
+                    -> SnapshotIntentProvider (hit: expansions/rewrites | miss: IntentMiss -> deterministic)
+                    -> validate -> guardrail -> intent
+       -> up to 3 extra lexical sources (intent_lexical_1..3, top 10 each) -> fusion with the main source
+```
+Wired only when `DISCOVERY_INTENT_SNAPSHOT_PATH` points at a valid snapshot; a missing or invalid file is logged and ignored,
+and any adapter error is swallowed per request, so search never fails because of this feature. Extra sources use the same
+retriever, eligibility and blocked-ID handling as the main source and, for the OpenSearch service, lexical lookups only (no
+embedding call).
+
+Offline build (billable, explicit flags): `intent_precompute` or `product_intent_eval` selects head queries, calls the chat
+provider once per query (capped, `--confirm-live`, key only from a named environment variable), validates and guardrails
+the answers, and writes the snapshot file. A snapshot holds query text and model suggestions; treat it like the query log.
+
+### Evaluation tools (`app/evaluation`)
+
+| Module | What it does |
+|---|---|
+| `intent_eval.py` | Fake-provider plumbing report on the golden queries |
+| `intent_live_eval.py` | Live safety-bar run: contract violations, fallback rate, latency |
+| `intent_precompute.py` | Build a snapshot and measure serving from it |
+| `intent_relevance.py` | Golden-corpus relevance: baseline vs suggestions vs a shuffled control |
+| `product_search.py` | ESCI product evaluation: BM25 baseline, held-out split, graded nDCG |
+| `product_intent_eval.py`, `product_intent_tune.py` | Suggestions on real ESCI subset; weight tuning on dev |
+| `metrics.py` | Pure retrieval metrics (recall, MRR, nDCG, coverage, diversity, calibration) |
+
+### Evidence so far (what the numbers do and do not say)
+
+- Safety, live (`gpt-6-luna`, 30 synthetic queries): 0 contract violations served; fallback 3.3%; p95 latency 9.8 s, over the
+  1.5 s bar. The snapshot design takes the model off the query path (serve p95 0.19 ms in-process).
+- Relevance on the 30-query golden corpus: nDCG@10 0.377 to 0.567. A hand-written, tiny corpus; direction only.
+- Relevance on real ESCI (US 25k subset, 200 held-out queries, BM25): +0.009 nDCG@10, 95% interval -0.026 to +0.041, not
+  distinguishable from zero. Wrong suggestions cost -0.261. Weight tuning on dev did not find a setting that beats baseline.
+- Conclusion carried in `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md`: keep the snapshot setting unset; the golden-corpus gain
+  should not be quoted.
+
+## 5. Data and ranking components (docstring-level map)
+
+| Area | Modules |
+|---|---|
+| Catalog and domain | `domain/models.py` (immutable contracts), `adapters/catalog.py` (provenance-gated fixture adapter), `generation/catalog.py` (seedable demo catalog), `demo_data.py`, `enrichment/workflow.py` (review-gated metadata) |
+| Search and index | `search/*` (lexical, vector, fusion, mapper, OpenSearch mapping), `opensearch/*` (client, index, bootstrap, retriever, service, products), `indexing/*` (outbox worker, maintenance), `embedding/*` (hashing and Azure OpenAI) |
+| Candidates | `candidates/*`: cold start, consented social, social graph, similar items, trending, orchestrator (bounded, degradable sources) |
+| Ranking | `ranking/*`: contracts, pre-rank, exploration, objectives, inference with closed-world fallback, final rerank, router, registry; `retrieval/two_tower.py` (CPU baseline); `training/*` (offline, synthetic) |
+| Signals and features | `events/*`, `event_lake/writer.py`, `features/*` (point-in-time), `profiles/builder.py`, `integrity/defenses.py`, `experiments/assignment.py`, `simulation/behavior.py` |
+| Governance | `policy/eligibility.py`, `privacy/workflow.py` (consent, retention, export, deletion), `audit/ranking.py`, `telemetry/discovery.py`, `monitoring/gates.py`, `persistence/*` (DTOs and migrations) |
+| Product ingest | `ingest/*`: build a reproducible product subset from ESCI-shaped files; local directory or private blob store |
+
+## 6. Configuration gates (`app/config.py`)
+
+| Setting | Default | Effect |
+|---|---|---|
+| `no_model` | `True` | Model-backed features refuse to start unless `False` |
+| `embedding_provider` | `hashing` | `azure_openai` is a billable model call; needs `no_model=False` and the OpenSearch backend |
+| `intent_provider` | `none` | `azure_openai_chat` needs `no_model=False`, endpoint, deployment, https and auth settings; caps via `intent_max_requests`, `intent_cost_per_request_usd`, `intent_max_spend_usd` |
+| `intent_snapshot_path` (`DISCOVERY_INTENT_SNAPSHOT_PATH`) | unset | Serve precomputed suggestions; no model call at serve time |
+| `search_backend` | `memory` | `opensearch` needs `opensearch_url`; staging and production need https and credentials |
+| `auth_enabled` | `False` | Entra token verification; production requires auth, TLS and audit logging on |
+
+## 7. What is not verified or not done
+
+- What is live in Azure now (last known: images `d95a10d`; I did not re-check).
+- Wiring of the ranking and candidate modules into the routes beyond what is stated above.
+- Relevance for the experiences catalogue on real data (none exists; the pilot runs a fictional catalogue).
+- ESCI data terms (unconfirmed); the ESCI files are local and untracked.
+- Any claim of LLM-powered or agentic search, learned personalisation, or engagement gains: not made.

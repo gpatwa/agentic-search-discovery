@@ -4,9 +4,11 @@ Hybrid (lexical and vector) search and personalised discovery over OpenSearch, w
 
 ## What is agentic here
 
-**Not agentic yet.** There is no agent loop. Model use is optional and off by default (`no_model: True`); today the only model call is Azure OpenAI embeddings for vector and hybrid retrieval. The intent adapter has only a scripted provider, and the relevance judge and safety policy contain no model client.
+**Not agentic yet.** There is no agent loop. Model use is optional and off by default (`no_model: True`). The only model call in the default path is Azure OpenAI embeddings for vector and hybrid retrieval. An optional Azure OpenAI chat provider for intent suggestions exists behind `IntentProvider` and is off by default; it has only been run in offline evaluations. Search can serve precomputed suggestions from a snapshot file (`DISCOVERY_INTENT_SNAPSHOT_PATH`, unset by default) with no model call at request time. The relevance judge and safety policy contain no model client.
 
-**Roadmap:** a real intent provider behind the existing `IntentProvider` interface, evaluated against the golden corpus, then an agent loop.
+**Evidence so far:** on a real product benchmark (ESCI, 200 held-out queries) the suggestions showed no measurable relevance gain, so this is not enabled anywhere. See `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md`.
+
+**Roadmap:** improve the intent provider until it shows a measured gain on real data, then an agent loop. See `docs/DISCOVERY_ARCHITECTURE.md` for the components.
 
 **Not claimed:** LLM-powered or agentic search; learned personalisation or engagement gains (no consented behavioural data exists; the pilot runs a fictional catalogue).
 
