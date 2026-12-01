@@ -1,25 +1,25 @@
 # Claude Code Handoff: agentic-search-discovery
 
-Updated: 2026-11-29. Supersedes the 2026-11-10 extraction note (history is in `git log`).
+Updated: 2026-12-01. Supersedes the 2026-11-10 extraction note (history is in `git log`).
 
 ## Read first
 
 `CLAUDE.md` (rules), `docs/DISCOVERY_ARCHITECTURE.md` (components), `docs/DISCOVERY_STATUS.md` (top section is current),
 `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md` (the intent-layer log with every number and its limits).
 
-## State (from `origin/main` at `b687ad7`, before this docs PR)
+## State (from `origin/main` at `647fb7f`, after PR #19)
 
-- No open PRs; CI on main green. Deploys are manual dispatch; the pilot last ran images `d95a10d` (2026-11-11). Not re-checked.
+- No open PRs; the last CI runs on main passed (most recent 2026-11-13). Deploys are manual dispatch; the pilot last ran images `d95a10d` (2026-11-11). Not re-checked.
 - Intent layer merged and OFF by default: `intent_provider=none`, `DISCOVERY_INTENT_SNAPSHOT_PATH` unset, `no_model=True`.
 - Live model evidence: no measurable relevance gain on real ESCI (+0.009 nDCG@10, CI -0.026 to +0.041). Do not quote the
   golden-corpus +0.19.
-- ESCI files are local and untracked in a session scratch folder (may be gone); data terms unconfirmed. Never commit them.
+- The ESCI files were kept only in a session scratch folder, which no longer exists (checked 2026-12-01). Rebuilding the benchmark means downloading again, which needs the owner's approval; data terms are unconfirmed. Never commit them.
 
 ## Human gates still open (never infer approval)
 
 - Keep, change or retire the intent layer given the evidence.
 - ESCI data terms; any hosted use of ESCI.
-- README wording on model use (this PR corrects a stale sentence only; the owner reviews it).
+- README wording on model use: PR #19 replaced a stale sentence and the owner approved the merge; any further claim change is still the owner's call.
 - Any deploy or cloud change; any serving use of model output; spend ceilings for live runs.
 
 ## Gotchas learned
