@@ -258,3 +258,36 @@ def test_domain_changes_the_prompt_and_the_cache_name_and_is_validated() -> None
         _provider(_Fake(), domain="  ")
     with pytest.raises(ValueError, match="domain"):
         _provider(_Fake(), domain="x" * 81)
+
+
+# ---- local model (loopback, no key, no billing) ----
+
+
+def test_local_mode_sends_an_openai_compatible_request_without_credentials() -> None:
+    fake = _Fake(_reply(GOOD))
+    provider = ChatIntentProvider(
+        "http://localhost:11434", "qwen3:latest", local=True, transport=httpx.MockTransport(fake), sleep=lambda _s: None
+    )
+    adapter = BoundedIntentAdapter(provider, vocabulary=CatalogVocabulary())
+
+    result = adapter.resolve("racing")
+
+    assert result.used_fallback is False and result.intent.expansions == ("space racing",)
+    request = fake.requests[0]
+    assert str(request.url) == "http://localhost:11434/v1/chat/completions"
+    assert "api-key" not in request.headers and "authorization" not in request.headers
+    body = json.loads(request.content)
+    assert body["model"] == "qwen3:latest" and body["max_tokens"] == 256 and "max_completion_tokens" not in body
+    assert provider.is_billable is False and provider.cache_name.startswith("local-chat:qwen3:latest:")
+
+
+def test_local_mode_is_loopback_only_and_takes_no_key() -> None:
+    for endpoint in ("http://example.com", "https://localhost", "http://192.168.1.5:11434", "http://localhost.evil.com"):
+        with pytest.raises(ValueError, match="local model endpoint"):
+            ChatIntentProvider(endpoint, "m", local=True)
+    with pytest.raises(ValueError, match="no key"):
+        ChatIntentProvider("http://127.0.0.1:11434", "m", local=True, api_key="k")
+    with pytest.raises(ValueError, match="https"):  # non-local mode is unchanged
+        ChatIntentProvider("http://localhost", "d", api_key="k")
+    assert ChatIntentProvider("http://[::1]:11434", "m", local=True).is_billable is False
+    assert ChatIntentProvider(ENDPOINT, "d", api_key="k").is_billable is True
