@@ -271,3 +271,42 @@ held-out. The effect, if there is one, is small (about +0.01 nDCG) and not disti
 No setting is recommended. Not tried: a score threshold, a different prompt, a larger sample, or fusing at the score level
 instead of the rank level. Same limits as before (one 25k subset, one model, BM25 baseline, 90% of the top 10 unjudged).
 The wiring stays off by default; README claims are unchanged.
+
+## Skip reasons and a local model on ESCI (2026-12-03, owner-approved; local only, no cost)
+
+**Why a new run.** The Azure dev snapshot kept 80 of 200 queries against 161 of 200 held-out, and the cause could not be
+recovered because failed queries were skipped silently. PR #22 made snapshots record a count of skipped queries by reason
+(no query text, no model output). PR #23 added a local-model mode to the chat provider (loopback `http` only, no key,
+non-billable) and a `--local` flag on the two ESCI scripts. The owner chose a local model for the dev snapshot.
+
+**Setup.** ESCI re-downloaded (same two files, SHA-256 checked against the LFS pointers), the same US 25,000-product subset
+rebuilt (seed 7; BM25 held-out nDCG@10 0.4486 on 4,717 queries, matching the earlier 0.449). Model: `qwen3:latest` (8.2B,
+Q4_K_M) served by the Ollama already installed on this machine, with the same retail-products prompt (`intent-chat-v1`).
+Held-out and dev snapshots of 200 queries each, rebuilt with this model (so they are not comparable one-for-one with the
+`gpt-6-luna` snapshots), then the same protocol as before: choose weight and suggestion count on dev, score once on held-out.
+
+**Coverage.** 180 of 200 held-out and 179 of 200 dev queries kept a usable entry. All 20 and 21 skips were
+`provider_failed:ChatProviderError` (the sub-cause is not split further: invalid JSON, refusal and truncation are not
+separated). 200 requests for 200 queries, so no retries and no request cap involved. Dev coverage matching held-out
+means the earlier 80 of 200 was not a property of the dev queries; a request cap or throttling in that Azure run is the
+likely cause, but that run's artifacts are gone, so this is a guess, not a finding.
+
+**Relevance (nDCG@10; baseline 0.441 on the 200-query held-out sample).**
+
+| Result | Mean delta vs baseline (95% CI) |
+|---|---|
+| Held-out, weight 1.0, 3 suggestions | -0.027 (-0.056 to +0.003); 34 wins, 39 losses, 127 ties |
+| Held-out control, suggestions on wrong queries | -0.267 (-0.307 to -0.226) |
+| Dev, weight 0.1 to 1.0 (both limits) | -0.016 to -0.047; weight 0.5 and 1.0 intervals entirely below zero |
+
+The tuner chose **weight 0 (suggestions off)** on dev, which equals the baseline by construction on held-out. No setting
+beat the baseline with this model.
+
+**Reading.** With a local 8B model the suggestions do not help and mostly hurt a little; the shuffled control again shows
+they carry query-specific information. Together with the `gpt-6-luna` result (+0.009, not distinguishable from zero) this
+points at the model and prompt, not the fusion wiring. One small model, one prompt, one 25k subset, 200 queries, 10% of the
+top 10 judged, BM25 baseline: nothing here says what a stronger model would do. Timing: about 25 s per query held-out
+(5,005 s) and 16 s per query dev (3,298 s), acceptable offline, never on the query path.
+
+**Not done.** Splitting the 20 skips by cause; a different prompt; another model (any download needs approval; `llama3` is
+installed locally); a score threshold. The wiring stays off by default; README claims are unchanged.
