@@ -217,6 +217,7 @@ def main(
         "judgments_dropped": dropped,
         "snapshot_source": snapshot.source,
         "snapshot_entries_kept": len(snapshot.entries),
+        "snapshot_skipped_by_reason": dict(snapshot.skipped),
         "http_requests_sent": getattr(provider, "requests_sent", None),
         "build_seconds": round(time.monotonic() - started, 1),
         "evaluation": evaluate_configs(retriever, sample, snapshot),

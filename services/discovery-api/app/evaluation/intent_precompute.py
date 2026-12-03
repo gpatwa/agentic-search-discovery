@@ -125,6 +125,7 @@ def main(
         "source": source,
         "head_queries_attempted": snapshot.attempted,
         "snapshot_entries_kept": len(snapshot.entries),
+        "snapshot_skipped_by_reason": dict(snapshot.skipped),
         "http_requests_sent": getattr(provider, "requests_sent", None),
         "serving": evaluate_serving(SnapshotIntentProvider(snapshot), eval_texts, set(head)),
     }
