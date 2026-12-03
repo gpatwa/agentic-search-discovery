@@ -51,6 +51,8 @@ class IntentSnapshot(BaseModel):
     source: str = Field(min_length=1, max_length=128)  # e.g. provider cache_name: model and prompt version
     attempted: int = Field(ge=0)
     entries: Mapping[str, SnapshotEntry] = Field(default_factory=dict)
+    # Why queries have no entry, by reason (counts only; never query text or model output).
+    skipped: Mapping[str, int] = Field(default_factory=dict)
 
 
 def select_head_queries(texts: Iterable[str], *, top_n: int, min_count: int = 1) -> list[str]:
@@ -72,15 +74,37 @@ def build_snapshot(
     """Run each head query through validation and the guardrail; keep only accepted, non-empty answers."""
     if len(head_queries) > MAX_SNAPSHOT_ENTRIES:
         raise ValueError(f"at most {MAX_SNAPSHOT_ENTRIES} head queries")
-    adapter = BoundedIntentAdapter(provider, vocabulary=vocabulary or CatalogVocabulary())
+    failures: list[str] = []
+
+    class _Recording:
+        """Notes the exception type name of a provider failure (never its message), then re-raises."""
+
+        def generate(self, raw_query: str) -> object:
+            try:
+                return provider.generate(raw_query)
+            except Exception as error:
+                failures.append(type(error).__name__)
+                raise
+
+    adapter = BoundedIntentAdapter(_Recording(), vocabulary=vocabulary or CatalogVocabulary())
     entries: dict[str, SnapshotEntry] = {}
+    skipped: Counter[str] = Counter()
     for query in dict.fromkeys(normalize_query(item) for item in head_queries):
+        failures.clear()
         result = adapter.resolve(query)
         if result.used_fallback:
+            skipped[f"provider_failed:{failures[-1]}" if failures else f"fallback:{result.fallback_reason}"] += 1
             continue
         if result.intent.expansions or result.intent.rewrites:
             entries[query] = SnapshotEntry(expansions=result.intent.expansions, rewrites=result.intent.rewrites)
-    return IntentSnapshot(source=source, attempted=len(set(map(normalize_query, head_queries))), entries=entries)
+        else:
+            skipped["emptied_by_guardrail" if result.dropped_by_guardrail else "model_returned_nothing"] += 1
+    return IntentSnapshot(
+        source=source,
+        attempted=len(set(map(normalize_query, head_queries))),
+        entries=entries,
+        skipped=dict(skipped),
+    )
 
 
 def save_snapshot(snapshot: IntentSnapshot, path: Path) -> None:

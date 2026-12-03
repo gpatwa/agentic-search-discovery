@@ -158,6 +158,7 @@ def main(
         "dev_queries": len(dev),
         "dev_queries_with_suggestions": sum(1 for q in dev if " ".join(q.text.casefold().split()) in dev_snapshot.entries),
         "dev_snapshot_built_now": built_here,
+        "dev_snapshot_skipped_by_reason": dict(dev_snapshot.skipped),
         "dev_grid": grid,
         "chosen_on_dev": chosen,
         "chosen_validated_on_dev": validated,

@@ -137,3 +137,24 @@ def test_cli_azure_needs_confirmation_endpoint_and_key(tmp_path: Path, monkeypat
     args = [*base, "--confirm-live", "--endpoint", "https://x", "--deployment", "d", "--api-key-env", "PRECOMPUTE_KEY"]
     assert main(args, provider_factory=boom, printer=messages.append) == 2 and "PRECOMPUTE_KEY" in messages[-1]  # type: ignore[arg-type]
     assert not (tmp_path / "s.json").exists()
+
+
+def test_skipped_queries_are_counted_by_reason_without_query_text() -> None:
+    class Flaky:
+        def generate(self, raw_query: str) -> object:
+            if raw_query == "boom":
+                raise RuntimeError("secret detail about boom")
+            if raw_query == "blank":
+                return build_intent(raw_query).model_dump()
+            return build_intent(raw_query, expansions=["zzz unrelated"]).model_dump()  # off-vocabulary: guardrail empties it
+
+    snapshot = build_snapshot(["boom", "blank", "racing"], Flaky(), source="x")  # type: ignore[arg-type]
+
+    assert snapshot.entries == {}
+    assert snapshot.skipped == {
+        "provider_failed:RuntimeError": 1,
+        "model_returned_nothing": 1,
+        "emptied_by_guardrail": 1,
+    }
+    assert "boom" not in json.dumps(dict(snapshot.skipped)) and "secret" not in json.dumps(dict(snapshot.skipped))
+    assert IntentSnapshot.model_validate(snapshot.model_dump()).skipped == snapshot.skipped
