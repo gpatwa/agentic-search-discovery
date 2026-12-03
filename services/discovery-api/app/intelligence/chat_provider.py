@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from urllib.parse import urlparse
 
 import httpx
 
@@ -29,6 +30,7 @@ from app.intelligence.intent import MAX_EXPANSIONS, MAX_REWRITES, IntentRewrite,
 from app.intelligence.safety import IntelligenceSafetyPolicy, SafetyDisposition
 
 PROMPT_VERSION = "intent-chat-v1"
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 DEFAULT_DOMAIN = "immersive games and experiences"
 
@@ -61,7 +63,7 @@ class ChatRefused(ChatProviderError):
 
 
 class ChatIntentProvider:
-    is_billable = True
+    is_billable = True  # set False on instances created with local=True
 
     def __init__(
         self,
@@ -82,12 +84,22 @@ class ChatIntentProvider:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         transport: httpx.BaseTransport | None = None,
+        local: bool = False,
     ) -> None:
-        if not endpoint.startswith("https://"):
+        # `local=True` talks to an OpenAI-compatible server on this machine (for example Ollama): loopback only,
+        # no key, no billing. Everything after the HTTP call (safety checks, validation, caps) is identical.
+        self.local = local
+        if local:
+            if not endpoint.startswith("http://") or urlparse(endpoint).hostname not in LOOPBACK_HOSTS:
+                raise ValueError("a local model endpoint must be http on localhost, 127.0.0.1 or ::1")
+        elif not endpoint.startswith("https://"):
             raise ValueError("the Azure OpenAI endpoint must be https")
         if not deployment.strip():
             raise ValueError("deployment is required")
-        if bool(api_key and api_key.strip()) == (token_provider is not None):
+        if local:
+            if api_key or token_provider is not None:
+                raise ValueError("a local model takes no key or token")
+        elif bool(api_key and api_key.strip()) == (token_provider is not None):
             raise ValueError("give either an api_key or a token_provider")
         if max_requests <= 0 or max_output_tokens <= 0 or max_retries < 0 or timeout <= 0:
             raise ValueError("caps and timeout must be positive")
@@ -99,8 +111,13 @@ class ChatIntentProvider:
             raise ValueError("domain must be a short printable phrase")
         self._system_prompt = build_system_prompt(domain)
         slug = "default" if domain == DEFAULT_DOMAIN else "-".join(domain.lower().split())
-        self.cache_name = f"azure-chat:{deployment}:{PROMPT_VERSION}:{slug}"  # key for CachedIntentProvider
-        self._url = f"{endpoint.rstrip('/')}/openai/deployments/{deployment}/chat/completions"
+        prefix = "local-chat" if local else "azure-chat"
+        self.cache_name = f"{prefix}:{deployment}:{PROMPT_VERSION}:{slug}"  # key for CachedIntentProvider
+        self._url = (
+            f"{endpoint.rstrip('/')}/v1/chat/completions"
+            if local
+            else f"{endpoint.rstrip('/')}/openai/deployments/{deployment}/chat/completions"
+        )
         self._api_version = api_version
         self._key = api_key
         self._token_provider = token_provider
@@ -114,6 +131,7 @@ class ChatIntentProvider:
         self._cost = cost_per_request_usd
         self._max_spend = max_spend_usd
         self.requests_sent = 0
+        self.is_billable = not local
         self._http = httpx.Client(timeout=timeout, transport=transport)
 
     def __repr__(self) -> str:  # never show the key
@@ -161,9 +179,13 @@ class ChatIntentProvider:
                 {"role": "system", "content": self._system_prompt},
                 {"role": "user", "content": json.dumps({"query": query_text})},
             ],
-            "max_completion_tokens": self._max_output_tokens,
             "response_format": {"type": "json_object"},
         }
+        if self.local:
+            # Ollama-style servers: model name in the body, plain max_tokens, no reasoning trace, repeatable output.
+            body.update(model=self.deployment, max_tokens=self._max_output_tokens, temperature=0, reasoning_effort="none")
+        else:
+            body["max_completion_tokens"] = self._max_output_tokens
         status: object = None
         refreshed = False
         for attempt in range(self._max_retries + 1):
@@ -171,8 +193,8 @@ class ChatIntentProvider:
             try:
                 response = self._http.post(
                     self._url,
-                    params={"api-version": self._api_version},
-                    headers=self._auth_headers(),
+                    params=None if self.local else {"api-version": self._api_version},
+                    headers={} if self.local else self._auth_headers(),
                     json=body,
                 )
             except httpx.TransportError as exc:

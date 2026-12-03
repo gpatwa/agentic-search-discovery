@@ -44,6 +44,7 @@ SCOPE = "ESCI US product subset, held-out query sample, BM25; benchmark directio
 RRF_K = 60
 MAX_SUGGESTIONS = 3
 SUGGESTION_DEPTH = 10
+LOCAL_TIMEOUT_SECONDS = 120.0  # an 8B model on a laptop is slower than a hosted deployment
 DOMAIN = "retail products"
 
 
@@ -170,8 +171,9 @@ def main(
     parser.add_argument("--api-key-env")
     parser.add_argument("--max-requests", type=int, default=400)
     parser.add_argument("--confirm-live", action="store_true", help="required: billable model calls")
+    parser.add_argument("--local", action="store_true", help="model on this machine (loopback endpoint, no key, free)")
     args = parser.parse_args(argv)
-    if not args.confirm_live:
+    if not args.confirm_live and not args.local:
         printer("refusing to run: this makes billable model calls; pass --confirm-live")
         return 2
     key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
@@ -191,7 +193,11 @@ def main(
     provider = factory(
         args.endpoint,
         args.deployment,
-        **({"api_key": key} if key else {"token_provider": token_provider_for("az_cli")}),
+        **(
+            {"local": True, "timeout": LOCAL_TIMEOUT_SECONDS}
+            if args.local
+            else {"api_key": key} if key else {"token_provider": token_provider_for("az_cli")}
+        ),
         max_requests=args.max_requests,
         domain=DOMAIN,
     )

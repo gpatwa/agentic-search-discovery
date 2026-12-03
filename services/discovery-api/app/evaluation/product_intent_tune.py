@@ -23,6 +23,7 @@ from pathlib import Path
 from app.embedding.azure_openai import token_provider_for
 from app.evaluation.product_intent_eval import (
     DOMAIN,
+    LOCAL_TIMEOUT_SECONDS,
     evaluate_configs,
     sample_held_out,
 )
@@ -97,6 +98,7 @@ def main(
     parser.add_argument("--api-key-env")
     parser.add_argument("--max-requests", type=int, default=400)
     parser.add_argument("--confirm-live", action="store_true")
+    parser.add_argument("--local", action="store_true", help="model on this machine (loopback endpoint, no key, free)")
     args = parser.parse_args(argv)
 
     manifest = verify_subset(args.subset)
@@ -112,7 +114,7 @@ def main(
 
     built_here = False
     if not args.dev_snapshot.exists():
-        if not args.confirm_live:
+        if not args.confirm_live and not args.local:
             printer("dev snapshot missing; building it makes billable model calls; pass --confirm-live")
             return 2
         if not (args.endpoint and args.deployment):
@@ -126,7 +128,11 @@ def main(
         provider = factory(
             args.endpoint,
             args.deployment,
-            **({"api_key": key} if key else {"token_provider": token_provider_for("az_cli")}),
+            **(
+                {"local": True, "timeout": LOCAL_TIMEOUT_SECONDS}
+                if args.local
+                else {"api_key": key} if key else {"token_provider": token_provider_for("az_cli")}
+            ),
             max_requests=args.max_requests,
             domain=DOMAIN,
         )
