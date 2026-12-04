@@ -7,6 +7,7 @@ Status: recommendation, not a measurement. No candidate below has been run on th
 | Mode | Where | What it is |
 |---|---|---|
 | `hashing` (default) | `app/embedding/hashing.py` | Feature hashing of words and word pairs into 384 dimensions. No model, no network call. It matches shared tokens, so it has no cross-language or synonym understanding. |
+| `local` (optional) | `app/embedding/local_model.py` | A model on this machine through an OpenAI-compatible endpoint (loopback only, no key, no cost). Needs `no_model=False` and the OpenSearch backend. |
 | `azure_openai` (optional) | `app/embedding/azure_openai.py` | Azure OpenAI `text-embedding-3-small`, the deployment the Terraform defines. A billable call. Needs `no_model=False`, the OpenSearch backend and `embedding_provider=azure_openai`. |
 
 Relevance has only been evaluated on English (the ESCI US locale). There is no multilingual measurement for either mode.
@@ -28,21 +29,42 @@ Other models people commonly cite (BGE-M3, Cohere embed, Google Gemini embedding
 
 Do not choose from leaderboard averages alone. A [2026 AACL paper](https://aclanthology.org/2026.aacl-short.28.pdf) reports models in the global top half that fail on specific languages. Check per-language results. The live leaderboard is `mteb/leaderboard` on Hugging Face.
 
-## Recommendation
+## Decision and recommendation
 
-1. **Keep `hashing` as the default.** It keeps the system model-free and deterministic.
-2. **Keep `text-embedding-3-small` as the hosted baseline.** It is already provisioned.
-3. **First open candidate: Arctic Embed 2.0 medium.** It is Apache 2.0, covers 74 languages, is small enough to run on CPU or through Ollama, and its training and evaluation are published. This is a reasoned first pick, not a proven best.
-4. **Back-ups to include in the test:** Qwen3-Embedding-0.6B, EmbeddingGemma and multilingual-e5-large-instruct.
-5. **Decide by measurement.** Run the candidates and BM25 on a multilingual product-search set, report nDCG@10 per language with bootstrap intervals (the method the ESCI evaluation already uses), and adopt a model only if it beats both BM25 and `text-embedding-3-small` in the languages you serve. ESCI also has Japanese and Spanish locales, subject to the owner approving any download and confirming the data terms.
+Chosen model: **Arctic Embed 2.0 medium** (`Snowflake/snowflake-arctic-embed-m-v2.0`). It is Apache 2.0, covers 74 languages, is small enough for CPU and publishes its training and evaluation. This is a reasoned choice, not a measured one: it has not been run on this project's data.
+
+1. **Model-backed embeddings are now one setting away.** `embedding_provider=local` uses the chosen model through any OpenAI-compatible server on this machine (Ollama, vLLM, llama.cpp, Text Embeddings Inference). It is free and sends no text off the machine.
+2. **The in-code default is still `hashing`.** Making the model the default for every run would need a model server in CI and in every local run, would make the default settings invalid (a model embedder requires `no_model=False`), would change the README claim that model use is off by default, and would break the deployed pilot on its next release, because a container cannot reach a laptop's `localhost`. Flipping it is a one-line change once those four points are accepted.
+3. **Keep `text-embedding-3-small` as the hosted baseline.** It is already provisioned.
+4. **Back-ups to test alongside:** Qwen3-Embedding-0.6B, EmbeddingGemma, multilingual-e5-large-instruct.
+5. **Confirm by measurement.** Run the candidates and BM25 on a multilingual product-search set, report nDCG@10 per language with bootstrap intervals (the method the ESCI evaluation already uses), and keep the model only if it beats BM25 and `text-embedding-3-small` in the languages you serve. ESCI has Japanese and Spanish locales, subject to the owner approving any download and confirming the data terms.
+
+### Running Arctic Embed 2.0 medium
+
+```bash
+export DISCOVERY_NO_MODEL=false
+export DISCOVERY_SEARCH_BACKEND=opensearch
+export DISCOVERY_OPENSEARCH_URL=http://localhost:9200
+export DISCOVERY_EMBEDDING_PROVIDER=local
+export DISCOVERY_LOCAL_EMBEDDING_ENDPOINT=http://localhost:11434
+export DISCOVERY_LOCAL_EMBEDDING_MODEL=Snowflake/snowflake-arctic-embed-m-v2.0
+export DISCOVERY_EMBEDDING_DIMENSIONS=768
+```
+
+Check before relying on it:
+- **Vector size.** 768 is my recollection for the medium model and the large model is 1024. The embedder checks the size of every response and fails with a message naming the setting if it is wrong.
+- **Prefix.** The embedder sends `query: ` before queries and nothing before documents, which is what I recall the model card saying for retrieval. Set `DISCOVERY_EMBEDDING_QUERY_PREFIX` and `DISCOVERY_EMBEDDING_DOCUMENT_PREFIX` if the card says otherwise.
+- **Serving name.** On Ollama, the `snowflake-arctic-embed2` tag is, as far as I know, the large model, not the medium one. Use the large model with 1024 dimensions, or serve the medium weights through another server or a converted file. Pulling any model is a download that needs the owner's approval.
+- A new model needs a new index generation and a re-embed (see below).
 
 ## How to switch models
 
 The seam is the embedder interface: `embed(text)`, `embed_document(title, description, tags)`, a `dimensions` value and a `model_version` string. `create_embedder` in `app/embedding/__init__.py` picks the implementation from `embedding_provider`, which is currently limited to `hashing` and `azure_openai`.
 
 To add a model:
-1. Write a class with that interface (an OpenAI-compatible local endpoint works for Ollama and most servers) and give it a distinct `model_version`, for example `arctic-embed-2-m-d768`.
-2. Add its name to the `embedding_provider` options in `app/config.py` and a branch in `create_embedder`.
+**Another model on an OpenAI-compatible server needs no code:** set `DISCOVERY_LOCAL_EMBEDDING_MODEL`, `DISCOVERY_EMBEDDING_DIMENSIONS` and the two prefixes, then follow steps 4 and 5. For any other kind of service:
+1. Write a class with the embedder interface and give it a distinct `model_version`.
+2. Add its name to the `embedding_provider` options in `app/config.py` and a branch in `create_embedder` (see `app/embedding/local_model.py` for a small example).
 3. Set `embedding_dimensions` to the model's size.
 4. Create a new index generation and re-embed the catalogue. The index records the model version, dimensions and similarity, and a change in any of them is reported as an incompatible mapping, so vectors from two models never mix in one index.
 5. Run the evaluation and tests before switching traffic.

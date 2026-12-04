@@ -1,4 +1,4 @@
-"""Text embedders for the catalog: a deterministic local one by default, Azure OpenAI when configured."""
+"""Text embedders for the catalog: a deterministic local one by default, a model on this machine or Azure OpenAI when configured."""
 
 from __future__ import annotations
 
@@ -27,5 +27,17 @@ def create_embedder(settings: DiscoverySettings):  # type: ignore[no-untyped-def
             api_version=settings.azure_openai_api_version,
             max_texts=settings.embedding_max_texts,
             timeout=settings.request_timeout_seconds,
+        )
+    if settings.embedding_provider == "local":
+        from app.embedding.local_model import LocalModelEmbedder
+
+        return LocalModelEmbedder(
+            settings.local_embedding_endpoint,
+            settings.local_embedding_model,
+            dimensions=settings.embedding_dimensions,
+            query_prefix=settings.embedding_query_prefix,
+            document_prefix=settings.embedding_document_prefix,
+            max_texts=settings.embedding_max_texts,
+            timeout=max(settings.request_timeout_seconds, 30.0),
         )
     return HashingEmbedder(settings.embedding_dimensions)
