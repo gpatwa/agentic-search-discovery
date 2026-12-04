@@ -25,6 +25,8 @@ def test_explicit_fake_mode_can_be_loaded_from_environment() -> None:
             "DISCOVERY_FAKE_PROVIDER": "true",
             "DISCOVERY_NO_MODEL": "on",
             "DISCOVERY_FEATURE_VECTOR": "1",
+            "DISCOVERY_EMBEDDING_PROVIDER": "hashing",
+            "DISCOVERY_EMBEDDING_DIMENSIONS": "384",
         }
     )
 
@@ -139,6 +141,8 @@ def test_opensearch_password_is_loaded_from_env_but_never_dumped_or_repr() -> No
             "DISCOVERY_OPENSEARCH_USERNAME": "admin",
             "DISCOVERY_OPENSEARCH_PASSWORD": "s3cr3t-value",
             "DISCOVERY_FEATURE_VECTOR": "true",
+            "DISCOVERY_EMBEDDING_PROVIDER": "hashing",
+            "DISCOVERY_EMBEDDING_DIMENSIONS": "384",
         }
     )
 

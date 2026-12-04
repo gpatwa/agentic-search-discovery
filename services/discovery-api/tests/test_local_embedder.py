@@ -7,8 +7,8 @@ import json
 import httpx
 import pytest
 
-from app.config import DiscoverySettings, settings_from_env
-from app.embedding import create_embedder
+from app.config import DiscoverySettings, FeatureFlags, settings_from_env
+from app.embedding import HashingEmbedder, create_embedder
 from app.embedding.azure_openai import EmbeddingBudgetExceeded, EmbeddingError
 from app.embedding.local_model import LocalModelEmbedder
 
@@ -106,20 +106,41 @@ def test_only_plain_http_loopback_endpoints_are_accepted(endpoint: str) -> None:
         LocalModelEmbedder(endpoint, MODEL, dimensions=DIMS)
 
 
-def test_provider_needs_a_model_an_index_and_a_loopback_endpoint() -> None:
-    base = {"embedding_provider": "local", "search_backend": "opensearch", "opensearch_url": "http://localhost:9200"}
+def test_default_is_the_local_model_and_default_search_calls_no_model() -> None:
+    settings = DiscoverySettings()
+    assert settings.embedding_provider == "local" and settings.embedding_dimensions == 768
+    assert settings.features.vector is False and settings.features.hybrid is False and settings.no_model is True
+    assert isinstance(create_embedder(settings), LocalModelEmbedder)  # built, never called with lexical-only search
+
+
+def test_vector_search_with_the_local_provider_needs_a_model_call_to_be_allowed() -> None:
     with pytest.raises(ValueError, match="no_model=False"):
-        DiscoverySettings(**base)
-    with pytest.raises(ValueError, match="opensearch"):
-        DiscoverySettings(embedding_provider="local", no_model=False)
+        DiscoverySettings(features=FeatureFlags(vector=True))
+    DiscoverySettings(features=FeatureFlags(vector=True), no_model=False)
+    DiscoverySettings(features=FeatureFlags(vector=True), embedding_provider="hashing")
+
+
+def test_endpoint_must_be_loopback() -> None:
     with pytest.raises(ValueError, match="localhost"):
-        DiscoverySettings(**base, no_model=False, local_embedding_endpoint="http://example.com")
-    ok = DiscoverySettings(**base, no_model=False, embedding_dimensions=768)
-    assert isinstance(create_embedder(ok), LocalModelEmbedder)
+        DiscoverySettings(local_embedding_endpoint="http://example.com")
 
 
-def test_default_stays_the_model_free_hashing_embedder() -> None:
-    assert DiscoverySettings().embedding_provider == "hashing"
+def test_memory_demo_falls_back_to_hashing_when_the_model_server_is_down() -> None:
+    settings = DiscoverySettings(
+        features=FeatureFlags(vector=True), no_model=False, local_embedding_endpoint="http://127.0.0.1:1"
+    )
+    assert isinstance(create_embedder(settings), HashingEmbedder)
+
+
+def test_opensearch_does_not_fall_back_so_the_index_never_mixes_models() -> None:
+    settings = DiscoverySettings(
+        features=FeatureFlags(vector=True),
+        no_model=False,
+        search_backend="opensearch",
+        opensearch_url="http://localhost:9200",
+        local_embedding_endpoint="http://127.0.0.1:1",
+    )
+    assert isinstance(create_embedder(settings), LocalModelEmbedder)
 
 
 def test_environment_variables_configure_the_provider() -> None:

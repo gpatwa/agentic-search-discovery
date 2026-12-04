@@ -4,7 +4,7 @@ Hybrid (lexical and vector) search and personalised discovery over OpenSearch. M
 
 ## Where AI fits
 
-- **Search runs without a model.** By default, lexical, vector and hybrid retrieval need no language-model call. Vector retrieval uses an embeddings model.
+- **Default search calls no model.** Lexical retrieval is the default and needs none. Vector and hybrid retrieval are switched on with feature flags; they use an embedding model, by default Snowflake Arctic Embed 2.0 medium served on the same machine (`embedding_provider=local`, no cost, no data leaves the machine). If that server is not running, the in-memory demo falls back to a model-free hashing embedder; with OpenSearch it fails instead of mixing models in one index. Azure OpenAI embeddings are an option. See `docs/research/embedding-model-options.md`.
 - **Intent suggestions are optional.** Query rewrites and expansions sit behind a `QueryUnderstandingProvider` interface. A provider can be Azure OpenAI, a local model (Ollama) or the Claude CLI. Suggestions are built offline into a snapshot file, and search can serve them with no model call at request time. This is off by default.
 - **Guardrails.** Model output is treated as untrusted. It is validated and checked against the catalogue vocabulary before it can affect results.
 - **Agent loop: planned.** The agent loop is the next step. Today the project has no loop that plans, calls tools and acts.

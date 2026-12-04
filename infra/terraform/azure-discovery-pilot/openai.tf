@@ -1,6 +1,6 @@
 # Discovery-owned Azure OpenAI: one account and one small embedding deployment, separate from the Compass account.
 # Creating them makes no model call and costs nothing while idle (billing is per token). Embedding calls stay off in
-# the API (DISCOVERY_NO_MODEL=true, DISCOVERY_EMBEDDING_PROVIDER unset = the local hashing embedder).
+# the API (DISCOVERY_NO_MODEL=true, DISCOVERY_EMBEDDING_PROVIDER=hashing, pinned in resources.tf).
 #
 # Key authentication is disabled: the only way in is an Entra token, which the API's managed identity (and any person
 # listed in openai_user_object_ids, using their own `az login`) obtains. There is no key to leak or rotate.

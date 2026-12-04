@@ -91,8 +91,8 @@ class LocalModelEmbedder:
         return self._embed_many([self._document_prefix + " ".join((title, title, description, *tags))])[0]
 
     def prefetch(self, texts: Sequence[str]) -> None:
-        """Embed many query texts in batches so later single calls are served from the cache."""
-        self._embed_many([self._query_prefix + t for t in texts if t.strip()])
+        """Embed many document texts in batches (as ``embed_document`` builds them) so later calls hit the cache."""
+        self._embed_many([self._document_prefix + t for t in texts if t.strip()])
 
     def _embed_many(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
         missing = list(dict.fromkeys(t for t in texts if t not in self._cache))

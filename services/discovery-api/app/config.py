@@ -59,8 +59,8 @@ class DiscoverySettings(BaseModel):
     opensearch_username: str | None = Field(default=None, max_length=255)
     opensearch_password: str | None = Field(default=None, max_length=512, repr=False)
     opensearch_verify_tls: bool = True
-    embedding_provider: Literal["hashing", "local", "azure_openai"] = "hashing"
-    embedding_dimensions: int = Field(default=384, ge=8, le=4096)
+    embedding_provider: Literal["hashing", "local", "azure_openai"] = "local"
+    embedding_dimensions: int = Field(default=768, ge=8, le=4096)
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
     local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
     local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)
@@ -104,14 +104,16 @@ class DiscoverySettings(BaseModel):
                 if not self.opensearch_verify_tls and self.environment is Environment.PRODUCTION:
                     raise ValueError("production requires TLS verification for opensearch")
         if self.embedding_provider == "local":
-            if self.no_model:
-                raise ValueError("embedding_provider=local is a model call and requires no_model=False")
-            if self.search_backend != "opensearch":
-                raise ValueError("embedding_provider=local requires search_backend=opensearch")
             from app.embedding.local_model import is_loopback_http  # noqa: PLC0415
 
             if not is_loopback_http(self.local_embedding_endpoint):
                 raise ValueError("local_embedding_endpoint must be http on localhost, 127.0.0.1 or ::1")
+            # The default provider is a model, but it is only called when vector or hybrid search is on.
+            if self.no_model and (self.features.vector or self.features.hybrid):
+                raise ValueError(
+                    "vector and hybrid search with embedding_provider=local call a model and require no_model=False "
+                    "(or set embedding_provider=hashing)"
+                )
         if self.embedding_provider == "azure_openai":
             if self.no_model:
                 raise ValueError("embedding_provider=azure_openai is a model call and requires no_model=False")
