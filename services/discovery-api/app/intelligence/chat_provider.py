@@ -228,26 +228,31 @@ class ChatIntentProvider:
     # ---- response ----
 
     def _to_intent(self, raw_query: str, content: str) -> object:
-        output = self.safety.inspect_output(content)
-        if output.disposition is not SafetyDisposition.ALLOW:
-            raise ChatProviderError(f"model output refused ({output.reason})")
-        try:
-            data = json.loads(content)
-            if not isinstance(data, dict) or not set(data) <= {"expansions", "rewrites"}:
-                raise ValueError("unexpected keys")
-            expansions = data.get("expansions", [])
-            rewrites = data.get("rewrites", [])
-            if not isinstance(expansions, list) or not isinstance(rewrites, list):
-                raise ValueError("expansions and rewrites must be lists")
-            parsed_rewrites = []
-            for item in rewrites:
-                if not isinstance(item, dict) or set(item) != {"kind", "text"}:
-                    raise ValueError("rewrite shape")
-                parsed_rewrites.append(IntentRewrite(kind=RewriteKind(item["kind"]), text=item["text"]))
-            # Rebuilt from the deterministic parse: the model only contributes these two bounded fields.
-            return build_intent(raw_query, expansions=expansions, rewrites=parsed_rewrites).model_dump()
-        except Exception as exc:  # shape or bounds problems: no detail is carried (it could echo model text)
-            raise ChatProviderError("model output did not match the intent contract") from exc
+        return intent_from_model_text(self.safety, raw_query, content)
+
+
+def intent_from_model_text(safety: IntelligenceSafetyPolicy, raw_query: str, content: str) -> object:
+    """Shared by every model-backed provider: screen the reply, enforce the two-field contract, rebuild the intent."""
+    output = safety.inspect_output(content)
+    if output.disposition is not SafetyDisposition.ALLOW:
+        raise ChatProviderError(f"model output refused ({output.reason})")
+    try:
+        data = json.loads(content)
+        if not isinstance(data, dict) or not set(data) <= {"expansions", "rewrites"}:
+            raise ValueError("unexpected keys")
+        expansions = data.get("expansions", [])
+        rewrites = data.get("rewrites", [])
+        if not isinstance(expansions, list) or not isinstance(rewrites, list):
+            raise ValueError("expansions and rewrites must be lists")
+        parsed_rewrites = []
+        for item in rewrites:
+            if not isinstance(item, dict) or set(item) != {"kind", "text"}:
+                raise ValueError("rewrite shape")
+            parsed_rewrites.append(IntentRewrite(kind=RewriteKind(item["kind"]), text=item["text"]))
+        # Rebuilt from the deterministic parse: the model only contributes these two bounded fields.
+        return build_intent(raw_query, expansions=expansions, rewrites=parsed_rewrites).model_dump()
+    except Exception as exc:  # shape or bounds problems: no detail is carried (it could echo model text)
+        raise ChatProviderError("model output did not match the intent contract") from exc
 
 
 def build_chat_intent_provider(
