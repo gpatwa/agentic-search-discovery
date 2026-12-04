@@ -39,7 +39,7 @@ from app.intelligence.cache import normalize_query
 from app.intelligence.chat_provider import ChatIntentProvider
 from app.intelligence.claude_cli_provider import ClaudeCliIntentProvider
 from app.intelligence.guardrail import CatalogVocabulary
-from app.intelligence.precompute import IntentSnapshot, SnapshotEntry, build_snapshot
+from app.intelligence.precompute import IntentSnapshot, SnapshotEntry, run_offline_query_understanding_batch
 
 SCOPE = "ESCI US product subset, held-out query sample, BM25; benchmark direction only; not a Discovery ranking claim"
 RRF_K = 60
@@ -159,7 +159,7 @@ def main(
 ) -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(prog="python -m app.evaluation.product_intent_eval")
+    parser = argparse.ArgumentParser(prog="python -m app.evaluation.offline_evaluation")
     parser.add_argument("--subset", type=Path, required=True)
     parser.add_argument("--examples", type=Path, required=True)
     parser.add_argument("--snapshot-out", type=Path, required=True)
@@ -215,7 +215,7 @@ def main(
     )
     started = time.monotonic()
     try:
-        snapshot = build_snapshot(
+        snapshot = run_offline_query_understanding_batch(
             [q.text for q in sample], provider, source=getattr(provider, "cache_name", "provider"), vocabulary=vocabulary
         )
     finally:

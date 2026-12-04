@@ -2,7 +2,7 @@
 
 Flow (the Instacart-style split, scoped to this repo):
 1. `select_head_queries` picks the most frequent normalised queries from a query log.
-2. `build_snapshot` resolves each one through the full `BoundedIntentAdapter` (strict validation plus the
+2. `run_offline_query_understanding_batch` resolves each one through the full `BoundedIntentAdapter` (strict validation plus the
    catalogue guardrail) with any `IntentProvider`, and keeps only answers that were accepted.
 3. The snapshot is a small JSON file holding, per normalised query, ONLY `expansions` and `rewrites`.
 4. `SnapshotIntentProvider` serves it. A query without an entry raises `IntentMiss`, and the adapter falls
@@ -64,7 +64,7 @@ def select_head_queries(texts: Iterable[str], *, top_n: int, min_count: int = 1)
     return [query for query, _count in ranked[:top_n]]
 
 
-def build_snapshot(
+def run_offline_query_understanding_batch(
     head_queries: Sequence[str],
     provider: IntentProvider,
     *,

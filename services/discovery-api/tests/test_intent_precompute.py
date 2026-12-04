@@ -12,8 +12,8 @@ from app.intelligence.precompute import (
     SnapshotEntry,
     SnapshotError,
     SnapshotIntentProvider,
-    build_snapshot,
     load_snapshot,
+    run_offline_query_understanding_batch,
     save_snapshot,
     select_head_queries,
 )
@@ -36,19 +36,19 @@ def test_build_keeps_only_accepted_nonempty_answers_and_applies_the_guardrail() 
         expansions=("racing adventure", "quarterly tax filing"),
         rewrites=(IntentRewrite(kind=RewriteKind.BROADER, text="zzz unrelated"),),
     )
-    snapshot = build_snapshot(["racing", "Racing "], provider, source="scripted")
+    snapshot = run_offline_query_understanding_batch(["racing", "Racing "], provider, source="scripted")
 
     assert snapshot.attempted == 1 and list(snapshot.entries) == ["racing"]
     entry = snapshot.entries["racing"]
     assert entry.expansions == ("racing adventure",) and entry.rewrites == ()  # off-domain suggestions dropped
 
     for mode in (ScriptedIntentMode.TIMEOUT, ScriptedIntentMode.MALFORMED, ScriptedIntentMode.INJECTION):
-        assert build_snapshot(["racing"], ScriptedIntentProvider(mode), source="x").entries == {}
-    assert build_snapshot(["racing"], ScriptedIntentProvider(), source="x").entries == {}  # nothing to store
+        assert run_offline_query_understanding_batch(["racing"], ScriptedIntentProvider(mode), source="x").entries == {}
+    assert run_offline_query_understanding_batch(["racing"], ScriptedIntentProvider(), source="x").entries == {}  # nothing to store
 
 
 def test_snapshot_round_trips_and_writes_atomically(tmp_path: Path) -> None:
-    snapshot = build_snapshot(["racing"], ScriptedIntentProvider(expansions=("racing adventure",)), source="scripted")
+    snapshot = run_offline_query_understanding_batch(["racing"], ScriptedIntentProvider(expansions=("racing adventure",)), source="scripted")
     path = tmp_path / "sub" / "snap.json"
 
     save_snapshot(snapshot, path)
@@ -148,7 +148,7 @@ def test_skipped_queries_are_counted_by_reason_without_query_text() -> None:
                 return build_intent(raw_query).model_dump()
             return build_intent(raw_query, expansions=["zzz unrelated"]).model_dump()  # off-vocabulary: guardrail empties it
 
-    snapshot = build_snapshot(["boom", "blank", "racing"], Flaky(), source="x")  # type: ignore[arg-type]
+    snapshot = run_offline_query_understanding_batch(["boom", "blank", "racing"], Flaky(), source="x")  # type: ignore[arg-type]
 
     assert snapshot.entries == {}
     assert snapshot.skipped == {

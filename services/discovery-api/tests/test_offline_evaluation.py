@@ -3,7 +3,7 @@ from pathlib import Path
 
 from tests.test_product_search_eval import built  # noqa: F401  (fixture)
 
-from app.evaluation.product_intent_eval import (
+from app.evaluation.offline_evaluation import (
     SCOPE,
     evaluate_configs,
     fused_ranking,

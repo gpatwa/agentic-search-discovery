@@ -22,7 +22,7 @@ from app.intelligence.chat_provider import ChatIntentProvider
 from app.intelligence.guardrail import CatalogVocabulary
 from app.intelligence.precompute import (
     SnapshotIntentProvider,
-    build_snapshot,
+    run_offline_query_understanding_batch,
     save_snapshot,
     select_head_queries,
 )
@@ -112,7 +112,7 @@ def main(
     try:
         log_texts = load_query_texts(args.log)
         head = select_head_queries(log_texts, top_n=args.top, min_count=args.min_count)
-        snapshot = build_snapshot(head, provider, source=source)
+        snapshot = run_offline_query_understanding_batch(head, provider, source=source)
     finally:
         close = getattr(provider, "close", None)
         if close:
