@@ -30,12 +30,12 @@ from app.evaluation.offline_evaluation import (
 from app.evaluation.product_search import Bm25Retriever, EvalQuery, load_queries, split_queries
 from app.ingest.models import ProductRecord
 from app.ingest.pipeline import verify_subset
-from app.intelligence.adapter import IntentProvider
-from app.intelligence.chat_provider import ChatIntentProvider
-from app.intelligence.claude_cli_provider import ClaudeCliIntentProvider
-from app.intelligence.guardrail import CatalogVocabulary
+from app.intelligence.adapter import QueryUnderstandingProvider
+from app.intelligence.chat_provider import ChatQueryUnderstandingProvider
+from app.intelligence.claude_cli_provider import ClaudeCliQueryUnderstandingProvider
+from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.precompute import (
-    IntentSnapshot,
+    QueryIntentSnapshot,
     load_snapshot,
     run_offline_query_understanding_batch,
     save_snapshot,
@@ -63,7 +63,7 @@ def choose(grid: Sequence[dict[str, object]]) -> dict[str, object]:
     return sorted(grid, key=lambda row: (-row["mean_delta"], row["weight"], row["limit"]))[0]  # type: ignore[arg-type,return-value]
 
 
-def dev_grid(retriever: Callable[[str, int], Sequence[str]], dev: Sequence[EvalQuery], snapshot: IntentSnapshot) -> list[dict[str, object]]:
+def dev_grid(retriever: Callable[[str, int], Sequence[str]], dev: Sequence[EvalQuery], snapshot: QueryIntentSnapshot) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for limit in LIMITS:
         for weight in WEIGHTS:
@@ -85,7 +85,7 @@ def dev_grid(retriever: Callable[[str, int], Sequence[str]], dev: Sequence[EvalQ
 def main(
     argv: Sequence[str] | None = None,
     *,
-    provider_factory: Callable[..., IntentProvider] | None = None,
+    provider_factory: Callable[..., QueryUnderstandingProvider] | None = None,
     printer: Callable[[str], None] = print,
 ) -> int:
     import argparse
@@ -131,9 +131,9 @@ def main(
         if args.api_key_env and not key:
             printer(f"environment variable {args.api_key_env} is empty or unset")
             return 2
-        factory = provider_factory or ChatIntentProvider
+        factory = provider_factory or ChatQueryUnderstandingProvider
         provider = (
-            ClaudeCliIntentProvider(args.claude_cli, max_requests=args.max_requests, domain=DOMAIN)
+            ClaudeCliQueryUnderstandingProvider(args.claude_cli, max_requests=args.max_requests, domain=DOMAIN)
             if args.claude_cli
             else factory(
                 args.endpoint,
@@ -153,7 +153,7 @@ def main(
                 [q.text for q in dev],
                 provider,
                 source=getattr(provider, "cache_name", "provider"),
-                vocabulary=CatalogVocabulary(terms=(r.title for r in records)),
+                vocabulary=CatalogGroundingGuardrail(terms=(r.title for r in records)),
             )
         finally:
             close = getattr(provider, "close", None)

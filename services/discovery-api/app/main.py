@@ -15,10 +15,10 @@ from fastapi import FastAPI
 from app.config import settings_from_env
 from app.demo_data import load_demo_catalog
 from app.embedding import create_embedder
-from app.intelligence.adapter import BoundedIntentAdapter
-from app.intelligence.guardrail import CatalogVocabulary
-from app.intelligence.precompute import SnapshotError, SnapshotIntentProvider, load_snapshot
-from app.intelligence.telemetry import ObservedIntentAdapter
+from app.intelligence.adapter import GuardedIntentGenerator
+from app.intelligence.guardrail import CatalogGroundingGuardrail
+from app.intelligence.precompute import PrecomputedQueryUnderstanding, SnapshotError, load_snapshot
+from app.intelligence.telemetry import InstrumentedIntentProvider
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
@@ -31,7 +31,7 @@ API_PREFIX = "/api/discovery"
 logger = logging.getLogger(__name__)
 
 
-def build_intent_observer(snapshot_path: str | None) -> ObservedIntentAdapter | None:
+def build_intent_observer(snapshot_path: str | None) -> InstrumentedIntentProvider | None:
     """Serve precomputed intent suggestions from a snapshot file; None (deterministic search) if unset or unusable.
 
     No model is called while serving. A missing or invalid snapshot is logged and ignored so search stays up.
@@ -43,8 +43,8 @@ def build_intent_observer(snapshot_path: str | None) -> ObservedIntentAdapter | 
     except SnapshotError as error:
         logger.warning("intent snapshot ignored, search stays deterministic: %s", error)
         return None
-    provider = SnapshotIntentProvider(snapshot)
-    return ObservedIntentAdapter(BoundedIntentAdapter(provider, vocabulary=CatalogVocabulary()))
+    provider = PrecomputedQueryUnderstanding(snapshot)
+    return InstrumentedIntentProvider(GuardedIntentGenerator(provider, vocabulary=CatalogGroundingGuardrail()))
 
 
 def create_app() -> FastAPI:

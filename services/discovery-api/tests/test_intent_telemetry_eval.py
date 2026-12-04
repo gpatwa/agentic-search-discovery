@@ -4,13 +4,13 @@ from pathlib import Path
 import pytest
 
 from app.evaluation.intent_eval import SCOPE, build_intent_report, load_query_texts, main
-from app.intelligence.adapter import BoundedIntentAdapter, ScriptedIntentMode, ScriptedIntentProvider
-from app.intelligence.cache import CachedIntentProvider
-from app.intelligence.guardrail import CatalogVocabulary
+from app.intelligence.adapter import GuardedIntentGenerator, ScriptedIntentMode, ScriptedQueryUnderstandingProvider
+from app.intelligence.cache import QueryIntentCache
+from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.telemetry import (
     CacheOutcome,
+    InstrumentedIntentProvider,
     IntentOutcome,
-    ObservedIntentAdapter,
     bucket_latency,
 )
 from app.telemetry.discovery import LatencyBucket
@@ -19,9 +19,9 @@ QUERIES = Path(__file__).parent / "fixtures" / "golden" / "queries.json"
 
 
 def test_records_outcome_cache_cost_and_never_the_query() -> None:
-    cache = CachedIntentProvider(ScriptedIntentProvider(), provider_name="scripted")
-    observed = ObservedIntentAdapter(
-        BoundedIntentAdapter(cache), cache=cache, cost_per_provider_call_usd=0.002
+    cache = QueryIntentCache(ScriptedQueryUnderstandingProvider(), provider_name="scripted")
+    observed = InstrumentedIntentProvider(
+        GuardedIntentGenerator(cache), cache=cache, cost_per_provider_call_usd=0.002
     )
 
     observed.resolve("secret query text")
@@ -35,7 +35,7 @@ def test_records_outcome_cache_cost_and_never_the_query() -> None:
 
 
 def test_fallback_outcomes_and_guardrail_drops_are_recorded() -> None:
-    model_off = ObservedIntentAdapter(BoundedIntentAdapter())
+    model_off = InstrumentedIntentProvider(GuardedIntentGenerator())
     model_off.resolve("racing")
     assert model_off.records[0].outcome is IntentOutcome.MODEL_OFF
     assert model_off.records[0].cache is CacheOutcome.NONE
@@ -44,19 +44,19 @@ def test_fallback_outcomes_and_guardrail_drops_are_recorded() -> None:
         (ScriptedIntentMode.TIMEOUT, IntentOutcome.PROVIDER_TIMEOUT),
         (ScriptedIntentMode.MALFORMED, IntentOutcome.PROVIDER_INVALID),
     ):
-        observed = ObservedIntentAdapter(BoundedIntentAdapter(ScriptedIntentProvider(mode)))
+        observed = InstrumentedIntentProvider(GuardedIntentGenerator(ScriptedQueryUnderstandingProvider(mode)))
         observed.resolve("racing")
         assert observed.records[0].outcome is outcome
 
-    guarded = ObservedIntentAdapter(
-        BoundedIntentAdapter(ScriptedIntentProvider(expansions=("zzz unrelated",)), vocabulary=CatalogVocabulary())
+    guarded = InstrumentedIntentProvider(
+        GuardedIntentGenerator(ScriptedQueryUnderstandingProvider(expansions=("zzz unrelated",)), vocabulary=CatalogGroundingGuardrail())
     )
     guarded.resolve("racing")
     assert guarded.records[0].guardrail_dropped == 1
 
 
 def test_records_are_bounded_and_summary_is_consistent() -> None:
-    observed = ObservedIntentAdapter(BoundedIntentAdapter(), max_records=3)
+    observed = InstrumentedIntentProvider(GuardedIntentGenerator(), max_records=3)
     for _ in range(5):
         observed.resolve("racing")
 
@@ -65,7 +65,7 @@ def test_records_are_bounded_and_summary_is_consistent() -> None:
     assert summary["requests"] == 3
     assert summary["estimated_cost_usd_per_1k"] == 0.0
     with pytest.raises(ValueError):
-        ObservedIntentAdapter(BoundedIntentAdapter(), cost_per_provider_call_usd=-1)
+        InstrumentedIntentProvider(GuardedIntentGenerator(), cost_per_provider_call_usd=-1)
 
 
 def test_latency_buckets() -> None:

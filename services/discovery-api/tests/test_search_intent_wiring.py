@@ -6,16 +6,16 @@ import pytest
 from tests.test_search_endpoint import _documents, _request, _user
 
 from app.config import settings_from_env
-from app.intelligence.adapter import BoundedIntentAdapter
-from app.intelligence.precompute import IntentSnapshot, SnapshotEntry, SnapshotIntentProvider, save_snapshot
-from app.intelligence.telemetry import IntentOutcome, ObservedIntentAdapter
+from app.intelligence.adapter import GuardedIntentGenerator
+from app.intelligence.precompute import PrecomputedQueryUnderstanding, QueryIntentSnapshot, SnapshotEntry, save_snapshot
+from app.intelligence.telemetry import InstrumentedIntentProvider, IntentOutcome
 from app.main import build_intent_observer
 from app.routes.search import LocalSearchService
 
 
-def _observer(entries: dict[str, SnapshotEntry]) -> ObservedIntentAdapter:
-    snapshot = IntentSnapshot(source="test", attempted=len(entries), entries=entries)
-    return ObservedIntentAdapter(BoundedIntentAdapter(SnapshotIntentProvider(snapshot)))
+def _observer(entries: dict[str, SnapshotEntry]) -> InstrumentedIntentProvider:
+    snapshot = QueryIntentSnapshot(source="test", attempted=len(entries), entries=entries)
+    return InstrumentedIntentProvider(GuardedIntentGenerator(PrecomputedQueryUnderstanding(snapshot)))
 
 
 def _ids(response) -> list[str]:
@@ -89,7 +89,7 @@ def test_setting_is_off_by_default_and_reads_the_env_var() -> None:
 
 def test_observer_loads_a_valid_snapshot_and_ignores_a_bad_one(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     good = tmp_path / "good.json"
-    save_snapshot(IntentSnapshot(source="t", attempted=1, entries={"mystery": SnapshotEntry(expansions=("racing",))}), good)
+    save_snapshot(QueryIntentSnapshot(source="t", attempted=1, entries={"mystery": SnapshotEntry(expansions=("racing",))}), good)
     assert build_intent_observer(str(good)) is not None
 
     bad = tmp_path / "bad.json"

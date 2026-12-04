@@ -13,8 +13,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.intelligence.adapter import BoundedIntentAdapter, IntentResolution
-from app.intelligence.cache import CachedIntentProvider
+from app.intelligence.adapter import GuardedIntentGenerator, IntentResolution
+from app.intelligence.cache import QueryIntentCache
 from app.telemetry.discovery import LatencyBucket
 
 
@@ -56,14 +56,14 @@ def bucket_latency(milliseconds: float) -> LatencyBucket:
     return LatencyBucket.GE_1000_MS
 
 
-class ObservedIntentAdapter:
-    """Resolve intents exactly as `BoundedIntentAdapter` does and record one event per call."""
+class InstrumentedIntentProvider:
+    """Resolve intents exactly as `GuardedIntentGenerator` does and record one event per call."""
 
     def __init__(
         self,
-        adapter: BoundedIntentAdapter,
+        adapter: GuardedIntentGenerator,
         *,
-        cache: CachedIntentProvider | None = None,
+        cache: QueryIntentCache | None = None,
         cost_per_provider_call_usd: float = 0.0,
         clock: Callable[[], float] = time.perf_counter,
         max_records: int = 10_000,

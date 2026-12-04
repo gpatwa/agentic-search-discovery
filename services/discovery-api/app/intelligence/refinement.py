@@ -6,7 +6,7 @@ from typing import Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.intelligence.adapter import BoundedIntentAdapter
+from app.intelligence.adapter import GuardedIntentGenerator
 from app.intelligence.intent import MAX_CATALOG_IDS, StructuredDiscoveryIntent
 from app.query.parser import QueryConstraints
 
@@ -64,10 +64,10 @@ def start_session(
     raw_query: str,
     *,
     explicit_catalog_ids: tuple[str, ...] = (),
-    adapter: BoundedIntentAdapter | None = None,
+    adapter: GuardedIntentGenerator | None = None,
 ) -> RefinementSession:
     """Create a session from the bounded IMD-070/071 contract."""
-    resolved = (adapter or BoundedIntentAdapter()).resolve(
+    resolved = (adapter or GuardedIntentGenerator()).resolve(
         raw_query,
         explicit_catalog_ids=explicit_catalog_ids,
     )
@@ -79,7 +79,7 @@ def refine_session(
     follow_up: str,
     *,
     operation: RefinementOperation,
-    adapter: BoundedIntentAdapter | None = None,
+    adapter: GuardedIntentGenerator | None = None,
     caller_context: Mapping[str, object] | None = None,
 ) -> RefinementResult:
     """Apply allowlisted follow-up constraints without retaining caller context."""
@@ -90,7 +90,7 @@ def refine_session(
 
     # The context belongs to the caller and is deliberately neither inspected nor stored.
     del caller_context
-    resolved = (adapter or BoundedIntentAdapter()).resolve(
+    resolved = (adapter or GuardedIntentGenerator()).resolve(
         follow_up,
         explicit_catalog_ids=session.current_intent.explicit_catalog_ids,
     )

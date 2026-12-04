@@ -4,6 +4,8 @@ Industry search has converged on one funnel: **query understanding, retrieval (c
 
 Grading used throughout: **Standard** = used by 3 or more independent sources across at least two groups (companies, vendors, academic). **Common** = 2 sources, or several sources from one group. **Specific** = one company or vendor. **No source** = no published source found.
 
+> Status (2026-12-04): the renames in the mapping table below were applied in code, except module and file names, configuration names and the `intent_lexical_N` source names. The table keeps the old names as the starting point. See the rename table in `docs/DISCOVERY_ARCHITECTURE.md`.
+
 ## The funnel vocabulary is settled; the edges are not
 
 The retrieval-then-ranking core is the most stable part. YouTube's two-stage design (candidate generation, then ranking) is the canonical citation ([Google Research](https://research.google/pubs/deep-neural-networks-for-youtube-recommendations/)). A recsys retrieval survey calls retrieval and ranking the two core stages and pre-ranking and re-ranking optional ([arXiv 2407.21022](https://arxiv.org/html/2407.21022v2)). An industrial ranking survey uses matching, pre-ranking, fine-grained ranking and post-ranking ([TOIS 2026](https://guyulongcs.github.io/files/TOIS2026_DLTR.pdf)). Airbnb publishes the most explicit company funnel: retrieval, first-stage model, setwise re-ranker, then business logic ([Airbnb](https://airbnb.tech/ai-ml/embedding-based-retrieval-for-airbnb-search/)). Pinterest names retrieval, pre-ranking, ranking and blending ([arXiv 2504.06609](https://arxiv.org/html/2504.06609v1)). The edges are weaker: "blending", "L0/L1/L2" numbering and "feature store" each rest on one or two sources.

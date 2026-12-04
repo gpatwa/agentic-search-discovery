@@ -16,9 +16,9 @@ from pathlib import Path
 
 from app.embedding.azure_openai import token_provider_for
 from app.evaluation.intent_eval import load_query_texts
-from app.intelligence.adapter import BoundedIntentAdapter, IntentProvider
-from app.intelligence.chat_provider import ChatIntentProvider
-from app.intelligence.guardrail import CatalogVocabulary
+from app.intelligence.adapter import GuardedIntentGenerator, QueryUnderstandingProvider
+from app.intelligence.chat_provider import ChatQueryUnderstandingProvider
+from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.query.parser import parse_query
 
 SCOPE = "offline live run on the given query file; safety bars only; no relevance or quality claim"
@@ -32,12 +32,12 @@ def percentile(values: Sequence[float], fraction: float) -> float:
 
 
 def run_live_eval(
-    provider: IntentProvider,
+    provider: QueryUnderstandingProvider,
     texts: Sequence[str],
     *,
     clock: Callable[[], float] = time.perf_counter,
 ) -> dict[str, object]:
-    adapter = BoundedIntentAdapter(provider, vocabulary=CatalogVocabulary())
+    adapter = GuardedIntentGenerator(provider, vocabulary=CatalogGroundingGuardrail())
     latencies: list[float] = []
     reasons: dict[str, int] = {}
     served_ok = preserved = dropped = suggestions = 0
@@ -68,7 +68,7 @@ def run_live_eval(
 def main(
     argv: Sequence[str] | None = None,
     *,
-    provider_factory: Callable[..., IntentProvider] | None = None,
+    provider_factory: Callable[..., QueryUnderstandingProvider] | None = None,
     printer: Callable[[str], None] = print,
 ) -> int:
     import argparse
@@ -88,7 +88,7 @@ def main(
     if not args.confirm_live:
         printer("refusing to run: this makes billable model calls; pass --confirm-live")
         return 2
-    factory = provider_factory or ChatIntentProvider
+    factory = provider_factory or ChatQueryUnderstandingProvider
     key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
     if args.api_key_env and not key:
         printer(f"environment variable {args.api_key_env} is empty or unset")

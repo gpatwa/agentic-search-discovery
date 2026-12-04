@@ -9,13 +9,13 @@ plan changes a README claim; that is gate G7 below.
 
 ## Goal
 
-Put one real model behind the existing `IntentProvider` interface, prove on evidence that it helps without breaking the
+Put one real model behind the existing `QueryUnderstandingProvider` interface, prove on evidence that it helps without breaking the
 safety boundary, and keep the deterministic path as the fallback and kill-switch target. "Helps" is defined before any
 live call, not after (gate G3).
 
 ## What already exists (verified in the repo)
 
-- `IntentProvider` and `BoundedIntentAdapter`: provider output is untrusted, validated, and checked to leave parser-owned
+- `QueryUnderstandingProvider` and `GuardedIntentGenerator`: provider output is untrusted, validated, and checked to leave parser-owned
   meaning and caller catalog IDs unchanged; any failure falls back to the deterministic intent.
 - Guardrail, cache and telemetry from the previous chapter; an evaluation harness that so far only exercises fakes.
 - `IntelligenceSafetyPolicy`: kill switch, input and output token budgets, redaction, prompt-injection quarantine.
@@ -42,7 +42,7 @@ CLAUDE.md forbids live validation and cloud changes otherwise.
 
 **Stage 0: decisions (owner).** Answer the open questions below and record the answers in this file.
 
-**Stage 1: provider code, fakes only (no approval needed).** A `ChatIntentProvider` implementing `IntentProvider` over an
+**Stage 1: provider code, fakes only (no approval needed).** A `ChatQueryUnderstandingProvider` implementing `QueryUnderstandingProvider` over an
 injected HTTP client, so tests use a fake transport.
 - Prompts are versioned constants, one per rewrite kind (synonym, broader, substitute), asking for strict JSON that matches
   `StructuredDiscoveryIntent`. The user's query goes in as quoted data, never concatenated into instructions.
@@ -137,8 +137,8 @@ Instacart-style split: precompute intents for head queries offline into the cach
 
 `app/intelligence/precompute.py` and `python -m app.evaluation.intent_precompute`: pick the most frequent normalised
 queries from a log, run each once through the live provider plus strict validation and the catalogue guardrail, and save a
-snapshot (JSON, per query only `expansions` and `rewrites`). `SnapshotIntentProvider` serves it with no model and no
-network; a missing query raises `IntentMiss`, the adapter falls back to the deterministic intent, and telemetry records
+snapshot (JSON, per query only `expansions` and `rewrites`). `PrecomputedQueryUnderstanding` serves it with no model and no
+network; a missing query raises `QueryIntentMiss`, the adapter falls back to the deterministic intent, and telemetry records
 `provider_miss`. The served intent is rebuilt from the real query's parse, so an entry cannot alter parser-owned meaning,
 and every hit is re-validated. Loading refuses a snapshot from another intent version. A snapshot holds query text and
 model suggestions: handle it like the query log.
@@ -317,7 +317,7 @@ installed locally); a score threshold. The wiring stays off by default; README c
 another model, then to use their Claude subscription. Same data, subset, prompt (`intent-chat-v1`, retail products), samples
 (200 held-out, 200 dev), fusion and protocol as before; only the model differs.
 
-- **Claude Haiku** through the local `claude` command (`ClaudeCliIntentProvider`, PR #25): every tool, settings source, slash
+- **Claude Haiku** through the local `claude` command (`ClaudeCliQueryUnderstandingProvider`, PR #25): every tool, settings source, slash
   command and session persistence disabled, empty temp directory, query on stdin as quoted JSON, same two-field contract and
   guardrail. It sent the redacted text of about 400 ESCI queries to Anthropic and used subscription allowance. Offline
   evaluation only; not reachable from settings or serving.

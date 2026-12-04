@@ -34,12 +34,12 @@ from app.evaluation.product_search import (
 )
 from app.ingest.models import ProductRecord
 from app.ingest.pipeline import verify_subset
-from app.intelligence.adapter import IntentProvider
+from app.intelligence.adapter import QueryUnderstandingProvider
 from app.intelligence.cache import normalize_query
-from app.intelligence.chat_provider import ChatIntentProvider
-from app.intelligence.claude_cli_provider import ClaudeCliIntentProvider
-from app.intelligence.guardrail import CatalogVocabulary
-from app.intelligence.precompute import IntentSnapshot, SnapshotEntry, run_offline_query_understanding_batch
+from app.intelligence.chat_provider import ChatQueryUnderstandingProvider
+from app.intelligence.claude_cli_provider import ClaudeCliQueryUnderstandingProvider
+from app.intelligence.guardrail import CatalogGroundingGuardrail
+from app.intelligence.precompute import QueryIntentSnapshot, SnapshotEntry, run_offline_query_understanding_batch
 
 SCOPE = "ESCI US product subset, held-out query sample, BM25; benchmark direction only; not a Discovery ranking claim"
 RRF_K = 60
@@ -91,7 +91,7 @@ def paired_bootstrap(deltas: Sequence[float], *, seed: int = 7, draws: int = 200
 def evaluate_configs(
     retriever: Callable[[str, int], Sequence[str]],
     queries: Sequence[EvalQuery],
-    snapshot: IntentSnapshot,
+    snapshot: QueryIntentSnapshot,
     *,
     k: int = 10,
     weight: float = 1.0,
@@ -154,7 +154,7 @@ def sample_held_out(queries: Sequence[EvalQuery], *, seed: int, held_out_fractio
 def main(
     argv: Sequence[str] | None = None,
     *,
-    provider_factory: Callable[..., IntentProvider] | None = None,
+    provider_factory: Callable[..., QueryUnderstandingProvider] | None = None,
     printer: Callable[[str], None] = print,
 ) -> int:
     import argparse
@@ -195,11 +195,11 @@ def main(
     queries, dropped = load_queries(args.examples, {r.product_id for r in records}, locale=manifest.locale)
     sample = sample_held_out(queries, seed=args.seed, held_out_fraction=args.held_out_fraction, size=args.sample)
     retriever = Bm25Retriever(records)
-    vocabulary = CatalogVocabulary(terms=(r.title for r in records))
+    vocabulary = CatalogGroundingGuardrail(terms=(r.title for r in records))
 
-    factory = provider_factory or ChatIntentProvider
+    factory = provider_factory or ChatQueryUnderstandingProvider
     provider = (
-        ClaudeCliIntentProvider(args.claude_cli, max_requests=args.max_requests, domain=DOMAIN)
+        ClaudeCliQueryUnderstandingProvider(args.claude_cli, max_requests=args.max_requests, domain=DOMAIN)
         if args.claude_cli
         else factory(
             args.endpoint,

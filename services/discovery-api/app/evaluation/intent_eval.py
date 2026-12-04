@@ -10,11 +10,11 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from app.intelligence.adapter import BoundedIntentAdapter, ScriptedIntentMode, ScriptedIntentProvider
-from app.intelligence.cache import CachedIntentProvider
-from app.intelligence.guardrail import CatalogVocabulary
+from app.intelligence.adapter import GuardedIntentGenerator, ScriptedIntentMode, ScriptedQueryUnderstandingProvider
+from app.intelligence.cache import QueryIntentCache
+from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.intent import IntentRewrite, RewriteKind
-from app.intelligence.telemetry import ObservedIntentAdapter
+from app.intelligence.telemetry import InstrumentedIntentProvider
 from app.query.parser import parse_query
 
 SCOPE = "plumbing only: scripted fake providers; no model or retrieval quality is measured"
@@ -31,7 +31,7 @@ def load_query_texts(path: Path) -> list[str]:
         return [str(record["text"]) for record in json.load(handle)]
 
 
-def _run(name: str, observed: ObservedIntentAdapter, texts: Sequence[str], *, passes: int = 1) -> dict[str, object]:
+def _run(name: str, observed: InstrumentedIntentProvider, texts: Sequence[str], *, passes: int = 1) -> dict[str, object]:
     preserved = 0
     total = 0
     for _ in range(passes):
@@ -47,27 +47,27 @@ def _run(name: str, observed: ObservedIntentAdapter, texts: Sequence[str], *, pa
 
 
 def build_intent_report(texts: Sequence[str]) -> Mapping[str, object]:
-    vocabulary = CatalogVocabulary()
+    vocabulary = CatalogGroundingGuardrail()
     configs: list[dict[str, object]] = []
 
-    configs.append(_run("model_off", ObservedIntentAdapter(BoundedIntentAdapter()), texts))
+    configs.append(_run("model_off", InstrumentedIntentProvider(GuardedIntentGenerator()), texts))
 
-    scripted = ScriptedIntentProvider(expansions=("racing adventure",))
-    configs.append(_run("scripted", ObservedIntentAdapter(BoundedIntentAdapter(scripted)), texts))
+    scripted = ScriptedQueryUnderstandingProvider(expansions=("racing adventure",))
+    configs.append(_run("scripted", InstrumentedIntentProvider(GuardedIntentGenerator(scripted)), texts))
 
-    noisy = ScriptedIntentProvider(expansions=_NOISY_EXPANSIONS, rewrites=_NOISY_REWRITES)
+    noisy = ScriptedQueryUnderstandingProvider(expansions=_NOISY_EXPANSIONS, rewrites=_NOISY_REWRITES)
     configs.append(
-        _run("scripted_noisy_with_guardrail", ObservedIntentAdapter(BoundedIntentAdapter(noisy, vocabulary=vocabulary)), texts)
+        _run("scripted_noisy_with_guardrail", InstrumentedIntentProvider(GuardedIntentGenerator(noisy, vocabulary=vocabulary)), texts)
     )
 
     for label, mode in (("scripted_timeout", ScriptedIntentMode.TIMEOUT), ("scripted_malformed", ScriptedIntentMode.MALFORMED)):
-        configs.append(_run(label, ObservedIntentAdapter(BoundedIntentAdapter(ScriptedIntentProvider(mode))), texts))
+        configs.append(_run(label, InstrumentedIntentProvider(GuardedIntentGenerator(ScriptedQueryUnderstandingProvider(mode))), texts))
 
     # Same traffic twice through a cache: the second pass should be served almost entirely from it.
-    inner = ScriptedIntentProvider(expansions=("racing adventure",))
-    cache = CachedIntentProvider(inner, provider_name="scripted")
+    inner = ScriptedQueryUnderstandingProvider(expansions=("racing adventure",))
+    cache = QueryIntentCache(inner, provider_name="scripted")
     configs.append(
-        _run("scripted_cached_two_passes", ObservedIntentAdapter(BoundedIntentAdapter(cache), cache=cache), texts, passes=2)
+        _run("scripted_cached_two_passes", InstrumentedIntentProvider(GuardedIntentGenerator(cache), cache=cache), texts, passes=2)
     )
 
     return {"scope": SCOPE, "queries": len(texts), "configs": configs}

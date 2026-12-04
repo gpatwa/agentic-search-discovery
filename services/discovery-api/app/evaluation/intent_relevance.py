@@ -18,9 +18,9 @@ from pathlib import Path
 from app.contracts.discovery import DiscoveryRequestContext
 from app.domain.models import ExperienceRecord, UserProfile
 from app.evaluation.metrics import mean_reciprocal_rank, ndcg_at_k, recall_at_k
-from app.intelligence.adapter import BoundedIntentAdapter
-from app.intelligence.guardrail import CatalogVocabulary
-from app.intelligence.precompute import IntentSnapshot, SnapshotIntentProvider, load_snapshot
+from app.intelligence.adapter import GuardedIntentGenerator
+from app.intelligence.guardrail import CatalogGroundingGuardrail
+from app.intelligence.precompute import PrecomputedQueryUnderstanding, QueryIntentSnapshot, load_snapshot
 from app.routes.search import LocalSearchService, SearchRequest
 from app.search.mapper import CatalogDocumentInput, CatalogDocumentMappingError, map_catalog_document
 
@@ -128,10 +128,10 @@ def build_report(golden_dir: Path, snapshot_path: Path, k: int = 10) -> dict[str
     snapshot = load_snapshot(snapshot_path)
     categories = {item["query_id"]: item["category"] for item in queries}
 
-    def service_for(candidate: IntentSnapshot | None) -> LocalSearchService:
+    def service_for(candidate: QueryIntentSnapshot | None) -> LocalSearchService:
         if candidate is None:
             return LocalSearchService(documents, profiles)
-        adapter = BoundedIntentAdapter(SnapshotIntentProvider(candidate), vocabulary=CatalogVocabulary())
+        adapter = GuardedIntentGenerator(PrecomputedQueryUnderstanding(candidate), vocabulary=CatalogGroundingGuardrail())
         return LocalSearchService(documents, profiles, intent_adapter=adapter)
 
     baseline = score(run_queries(service_for(None), queries), judgments, k)
