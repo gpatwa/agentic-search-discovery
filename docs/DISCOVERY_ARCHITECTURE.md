@@ -1,12 +1,23 @@
 # Discovery architecture (component level)
 
-Written 2026-11-29 from `origin/main` at `b687ad7`. One-line descriptions of modules come from each module's own docstring;
+Written 2026-11-29 from `b687ad7`; updated 2026-12-03 from `origin/main` at `f4bb687` (new providers, skip reasons, results from four models, diagrams). One-line descriptions of modules come from each module's own docstring;
 statements about behaviour come from code and tests I read or ran in the intent-layer work (marked "verified"). Modules I did
 not read beyond their docstring are listed but not described further. This is a map, not a design approval. The decision
 records are the ADRs in `docs/adr/`; this file does not replace them.
 
 Model use is optional and off by default (`no_model=True`). The only model call in the default code path is Azure OpenAI
 embeddings, and only when `embedding_provider=azure_openai`. The agentic capability is roadmap, not a feature.
+
+## Diagrams (interactive, generated with Archify)
+
+- [System: request path and backends](diagrams/discovery-system.html), spec `diagrams/discovery-system.architecture.json`
+- [Intent layer: serving path and offline snapshot build](diagrams/discovery-intent-layer.html), spec `diagrams/discovery-intent-layer.architecture.json`
+
+Open the HTML files in a browser (light and dark themes, pan and zoom, path tracing). The JSON specs are the source: edit
+them and re-run `node bin/archify.mjs deliver architecture <spec> <html> --quality showcase` from the Archify skill.
+Both diagrams passed the skill's showcase validation and its automated browser check at 1440x900 to 2048x1320. They were
+drawn from this file and the module docstrings, not from a fresh trace of every route, and they omit the ranking and
+candidate modules (see section 3).
 
 ## 1. System context
 
@@ -78,8 +89,9 @@ change meaning, identity or eligibility. Everything is behind the `IntentProvide
 | `guardrail.py` | `CatalogVocabulary` and `apply_catalog_guardrail`: drop expansions and rewrites sharing no word with the catalogue vocabulary or the query. A lexical check, not a semantic one. |
 | `cache.py` | `CachedIntentProvider`: exact normalised-query cache with TTL and size bound, scoped by provider name and intent version; never stores failures, invalid output or caller catalog IDs; hits are re-validated by the adapter. In-memory, per process. |
 | `telemetry.py` | `ObservedIntentAdapter`: one record per request (outcome, cache result, bucketed latency, guardrail drops, estimated cost); no query text or identifiers. |
-| `chat_provider.py` | `ChatIntentProvider`: Azure OpenAI chat provider. **Off by default** (`intent_provider=none`; enabling needs `no_model=False` and full https and auth config). Query goes in as quoted JSON data; the model may supply only `expansions` and `rewrites`; request cap, spend ceiling, bounded retries, errors carry status only; runs the safety policy first. Tested with a fake transport; run live only in offline evaluations. |
-| `precompute.py` | Offline head-query snapshot: `select_head_queries`, `build_snapshot` (full adapter plus guardrail), atomic `save_snapshot`, strict `load_snapshot` (format and intent-version checked), `SnapshotIntentProvider` (serving; no network; a miss raises `IntentMiss`). Entries hold only expansions and rewrites; the served intent is rebuilt from the real query's parse. |
+| `chat_provider.py` | `ChatIntentProvider`: Azure OpenAI chat provider. **Off by default** (`intent_provider=none`; enabling needs `no_model=False` and full https and auth config). Query goes in as quoted JSON data; the model may supply only `expansions` and `rewrites`; request cap, spend ceiling, bounded retries, errors carry status only; runs the safety policy first. `local=True` talks to an OpenAI-compatible server on this machine (Ollama): loopback `http` only, no key, non-billable. `intent_from_model_text` is the shared reply check (two-field contract, rebuild from the parse). Tested with a fake transport; run live only in offline evaluations. |
+| `claude_cli_provider.py` | `ClaudeCliIntentProvider`: asks Claude through the local `claude -p` command (subscription). Every tool, settings source, slash command and session persistence disabled, empty temp directory, query on stdin as quoted JSON, request cap, errors carry a short reason only. Offline evaluation only; not reachable from settings or serving; the scripts need `--confirm-live`. |
+| `precompute.py` | Offline head-query snapshot: `select_head_queries`, `build_snapshot` (full adapter plus guardrail; records `skipped` counts by reason: exception type name, `emptied_by_guardrail`, `model_returned_nothing`; no query text), atomic `save_snapshot`, strict `load_snapshot` (format and intent-version checked), `SnapshotIntentProvider` (serving; no network; a miss raises `IntentMiss`). Entries hold only expansions and rewrites; the served intent is rebuilt from the real query's parse. |
 | `safety.py` | `IntelligenceSafetyPolicy`: kill switch, input and output token budgets, secret redaction (bearer tokens, key/token/password values; **emails and phone numbers are not redacted**), prompt-injection quarantine. |
 | `judge.py`, `refinement.py` | Offline relevance judge with a scripted provider (no model client) and session refinement over the adapter. Not read in depth in this pass. |
 
@@ -98,7 +110,7 @@ retriever, eligibility and blocked-ID handling as the main source and, for the O
 embedding call).
 
 Offline build (billable, explicit flags): `intent_precompute` or `product_intent_eval` selects head queries, calls the chat
-provider once per query (capped, `--confirm-live`, key only from a named environment variable), validates and guardrails
+provider once per query (capped; Azure and Claude CLI need `--confirm-live`, the Azure key only from a named environment variable; `--local` uses Ollama at no cost), validates and guardrails
 the answers, and writes the snapshot file. A snapshot holds query text and model suggestions; treat it like the query log.
 
 ### Evaluation tools (`app/evaluation`)
@@ -110,7 +122,7 @@ the answers, and writes the snapshot file. A snapshot holds query text and model
 | `intent_precompute.py` | Build a snapshot and measure serving from it |
 | `intent_relevance.py` | Golden-corpus relevance: baseline vs suggestions vs a shuffled control |
 | `product_search.py` | ESCI product evaluation: BM25 baseline, held-out split, graded nDCG |
-| `product_intent_eval.py`, `product_intent_tune.py` | Suggestions on real ESCI subset; weight tuning on dev |
+| `product_intent_eval.py`, `product_intent_tune.py` | Suggestions on real ESCI subset; weight tuning on dev; `--local` and `--claude-cli` model choices; reports include skip reasons |
 | `metrics.py` | Pure retrieval metrics (recall, MRR, nDCG, coverage, diversity, calibration) |
 
 ### Evidence so far (what the numbers do and do not say)
@@ -118,10 +130,13 @@ the answers, and writes the snapshot file. A snapshot holds query text and model
 - Safety, live (`gpt-6-luna`, 30 synthetic queries): 0 contract violations served; fallback 3.3%; p95 latency 9.8 s, over the
   1.5 s bar. The snapshot design takes the model off the query path (serve p95 0.19 ms in-process).
 - Relevance on the 30-query golden corpus: nDCG@10 0.377 to 0.567. A hand-written, tiny corpus; direction only.
-- Relevance on real ESCI (US 25k subset, 200 held-out queries, BM25): +0.009 nDCG@10, 95% interval -0.026 to +0.041, not
-  distinguishable from zero. Wrong suggestions cost -0.261. Weight tuning on dev did not find a setting that beats baseline.
+- Relevance on real ESCI (US 25k subset, 200 held-out queries, BM25 nDCG@10 0.441), weight 1.0 with 3 suggestions, mean
+  paired delta with 95% interval: `gpt-6-luna` +0.009 (-0.026 to +0.041); Claude Haiku -0.0004 (-0.041 to +0.037);
+  `qwen3` 8B -0.027 (-0.056 to +0.003); `llama3` 8B -0.098 (-0.137 to -0.061). Wrong suggestions cost about -0.25 to -0.30
+  every time. Weight tuning on dev found no setting that beats baseline for any model. Coverage 161 to 200 of 200.
+- The ESCI test is biased against suggestions (90% of the top 10 unjudged, tail queries, off-domain); see the chapter plan.
 - Conclusion carried in `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md`: keep the snapshot setting unset; the golden-corpus gain
-  should not be quoted.
+  should not be quoted. The owner has said the intent layer stays and the gaps are to be worked on; the wiring is still off.
 
 ## 5. Data and ranking components (docstring-level map)
 
@@ -151,5 +166,5 @@ the answers, and writes the snapshot file. A snapshot holds query text and model
 - What is live in Azure now (last known: images `d95a10d`; I did not re-check).
 - Wiring of the ranking and candidate modules into the routes beyond what is stated above.
 - Relevance for the experiences catalogue on real data (none exists; the pilot runs a fictional catalogue).
-- ESCI data terms (unconfirmed); the ESCI files are local and untracked.
+- ESCI data terms (unconfirmed); the ESCI files are local and untracked (re-downloaded 2026-12-02 into a scratch folder).
 - Any claim of LLM-powered or agentic search, learned personalisation, or engagement gains: not made.

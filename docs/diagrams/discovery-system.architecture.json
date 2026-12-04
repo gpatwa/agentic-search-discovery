@@ -1,0 +1,244 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Discovery system: request path and backends",
+    "output": "discovery-system.html",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    {
+      "id": "users",
+      "type": "external",
+      "label": "Browser",
+      "sublabel": "signed-in user",
+      "pos": [
+        30,
+        300
+      ],
+      "size": [
+        110,
+        60
+      ]
+    },
+    {
+      "id": "auth",
+      "type": "security",
+      "label": "Entra ID",
+      "sublabel": "sign-in, bearer tokens",
+      "pos": [
+        400,
+        120
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "web",
+      "type": "frontend",
+      "label": "discovery-web",
+      "sublabel": "React + nginx",
+      "pos": [
+        200,
+        300
+      ],
+      "size": [
+        120,
+        60
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "discovery-api",
+      "sublabel": "FastAPI /api/discovery",
+      "pos": [
+        400,
+        300
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "search",
+      "type": "backend",
+      "label": "Search path",
+      "sublabel": "eligibility, retrieve, rank",
+      "pos": [
+        640,
+        300
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "snapshot",
+      "type": "database",
+      "label": "Intent snapshot",
+      "sublabel": "file, off by default",
+      "pos": [
+        590,
+        120
+      ],
+      "size": [
+        150,
+        60
+      ],
+      "tag": "no model call"
+    },
+    {
+      "id": "catalog",
+      "type": "database",
+      "label": "Demo catalog",
+      "sublabel": "in-memory, default",
+      "pos": [
+        880,
+        160
+      ],
+      "size": [
+        140,
+        60
+      ]
+    },
+    {
+      "id": "opensearch",
+      "type": "database",
+      "label": "OpenSearch",
+      "sublabel": "on-demand search VM",
+      "pos": [
+        880,
+        300
+      ],
+      "size": [
+        140,
+        60
+      ],
+      "tag": "optional"
+    },
+    {
+      "id": "embed",
+      "type": "cloud",
+      "label": "Azure OpenAI",
+      "sublabel": "embeddings",
+      "pos": [
+        880,
+        440
+      ],
+      "size": [
+        140,
+        60
+      ],
+      "tag": "optional, billable"
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Azure Container Apps",
+      "wraps": [
+        "web",
+        "api"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "users-web",
+      "from": "users",
+      "to": "web",
+      "label": "HTTPS",
+      "variant": "emphasis"
+    },
+    {
+      "id": "web-api",
+      "from": "web",
+      "to": "api",
+      "label": "/api",
+      "variant": "emphasis"
+    },
+    {
+      "id": "auth-api",
+      "from": "auth",
+      "to": "api",
+      "label": "verify token",
+      "variant": "security",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 40
+    },
+    {
+      "id": "api-search",
+      "from": "api",
+      "to": "search",
+      "label": "search()"
+    },
+    {
+      "id": "snapshot-search",
+      "from": "snapshot",
+      "to": "search",
+      "label": "extra sources",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "search-catalog",
+      "from": "search",
+      "to": "catalog",
+      "label": "default",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
+      "id": "search-os",
+      "from": "search",
+      "to": "opensearch",
+      "label": "lexical, vector",
+      "variant": "dashed"
+    },
+    {
+      "id": "search-embed",
+      "from": "search",
+      "to": "embed",
+      "label": "embed query",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "left"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Default path",
+      "items": [
+        "Fake providers and the in-memory catalog",
+        "No model call anywhere on the default path",
+        "OpenSearch failure degrades to the local catalog"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Safety",
+      "items": [
+        "Identity bound from the verified token",
+        "Eligibility fails closed on age, safety, consent",
+        "Blocked IDs removed from every source"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Optional and off",
+      "items": [
+        "Intent snapshot: unset by default",
+        "Azure embeddings: embedding_provider=azure_openai",
+        "Live Azure state not re-checked since images d95a10d"
+      ]
+    }
+  ]
+}
