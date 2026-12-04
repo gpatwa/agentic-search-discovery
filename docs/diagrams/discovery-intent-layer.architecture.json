@@ -1,0 +1,244 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Intent layer: serving path and offline snapshot build",
+    "output": "discovery-intent-layer.html",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    {
+      "id": "query",
+      "type": "external",
+      "label": "Search request",
+      "sublabel": "parsed query",
+      "pos": [
+        30,
+        90
+      ],
+      "size": [
+        140,
+        60
+      ]
+    },
+    {
+      "id": "adapter",
+      "type": "backend",
+      "label": "BoundedIntentAdapter",
+      "sublabel": "validate, telemetry",
+      "pos": [
+        260,
+        90
+      ],
+      "size": [
+        160,
+        60
+      ]
+    },
+    {
+      "id": "guard",
+      "type": "security",
+      "label": "Catalog guardrail",
+      "sublabel": "drop off-vocabulary",
+      "pos": [
+        490,
+        90
+      ],
+      "size": [
+        150,
+        60
+      ]
+    },
+    {
+      "id": "fusion",
+      "type": "backend",
+      "label": "Fusion",
+      "sublabel": "up to 3 extra sources",
+      "pos": [
+        720,
+        90
+      ],
+      "size": [
+        140,
+        60
+      ]
+    },
+    {
+      "id": "sprov",
+      "type": "backend",
+      "label": "SnapshotIntentProvider",
+      "sublabel": "no network",
+      "pos": [
+        260,
+        230
+      ],
+      "size": [
+        160,
+        60
+      ]
+    },
+    {
+      "id": "snapshot",
+      "type": "database",
+      "label": "Intent snapshot",
+      "sublabel": "JSON, head queries",
+      "pos": [
+        490,
+        230
+      ],
+      "size": [
+        150,
+        60
+      ],
+      "tag": "off by default"
+    },
+    {
+      "id": "eval",
+      "type": "backend",
+      "label": "ESCI evaluation",
+      "sublabel": "tune, compare",
+      "pos": [
+        720,
+        230
+      ],
+      "size": [
+        140,
+        60
+      ]
+    },
+    {
+      "id": "safety",
+      "type": "security",
+      "label": "Safety policy",
+      "sublabel": "redact, cap, quarantine",
+      "pos": [
+        260,
+        370
+      ],
+      "size": [
+        160,
+        60
+      ]
+    },
+    {
+      "id": "build",
+      "type": "backend",
+      "label": "build_snapshot",
+      "sublabel": "offline, capped",
+      "pos": [
+        490,
+        370
+      ],
+      "size": [
+        150,
+        60
+      ],
+      "tag": "--confirm-live"
+    },
+    {
+      "id": "providers",
+      "type": "cloud",
+      "label": "Model providers",
+      "sublabel": "Azure chat, Ollama, Claude CLI",
+      "pos": [
+        30,
+        370
+      ],
+      "size": [
+        180,
+        60
+      ],
+      "tag": "offline only"
+    }
+  ],
+  "connections": [
+    {
+      "id": "query-adapter",
+      "from": "query",
+      "to": "adapter",
+      "label": "resolve()",
+      "variant": "emphasis"
+    },
+    {
+      "id": "adapter-guard",
+      "from": "adapter",
+      "to": "guard",
+      "label": "valid"
+    },
+    {
+      "id": "guard-fusion",
+      "from": "guard",
+      "to": "fusion",
+      "label": "phrases"
+    },
+    {
+      "id": "sprov-adapter",
+      "from": "sprov",
+      "to": "adapter",
+      "label": "hit or miss",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "snapshot-sprov",
+      "from": "snapshot",
+      "to": "sprov",
+      "label": "load"
+    },
+    {
+      "id": "snapshot-eval",
+      "from": "snapshot",
+      "to": "eval",
+      "label": "reads",
+      "variant": "dashed"
+    },
+    {
+      "id": "safety-build",
+      "from": "safety",
+      "to": "build",
+      "label": "screened"
+    },
+    {
+      "id": "build-snapshot",
+      "from": "build",
+      "to": "snapshot",
+      "label": "write",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "providers-safety",
+      "from": "providers",
+      "to": "safety"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Serving",
+      "items": [
+        "No model call; snapshot lookup only",
+        "A miss or any error falls back to normal search",
+        "Cannot change identity, eligibility or blocked IDs"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Offline build",
+      "items": [
+        "Model output is untrusted: two bounded fields only",
+        "Snapshot records skip reasons, no query text",
+        "Azure and Claude need --confirm-live; local is free"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Evidence",
+      "items": [
+        "No model beat the BM25 baseline outside noise",
+        "Haiku -0.0004, qwen3 -0.027, llama3 -0.098",
+        "Wiring stays off; see the chapter plan"
+      ]
+    }
+  ]
+}
