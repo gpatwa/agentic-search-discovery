@@ -28,8 +28,8 @@ we make no personalisation or accuracy-gain claim.
 
 ## What already exists
 
-- `IntentProvider` protocol and `BoundedIntentAdapter` (`app/intelligence/adapter.py`) treat provider output as untrusted;
-  `ScriptedIntentProvider` simulates success, malformed, timeout and injection outcomes.
+- `QueryUnderstandingProvider` protocol and `GuardedIntentGenerator` (`app/intelligence/adapter.py`) treat provider output as untrusted;
+  `ScriptedQueryUnderstandingProvider` simulates success, malformed, timeout and injection outcomes.
 - `StructuredDiscoveryIntent` (`app/intelligence/intent.py`) is a strict, frozen, `extra="forbid"` contract with bounded
   fields; identity, tenant, safety and eligibility fields are deliberately absent.
 - Relevance judge and safety policy contain no model client.
@@ -46,7 +46,7 @@ All steps use fake providers and local data. No network, Azure or OpenSearch cha
    Done when: contract tests cover each kind and reject off-contract data.
 2. **Catalogue guardrail.** Reject or flag intent output whose category or attribute values are not in the catalogue
    vocabulary. Done when: tests show a hallucinated value is dropped and the deterministic parse is used instead.
-3. **Head-query cache behind `IntentProvider`.** Normalised-query exact cache with a TTL, scoped per provider and
+3. **Head-query cache behind `QueryUnderstandingProvider`.** Normalised-query exact cache with a TTL, scoped per provider and
    intent version, so a version bump never serves stale shapes. No semantic cache yet. Done when: tests show hit, miss, expiry
    and version isolation, and that a cache hit never bypasses validation.
 4. **Telemetry.** Per request: cache outcome, provider, latency, outcome class (ok, malformed, timeout, rejected) and an
@@ -58,7 +58,7 @@ Steps 1 to 5 can land as two or three small PRs (contract plus guardrail; cache 
 
 ## Gated work (owner approval required, separate chapter)
 
-- Any live model provider behind `IntentProvider` (for example Azure OpenAI), including its cost and data-handling review.
+- Any live model provider behind `QueryUnderstandingProvider` (for example Azure OpenAI), including its cost and data-handling review.
 - Semantic cache (needs an embedding call and a similarity threshold, which is a policy threshold).
 - Offline teacher pipeline and distilling a smaller model: only worthwhile once real query traffic exists.
 - Retrieval depth or candidate-count tuning on real data.

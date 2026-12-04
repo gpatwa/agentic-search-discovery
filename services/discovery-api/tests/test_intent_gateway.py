@@ -1,9 +1,9 @@
 import pytest
 from pydantic import ValidationError
 
-from app.intelligence.adapter import BoundedIntentAdapter, ScriptedIntentMode, ScriptedIntentProvider
-from app.intelligence.cache import CachedIntentProvider, normalize_query
-from app.intelligence.guardrail import CatalogVocabulary
+from app.intelligence.adapter import GuardedIntentGenerator, ScriptedIntentMode, ScriptedQueryUnderstandingProvider
+from app.intelligence.cache import QueryIntentCache, normalize_query
+from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.intent import (
     INTENT_VERSION,
     MAX_REWRITES,
@@ -45,7 +45,7 @@ def test_rewrite_contract_rejects_unknown_kind_blank_text_and_overflow() -> None
 
 def test_rewrites_flow_through_the_adapter() -> None:
     rewrite = _rewrite(RewriteKind.SYNONYM, "space racing")
-    result = BoundedIntentAdapter(ScriptedIntentProvider(rewrites=(rewrite,))).resolve("racing")
+    result = GuardedIntentGenerator(ScriptedQueryUnderstandingProvider(rewrites=(rewrite,))).resolve("racing")
 
     assert result.used_fallback is False
     assert result.intent.rewrites == (rewrite,)
@@ -55,8 +55,8 @@ def test_rewrites_flow_through_the_adapter() -> None:
 
 
 def test_guardrail_drops_off_vocabulary_suggestions_and_counts_them() -> None:
-    vocabulary = CatalogVocabulary(terms=("Lantern Harbor",))
-    provider = ScriptedIntentProvider(
+    vocabulary = CatalogGroundingGuardrail(terms=("Lantern Harbor",))
+    provider = ScriptedQueryUnderstandingProvider(
         expansions=("harbor mystery", "buy cryptocurrency now"),
         rewrites=(
             _rewrite(RewriteKind.SYNONYM, "racing game"),  # shares a word with the query
@@ -64,7 +64,7 @@ def test_guardrail_drops_off_vocabulary_suggestions_and_counts_them() -> None:
             _rewrite(RewriteKind.BROADER, "quarterly tax filing"),
         ),
     )
-    result = BoundedIntentAdapter(provider, vocabulary=vocabulary).resolve("racing")
+    result = GuardedIntentGenerator(provider, vocabulary=vocabulary).resolve("racing")
 
     assert result.used_fallback is False
     assert result.intent.expansions == ("harbor mystery",)
@@ -73,8 +73,8 @@ def test_guardrail_drops_off_vocabulary_suggestions_and_counts_them() -> None:
 
 
 def test_guardrail_never_touches_parser_owned_fields() -> None:
-    provider = ScriptedIntentProvider(expansions=("zzz unrelated",))
-    result = BoundedIntentAdapter(provider, vocabulary=CatalogVocabulary()).resolve('"Lantern Harbor" racing')
+    provider = ScriptedQueryUnderstandingProvider(expansions=("zzz unrelated",))
+    result = GuardedIntentGenerator(provider, vocabulary=CatalogGroundingGuardrail()).resolve('"Lantern Harbor" racing')
 
     assert result.intent.preserves(build_intent('"Lantern Harbor" racing'))
     assert result.intent.expansions == ()
@@ -82,8 +82,8 @@ def test_guardrail_never_touches_parser_owned_fields() -> None:
 
 
 def test_without_a_vocabulary_behaviour_is_unchanged() -> None:
-    provider = ScriptedIntentProvider(expansions=("zzz unrelated",))
-    result = BoundedIntentAdapter(provider).resolve("racing")
+    provider = ScriptedQueryUnderstandingProvider(expansions=("zzz unrelated",))
+    result = GuardedIntentGenerator(provider).resolve("racing")
 
     assert result.intent.expansions == ("zzz unrelated",)
     assert result.dropped_by_guardrail == 0
@@ -101,9 +101,9 @@ class _Clock:
 
 
 def test_cache_hit_skips_the_provider_but_is_still_validated() -> None:
-    provider = ScriptedIntentProvider(expansions=("space racing",))
-    cached = CachedIntentProvider(provider, provider_name="scripted")
-    adapter = BoundedIntentAdapter(cached)
+    provider = ScriptedQueryUnderstandingProvider(expansions=("space racing",))
+    cached = QueryIntentCache(provider, provider_name="scripted")
+    adapter = GuardedIntentGenerator(cached)
 
     first = adapter.resolve("Racing")
     second = adapter.resolve("  racing ")  # normalises to the same key
@@ -115,8 +115,8 @@ def test_cache_hit_skips_the_provider_but_is_still_validated() -> None:
 
 
 def test_a_poisoned_cache_entry_is_rejected_by_the_adapter() -> None:
-    cached = CachedIntentProvider(ScriptedIntentProvider(), provider_name="scripted")
-    adapter = BoundedIntentAdapter(cached)
+    cached = QueryIntentCache(ScriptedQueryUnderstandingProvider(), provider_name="scripted")
+    adapter = GuardedIntentGenerator(cached)
     adapter.resolve("racing")
     key = next(iter(cached._entries))
     stored_at, payload = cached._entries[key]
@@ -131,8 +131,8 @@ def test_a_poisoned_cache_entry_is_rejected_by_the_adapter() -> None:
 
 def test_ttl_expiry_calls_the_provider_again() -> None:
     clock = _Clock()
-    provider = ScriptedIntentProvider()
-    cached = CachedIntentProvider(provider, provider_name="scripted", ttl_seconds=10, clock=clock)
+    provider = ScriptedQueryUnderstandingProvider()
+    cached = QueryIntentCache(provider, provider_name="scripted", ttl_seconds=10, clock=clock)
 
     cached.generate("racing")
     clock.now = 11
@@ -144,9 +144,9 @@ def test_ttl_expiry_calls_the_provider_again() -> None:
 
 def test_failures_and_invalid_output_are_not_cached() -> None:
     for mode in (ScriptedIntentMode.TIMEOUT, ScriptedIntentMode.MALFORMED, ScriptedIntentMode.INJECTION):
-        provider = ScriptedIntentProvider(mode)
-        cached = CachedIntentProvider(provider, provider_name="scripted")
-        adapter = BoundedIntentAdapter(cached)
+        provider = ScriptedQueryUnderstandingProvider(mode)
+        cached = QueryIntentCache(provider, provider_name="scripted")
+        adapter = GuardedIntentGenerator(cached)
 
         assert adapter.resolve("racing").used_fallback is True
         assert adapter.resolve("racing").used_fallback is True
@@ -155,9 +155,9 @@ def test_failures_and_invalid_output_are_not_cached() -> None:
 
 
 def test_entries_are_scoped_by_provider_name_and_by_intent_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = ScriptedIntentProvider()
-    a = CachedIntentProvider(provider, provider_name="a")
-    b = CachedIntentProvider(provider, provider_name="b")
+    provider = ScriptedQueryUnderstandingProvider()
+    a = QueryIntentCache(provider, provider_name="a")
+    b = QueryIntentCache(provider, provider_name="b")
     a.generate("racing")
     b.generate("racing")
     assert provider.calls == 2  # separate instances never share entries
@@ -178,7 +178,7 @@ def test_caller_catalog_ids_are_never_cached_across_callers() -> None:
             IdProvider.calls += 1
             return build_intent(raw_query, explicit_catalog_ids=("exp-1",)).model_dump()
 
-    cached = CachedIntentProvider(IdProvider(), provider_name="ids")
+    cached = QueryIntentCache(IdProvider(), provider_name="ids")
     cached.generate("racing")
     cached.generate("racing")
 
@@ -187,13 +187,13 @@ def test_caller_catalog_ids_are_never_cached_across_callers() -> None:
 
 
 def test_cache_is_size_bounded_and_rejects_bad_settings() -> None:
-    cached = CachedIntentProvider(ScriptedIntentProvider(), provider_name="scripted", max_entries=2)
+    cached = QueryIntentCache(ScriptedQueryUnderstandingProvider(), provider_name="scripted", max_entries=2)
     for query in ("one", "two", "three"):
         cached.generate(query)
 
     assert len(cached._entries) == 2
     with pytest.raises(ValueError):
-        CachedIntentProvider(ScriptedIntentProvider(), provider_name="x", ttl_seconds=0)
+        QueryIntentCache(ScriptedQueryUnderstandingProvider(), provider_name="x", ttl_seconds=0)
 
 
 def test_normalize_query() -> None:

@@ -14,7 +14,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.intelligence.adapter import BoundedIntentAdapter, IntentResolution
+from app.intelligence.adapter import GuardedIntentGenerator, IntentResolution
 
 POLICY_VERSION = "imd-intelligence-safety-v1"
 PROVIDER_VERSION = "provider-neutral-v1"
@@ -129,14 +129,14 @@ class IntelligenceSafetyPolicy:
 
     def resolve_intent(
         self,
-        adapter: BoundedIntentAdapter,
+        adapter: GuardedIntentGenerator,
         raw_query: str,
         *,
         explicit_catalog_ids: Sequence[str] = (),
         caller_context: Mapping[str, object] | None = None,
     ) -> IntentResolution:
         """Force IMD-071 deterministic fallback while the switch is tripped."""
-        selected = BoundedIntentAdapter() if self.model_off else adapter
+        selected = GuardedIntentGenerator() if self.model_off else adapter
         return selected.resolve(
             raw_query,
             explicit_catalog_ids=explicit_catalog_ids,

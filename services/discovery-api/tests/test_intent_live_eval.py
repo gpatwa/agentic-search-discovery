@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from app.evaluation.intent_live_eval import SCOPE, main, percentile, run_live_eval
-from app.intelligence.adapter import ScriptedIntentMode, ScriptedIntentProvider
+from app.intelligence.adapter import ScriptedIntentMode, ScriptedQueryUnderstandingProvider
 
 QUERIES = Path(__file__).parent / "fixtures" / "golden" / "queries.json"
 
@@ -29,7 +29,7 @@ def test_report_has_counts_and_latencies_but_no_query_text(tmp_path: Path) -> No
             "--queries", str(QUERIES), "--out", str(out), "--endpoint", "https://x", "--deployment", "d",
             "--confirm-live",
         ],
-        provider_factory=lambda *a, **k: ScriptedIntentProvider(expansions=("racing adventure",)),  # type: ignore[arg-type]
+        provider_factory=lambda *a, **k: ScriptedQueryUnderstandingProvider(expansions=("racing adventure",)),  # type: ignore[arg-type]
         printer=lambda _m: None,
     )
 
@@ -40,7 +40,7 @@ def test_report_has_counts_and_latencies_but_no_query_text(tmp_path: Path) -> No
 
 
 def test_failures_count_as_fallbacks() -> None:
-    report = run_live_eval(ScriptedIntentProvider(ScriptedIntentMode.TIMEOUT), ["racing", "puzzle"])
+    report = run_live_eval(ScriptedQueryUnderstandingProvider(ScriptedIntentMode.TIMEOUT), ["racing", "puzzle"])
 
     assert report["fallback_rate"] == 1.0 and report["outcomes"] == {"provider_timeout": 2}
 

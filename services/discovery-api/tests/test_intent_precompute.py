@@ -4,20 +4,25 @@ from pathlib import Path
 import pytest
 
 from app.evaluation.intent_precompute import SCOPE, main
-from app.intelligence.adapter import BoundedIntentAdapter, IntentMiss, ScriptedIntentMode, ScriptedIntentProvider
+from app.intelligence.adapter import (
+    GuardedIntentGenerator,
+    QueryIntentMiss,
+    ScriptedIntentMode,
+    ScriptedQueryUnderstandingProvider,
+)
 from app.intelligence.intent import INTENT_VERSION, IntentRewrite, RewriteKind, build_intent
 from app.intelligence.precompute import (
     SNAPSHOT_FORMAT,
-    IntentSnapshot,
+    PrecomputedQueryUnderstanding,
+    QueryIntentSnapshot,
     SnapshotEntry,
     SnapshotError,
-    SnapshotIntentProvider,
     load_snapshot,
     run_offline_query_understanding_batch,
     save_snapshot,
     select_head_queries,
 )
-from app.intelligence.telemetry import IntentOutcome, ObservedIntentAdapter
+from app.intelligence.telemetry import InstrumentedIntentProvider, IntentOutcome
 
 QUERIES = Path(__file__).parent / "fixtures" / "golden" / "queries.json"
 
@@ -32,7 +37,7 @@ def test_head_queries_are_the_most_frequent_normalised_ones() -> None:
 
 
 def test_build_keeps_only_accepted_nonempty_answers_and_applies_the_guardrail() -> None:
-    provider = ScriptedIntentProvider(
+    provider = ScriptedQueryUnderstandingProvider(
         expansions=("racing adventure", "quarterly tax filing"),
         rewrites=(IntentRewrite(kind=RewriteKind.BROADER, text="zzz unrelated"),),
     )
@@ -43,12 +48,12 @@ def test_build_keeps_only_accepted_nonempty_answers_and_applies_the_guardrail() 
     assert entry.expansions == ("racing adventure",) and entry.rewrites == ()  # off-domain suggestions dropped
 
     for mode in (ScriptedIntentMode.TIMEOUT, ScriptedIntentMode.MALFORMED, ScriptedIntentMode.INJECTION):
-        assert run_offline_query_understanding_batch(["racing"], ScriptedIntentProvider(mode), source="x").entries == {}
-    assert run_offline_query_understanding_batch(["racing"], ScriptedIntentProvider(), source="x").entries == {}  # nothing to store
+        assert run_offline_query_understanding_batch(["racing"], ScriptedQueryUnderstandingProvider(mode), source="x").entries == {}
+    assert run_offline_query_understanding_batch(["racing"], ScriptedQueryUnderstandingProvider(), source="x").entries == {}  # nothing to store
 
 
 def test_snapshot_round_trips_and_writes_atomically(tmp_path: Path) -> None:
-    snapshot = run_offline_query_understanding_batch(["racing"], ScriptedIntentProvider(expansions=("racing adventure",)), source="scripted")
+    snapshot = run_offline_query_understanding_batch(["racing"], ScriptedQueryUnderstandingProvider(expansions=("racing adventure",)), source="scripted")
     path = tmp_path / "sub" / "snap.json"
 
     save_snapshot(snapshot, path)
@@ -58,7 +63,7 @@ def test_snapshot_round_trips_and_writes_atomically(tmp_path: Path) -> None:
 
 
 def test_load_refuses_bad_files(tmp_path: Path) -> None:
-    good = IntentSnapshot(source="s", attempted=0)
+    good = QueryIntentSnapshot(source="s", attempted=0)
     path = tmp_path / "snap.json"
     for payload in (
         "not json",
@@ -75,11 +80,11 @@ def test_load_refuses_bad_files(tmp_path: Path) -> None:
 
 
 def test_serving_hits_misses_and_never_trusts_the_entry() -> None:
-    snapshot = IntentSnapshot(
+    snapshot = QueryIntentSnapshot(
         source="s", attempted=1, entries={"racing": SnapshotEntry(expansions=("racing adventure",))}
     )
-    provider = SnapshotIntentProvider(snapshot)
-    observed = ObservedIntentAdapter(BoundedIntentAdapter(provider))
+    provider = PrecomputedQueryUnderstanding(snapshot)
+    observed = InstrumentedIntentProvider(GuardedIntentGenerator(provider))
 
     hit = observed.resolve("  Racing ")
     miss = observed.resolve("something never seen")
@@ -88,13 +93,13 @@ def test_serving_hits_misses_and_never_trusts_the_entry() -> None:
     assert miss.used_fallback is True and miss.fallback_reason == "provider_miss"
     assert [r.outcome for r in observed.records] == [IntentOutcome.PROVIDER_OK, IntentOutcome.PROVIDER_MISS]
     assert (provider.hits, provider.misses) == (1, 1)
-    with pytest.raises(IntentMiss):
+    with pytest.raises(QueryIntentMiss):
         provider.generate("nope")
 
 
 def test_entry_cannot_change_parser_owned_meaning() -> None:
-    snapshot = IntentSnapshot(source="s", attempted=1, entries={"lantern harbor": SnapshotEntry(expansions=("x game",))})
-    result = BoundedIntentAdapter(SnapshotIntentProvider(snapshot)).resolve("Lantern Harbor")
+    snapshot = QueryIntentSnapshot(source="s", attempted=1, entries={"lantern harbor": SnapshotEntry(expansions=("x game",))})
+    result = GuardedIntentGenerator(PrecomputedQueryUnderstanding(snapshot)).resolve("Lantern Harbor")
 
     assert result.used_fallback is False
     assert result.intent.preserves(build_intent("Lantern Harbor"))
@@ -157,4 +162,4 @@ def test_skipped_queries_are_counted_by_reason_without_query_text() -> None:
         "emptied_by_guardrail": 1,
     }
     assert "boom" not in json.dumps(dict(snapshot.skipped)) and "secret" not in json.dumps(dict(snapshot.skipped))
-    assert IntentSnapshot.model_validate(snapshot.model_dump()).skipped == snapshot.skipped
+    assert QueryIntentSnapshot.model_validate(snapshot.model_dump()).skipped == snapshot.skipped

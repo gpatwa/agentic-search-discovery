@@ -62,7 +62,7 @@ class ChatRefused(ChatProviderError):
     """Safety policy refused to send the query (kill switch, budget, injection); no request was made."""
 
 
-class ChatIntentProvider:
+class ChatQueryUnderstandingProvider:
     is_billable = True  # set False on instances created with local=True
 
     def __init__(
@@ -112,7 +112,7 @@ class ChatIntentProvider:
         self._system_prompt = build_system_prompt(domain)
         slug = "default" if domain == DEFAULT_DOMAIN else "-".join(domain.lower().split())
         prefix = "local-chat" if local else "azure-chat"
-        self.cache_name = f"{prefix}:{deployment}:{PROMPT_VERSION}:{slug}"  # key for CachedIntentProvider
+        self.cache_name = f"{prefix}:{deployment}:{PROMPT_VERSION}:{slug}"  # key for QueryIntentCache
         self._url = (
             f"{endpoint.rstrip('/')}/v1/chat/completions"
             if local
@@ -135,7 +135,7 @@ class ChatIntentProvider:
         self._http = httpx.Client(timeout=timeout, transport=transport)
 
     def __repr__(self) -> str:  # never show the key
-        return f"ChatIntentProvider(deployment={self.deployment!r}, prompt={PROMPT_VERSION!r})"
+        return f"ChatQueryUnderstandingProvider(deployment={self.deployment!r}, prompt={PROMPT_VERSION!r})"
 
     @property
     def estimated_spend_usd(self) -> float:
@@ -260,12 +260,12 @@ def build_chat_intent_provider(
     *,
     safety: IntelligenceSafetyPolicy | None = None,
     transport: httpx.BaseTransport | None = None,
-) -> ChatIntentProvider | None:
+) -> ChatQueryUnderstandingProvider | None:
     """Return the provider only when settings explicitly enable it; otherwise None (model off)."""
     if settings.intent_provider != "azure_openai_chat":
         return None
     assert settings.azure_openai_endpoint and settings.intent_deployment  # guaranteed by settings validation
-    return ChatIntentProvider(
+    return ChatQueryUnderstandingProvider(
         settings.azure_openai_endpoint,
         settings.intent_deployment,
         api_key=settings.azure_openai_api_key if settings.azure_openai_auth == "key" else None,

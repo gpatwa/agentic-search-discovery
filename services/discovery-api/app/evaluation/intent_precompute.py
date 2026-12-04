@@ -16,25 +16,29 @@ from pathlib import Path
 from app.embedding.azure_openai import token_provider_for
 from app.evaluation.intent_eval import load_query_texts
 from app.evaluation.intent_live_eval import percentile
-from app.intelligence.adapter import BoundedIntentAdapter, IntentProvider, ScriptedIntentProvider
+from app.intelligence.adapter import (
+    GuardedIntentGenerator,
+    QueryUnderstandingProvider,
+    ScriptedQueryUnderstandingProvider,
+)
 from app.intelligence.cache import normalize_query
-from app.intelligence.chat_provider import ChatIntentProvider
-from app.intelligence.guardrail import CatalogVocabulary
+from app.intelligence.chat_provider import ChatQueryUnderstandingProvider
+from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.precompute import (
-    SnapshotIntentProvider,
+    PrecomputedQueryUnderstanding,
     run_offline_query_understanding_batch,
     save_snapshot,
     select_head_queries,
 )
-from app.intelligence.telemetry import ObservedIntentAdapter
+from app.intelligence.telemetry import InstrumentedIntentProvider
 from app.query.parser import parse_query
 
 SCOPE = "offline precompute and snapshot serving; hit rate, fallbacks and latency only; no relevance claim"
 
 
-def evaluate_serving(snapshot_provider: SnapshotIntentProvider, eval_texts: Sequence[str], head: set[str]) -> dict[str, object]:
-    observed = ObservedIntentAdapter(
-        BoundedIntentAdapter(snapshot_provider, vocabulary=CatalogVocabulary()), clock=time.perf_counter
+def evaluate_serving(snapshot_provider: PrecomputedQueryUnderstanding, eval_texts: Sequence[str], head: set[str]) -> dict[str, object]:
+    observed = InstrumentedIntentProvider(
+        GuardedIntentGenerator(snapshot_provider, vocabulary=CatalogGroundingGuardrail()), clock=time.perf_counter
     )
     latencies: list[float] = []
     preserved = 0
@@ -65,7 +69,7 @@ def evaluate_serving(snapshot_provider: SnapshotIntentProvider, eval_texts: Sequ
 def main(
     argv: Sequence[str] | None = None,
     *,
-    provider_factory: Callable[..., IntentProvider] | None = None,
+    provider_factory: Callable[..., QueryUnderstandingProvider] | None = None,
     printer: Callable[[str], None] = print,
 ) -> int:
     import argparse
@@ -85,7 +89,7 @@ def main(
     parser.add_argument("--confirm-live", action="store_true", help="required for --provider azure (billable)")
     args = parser.parse_args(argv)
 
-    provider: IntentProvider
+    provider: QueryUnderstandingProvider
     source = "scripted"
     if args.provider == "azure":
         if not args.confirm_live:
@@ -98,7 +102,7 @@ def main(
         if args.api_key_env and not key:
             printer(f"environment variable {args.api_key_env} is empty or unset")
             return 2
-        factory = provider_factory or ChatIntentProvider
+        factory = provider_factory or ChatQueryUnderstandingProvider
         provider = factory(
             args.endpoint,
             args.deployment,
@@ -107,7 +111,7 @@ def main(
         )
         source = getattr(provider, "cache_name", f"azure:{args.deployment}")
     else:
-        provider = ScriptedIntentProvider(expansions=("racing adventure",))
+        provider = ScriptedQueryUnderstandingProvider(expansions=("racing adventure",))
 
     try:
         log_texts = load_query_texts(args.log)
@@ -127,7 +131,7 @@ def main(
         "snapshot_entries_kept": len(snapshot.entries),
         "snapshot_skipped_by_reason": dict(snapshot.skipped),
         "http_requests_sent": getattr(provider, "requests_sent", None),
-        "serving": evaluate_serving(SnapshotIntentProvider(snapshot), eval_texts, set(head)),
+        "serving": evaluate_serving(PrecomputedQueryUnderstanding(snapshot), eval_texts, set(head)),
     }
     args.report_out.parent.mkdir(parents=True, exist_ok=True)
     args.report_out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

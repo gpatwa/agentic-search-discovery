@@ -7,7 +7,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 
-from app.intelligence.guardrail import CatalogVocabulary, apply_catalog_guardrail
+from app.intelligence.guardrail import CatalogGroundingGuardrail, apply_catalog_guardrail
 from app.intelligence.intent import IntentRewrite, StructuredDiscoveryIntent, build_intent
 from app.query.parser import parse_query
 
@@ -21,18 +21,18 @@ class ScriptedIntentMode(StrEnum):
     INJECTION = "injection"
 
 
-class IntentMiss(LookupError):
+class QueryIntentMiss(LookupError):
     """A provider that only serves precomputed answers had none for this query (not a failure)."""
 
 
-class IntentProvider(Protocol):
+class QueryUnderstandingProvider(Protocol):
     """Small provider boundary; live SDKs are deliberately out of scope."""
 
     def generate(self, raw_query: str) -> object:
         """Return untrusted provider data for one query."""
 
 
-class ScriptedIntentProvider:
+class ScriptedQueryUnderstandingProvider:
     """A deterministic fake provider with no network or model dependency."""
 
     def __init__(
@@ -73,14 +73,14 @@ class IntentResolution(BaseModel):
     dropped_by_guardrail: int = 0
 
 
-class BoundedIntentAdapter:
+class GuardedIntentGenerator:
     """Validate optional provider output without changing parser-owned meaning."""
 
     def __init__(
         self,
-        provider: IntentProvider | None = None,
+        provider: QueryUnderstandingProvider | None = None,
         *,
-        vocabulary: CatalogVocabulary | None = None,
+        vocabulary: CatalogGroundingGuardrail | None = None,
     ) -> None:
         self.provider = provider
         self.vocabulary = vocabulary  # None keeps the earlier behaviour: no vocabulary filter
@@ -112,7 +112,7 @@ class BoundedIntentAdapter:
         except Exception as error:  # provider and validation failures are degraded mode
             if isinstance(error, TimeoutError):
                 reason = "provider_timeout"
-            elif isinstance(error, IntentMiss):
+            elif isinstance(error, QueryIntentMiss):
                 reason = "provider_miss"
             else:
                 reason = "provider_invalid"

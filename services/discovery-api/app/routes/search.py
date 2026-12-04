@@ -259,7 +259,7 @@ class LocalSearchService:
     ) -> Retrieval:
         """Add bounded extra lexical sources for precomputed intent suggestions; never fails the search.
 
-        Suggestions come from `BoundedIntentAdapter` (validated, guardrailed). Extras use the same retriever,
+        Suggestions come from `GuardedIntentGenerator` (validated, guardrailed). Extras use the same retriever,
         eligibility and blocked-ID handling as the main source, so they cannot widen what a caller may see.
         """
         adapter = self._intent_adapter

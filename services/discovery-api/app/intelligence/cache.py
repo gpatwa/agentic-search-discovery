@@ -2,7 +2,7 @@
 
 The cache wraps a provider and stores only output that already validates as a
 `StructuredDiscoveryIntent` with no caller-owned catalog IDs. A cache hit is returned as raw
-provider data, so `BoundedIntentAdapter` validates it again on every request: the cache never
+provider data, so `GuardedIntentGenerator` validates it again on every request: the cache never
 bypasses validation. Entries are scoped by provider name and intent version, so a contract
 change never serves an old shape. In-memory and per-process; no network.
 """
@@ -14,7 +14,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from app.intelligence.adapter import IntentProvider
+from app.intelligence.adapter import QueryUnderstandingProvider
 from app.intelligence.intent import INTENT_VERSION, StructuredDiscoveryIntent
 
 _WHITESPACE = re.compile(r"\s+")
@@ -39,12 +39,12 @@ class CacheStats:
         return self.hits / total if total else 0.0
 
 
-class CachedIntentProvider:
-    """Wrap an `IntentProvider` with an exact-match, TTL-bound, size-bounded cache."""
+class QueryIntentCache:
+    """Wrap an `QueryUnderstandingProvider` with an exact-match, TTL-bound, size-bounded cache."""
 
     def __init__(
         self,
-        provider: IntentProvider,
+        provider: QueryUnderstandingProvider,
         *,
         provider_name: str,
         ttl_seconds: float = 3600.0,

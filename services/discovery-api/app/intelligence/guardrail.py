@@ -19,7 +19,7 @@ def _tokens(text: str) -> frozenset[str]:
     return frozenset(_TOKEN.findall(text.casefold()))
 
 
-class CatalogVocabulary:
+class CatalogGroundingGuardrail:
     """Casefolded word set built from the domain enums and any extra catalogue terms."""
 
     def __init__(self, terms: Iterable[str] = ()) -> None:
@@ -37,7 +37,7 @@ class CatalogVocabulary:
 
 def apply_catalog_guardrail(
     intent: StructuredDiscoveryIntent,
-    vocabulary: CatalogVocabulary,
+    vocabulary: CatalogGroundingGuardrail,
     raw_query: str,
 ) -> tuple[StructuredDiscoveryIntent, int]:
     """Drop off-vocabulary expansions and rewrites; return the intent and how many were dropped."""

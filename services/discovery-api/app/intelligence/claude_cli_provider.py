@@ -50,7 +50,7 @@ def _strip_fence(text: str) -> str:
     return stripped.strip()
 
 
-class ClaudeCliIntentProvider:
+class ClaudeCliQueryUnderstandingProvider:
     is_billable = True  # uses subscription allowance
 
     def __init__(
@@ -85,7 +85,7 @@ class ClaudeCliIntentProvider:
         self.list_cost_usd = 0.0  # what the same calls would cost at list price; informational under a subscription
 
     def __repr__(self) -> str:
-        return f"ClaudeCliIntentProvider(model={self.model!r})"
+        return f"ClaudeCliQueryUnderstandingProvider(model={self.model!r})"
 
     def generate(self, raw_query: str) -> object:
         decision = self.safety.inspect(raw_query, field_name="query")

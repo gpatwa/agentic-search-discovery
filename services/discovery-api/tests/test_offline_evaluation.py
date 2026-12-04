@@ -13,8 +13,8 @@ from app.evaluation.offline_evaluation import (
     suggestions_for,
 )
 from app.evaluation.product_search import EvalQuery
-from app.intelligence.adapter import ScriptedIntentProvider
-from app.intelligence.precompute import IntentSnapshot, SnapshotEntry
+from app.intelligence.adapter import ScriptedQueryUnderstandingProvider
+from app.intelligence.precompute import QueryIntentSnapshot, SnapshotEntry
 
 
 def _retriever(table: dict[str, list[str]]):
@@ -53,7 +53,7 @@ def test_good_suggestions_beat_baseline_and_wrong_ones_do_not() -> None:
     retriever = _retriever(
         {"shoes": ["x1"], "footwear": ["p9"], "chair": ["x2"], "seat": ["c9"]}
     )
-    snapshot = IntentSnapshot(
+    snapshot = QueryIntentSnapshot(
         source="t",
         attempted=2,
         entries={"shoes": SnapshotEntry(expansions=("footwear",)), "chair": SnapshotEntry(expansions=("seat",))},
@@ -96,7 +96,7 @@ def test_cli_refuses_without_confirmation_and_runs_with_a_fake_provider(built, t
 
     code = main(
         [*base, "--confirm-live"],
-        provider_factory=lambda *a, **k: ScriptedIntentProvider(expansions=("running shoes",)),  # type: ignore[arg-type]
+        provider_factory=lambda *a, **k: ScriptedQueryUnderstandingProvider(expansions=("running shoes",)),  # type: ignore[arg-type]
         printer=messages.append,
     )
 

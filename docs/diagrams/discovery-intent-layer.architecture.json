@@ -24,7 +24,7 @@
     {
       "id": "adapter",
       "type": "backend",
-      "label": "BoundedIntentAdapter",
+      "label": "GuardedIntentGenerator",
       "sublabel": "validate, telemetry",
       "pos": [
         260,
@@ -66,7 +66,7 @@
     {
       "id": "sprov",
       "type": "backend",
-      "label": "SnapshotIntentProvider",
+      "label": "Precomputed lookup",
       "sublabel": "no network",
       "pos": [
         260,

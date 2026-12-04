@@ -1,6 +1,6 @@
 import pytest
 
-from app.intelligence.adapter import BoundedIntentAdapter, ScriptedIntentProvider
+from app.intelligence.adapter import GuardedIntentGenerator, ScriptedQueryUnderstandingProvider
 from app.intelligence.safety import (
     IntelligenceSafetyPolicy,
     SafetyDisposition,
@@ -48,13 +48,13 @@ def test_output_budget_is_enforced_separately() -> None:
 
 
 def test_kill_switch_forces_imd071_fallback_and_blocks_optional_calls() -> None:
-    provider = ScriptedIntentProvider()
+    provider = ScriptedQueryUnderstandingProvider()
     policy = IntelligenceSafetyPolicy(kill_switch=True)
     context = {"tenant_id": "tenant-a", "eligible": ("exp-1",)}
     before = context.copy()
 
     result = policy.resolve_intent(
-        BoundedIntentAdapter(provider),
+        GuardedIntentGenerator(provider),
         "racing",
         caller_context=context,
     )

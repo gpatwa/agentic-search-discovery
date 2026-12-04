@@ -5,7 +5,7 @@ Hybrid (lexical and vector) search and personalised discovery over OpenSearch. M
 ## Where AI fits
 
 - **Search runs without a model.** By default, lexical, vector and hybrid retrieval need no language-model call. Vector retrieval uses an embeddings model.
-- **Intent suggestions are optional.** Query rewrites and expansions sit behind an `IntentProvider` interface. A provider can be Azure OpenAI, a local model (Ollama) or the Claude CLI. Suggestions are built offline into a snapshot file, and search can serve them with no model call at request time. This is off by default.
+- **Intent suggestions are optional.** Query rewrites and expansions sit behind a `QueryUnderstandingProvider` interface. A provider can be Azure OpenAI, a local model (Ollama) or the Claude CLI. Suggestions are built offline into a snapshot file, and search can serve them with no model call at request time. This is off by default.
 - **Guardrails.** Model output is treated as untrusted. It is validated and checked against the catalogue vocabulary before it can affect results.
 - **Agent loop: planned.** The agent loop is the next step. Today the project has no loop that plans, calls tools and acts.
 - **Evidence.** On a real product benchmark (ESCI, 200 held-out queries) none of four models beat the lexical baseline, so suggestions are not enabled. See `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md`.

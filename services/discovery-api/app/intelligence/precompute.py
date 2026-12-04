@@ -2,10 +2,10 @@
 
 Flow (the Instacart-style split, scoped to this repo):
 1. `select_head_queries` picks the most frequent normalised queries from a query log.
-2. `run_offline_query_understanding_batch` resolves each one through the full `BoundedIntentAdapter` (strict validation plus the
-   catalogue guardrail) with any `IntentProvider`, and keeps only answers that were accepted.
+2. `run_offline_query_understanding_batch` resolves each one through the full `GuardedIntentGenerator` (strict validation plus the
+   catalogue guardrail) with any `QueryUnderstandingProvider`, and keeps only answers that were accepted.
 3. The snapshot is a small JSON file holding, per normalised query, ONLY `expansions` and `rewrites`.
-4. `SnapshotIntentProvider` serves it. A query without an entry raises `IntentMiss`, and the adapter falls
+4. `PrecomputedQueryUnderstanding` serves it. A query without an entry raises `QueryIntentMiss`, and the adapter falls
    back to the deterministic intent. The served intent is rebuilt from the actual query's parse, so a snapshot
    entry can never change parser-owned meaning, identity or catalogue fields, and every hit is re-validated.
 
@@ -23,9 +23,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.intelligence.adapter import BoundedIntentAdapter, IntentMiss, IntentProvider
+from app.intelligence.adapter import GuardedIntentGenerator, QueryIntentMiss, QueryUnderstandingProvider
 from app.intelligence.cache import normalize_query
-from app.intelligence.guardrail import CatalogVocabulary
+from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.intent import INTENT_VERSION, IntentRewrite, build_intent
 
 SNAPSHOT_FORMAT = "intent-head-snapshot-v1"
@@ -43,7 +43,7 @@ class SnapshotEntry(BaseModel):
     rewrites: tuple[IntentRewrite, ...] = ()
 
 
-class IntentSnapshot(BaseModel):
+class QueryIntentSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     format: str = SNAPSHOT_FORMAT
@@ -66,11 +66,11 @@ def select_head_queries(texts: Iterable[str], *, top_n: int, min_count: int = 1)
 
 def run_offline_query_understanding_batch(
     head_queries: Sequence[str],
-    provider: IntentProvider,
+    provider: QueryUnderstandingProvider,
     *,
     source: str,
-    vocabulary: CatalogVocabulary | None = None,
-) -> IntentSnapshot:
+    vocabulary: CatalogGroundingGuardrail | None = None,
+) -> QueryIntentSnapshot:
     """Run each head query through validation and the guardrail; keep only accepted, non-empty answers."""
     if len(head_queries) > MAX_SNAPSHOT_ENTRIES:
         raise ValueError(f"at most {MAX_SNAPSHOT_ENTRIES} head queries")
@@ -86,7 +86,7 @@ def run_offline_query_understanding_batch(
                 failures.append(type(error).__name__)
                 raise
 
-    adapter = BoundedIntentAdapter(_Recording(), vocabulary=vocabulary or CatalogVocabulary())
+    adapter = GuardedIntentGenerator(_Recording(), vocabulary=vocabulary or CatalogGroundingGuardrail())
     entries: dict[str, SnapshotEntry] = {}
     skipped: Counter[str] = Counter()
     for query in dict.fromkeys(normalize_query(item) for item in head_queries):
@@ -99,7 +99,7 @@ def run_offline_query_understanding_batch(
             entries[query] = SnapshotEntry(expansions=result.intent.expansions, rewrites=result.intent.rewrites)
         else:
             skipped["emptied_by_guardrail" if result.dropped_by_guardrail else "model_returned_nothing"] += 1
-    return IntentSnapshot(
+    return QueryIntentSnapshot(
         source=source,
         attempted=len(set(map(normalize_query, head_queries))),
         entries=entries,
@@ -107,7 +107,7 @@ def run_offline_query_understanding_batch(
     )
 
 
-def save_snapshot(snapshot: IntentSnapshot, path: Path) -> None:
+def save_snapshot(snapshot: QueryIntentSnapshot, path: Path) -> None:
     """Write atomically so a reader never sees a partial file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(snapshot.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
@@ -121,10 +121,10 @@ def save_snapshot(snapshot: IntentSnapshot, path: Path) -> None:
         raise
 
 
-def load_snapshot(path: Path) -> IntentSnapshot:
+def load_snapshot(path: Path) -> QueryIntentSnapshot:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        snapshot = IntentSnapshot.model_validate_json(json.dumps(data))
+        snapshot = QueryIntentSnapshot.model_validate_json(json.dumps(data))
     except (OSError, ValueError) as error:  # includes pydantic ValidationError
         raise SnapshotError("snapshot file is missing or invalid") from error
     if snapshot.format != SNAPSHOT_FORMAT:
@@ -136,10 +136,10 @@ def load_snapshot(path: Path) -> IntentSnapshot:
     return snapshot
 
 
-class SnapshotIntentProvider:
+class PrecomputedQueryUnderstanding:
     """Serve precomputed head-query answers; never calls a model, never touches the network."""
 
-    def __init__(self, snapshot: IntentSnapshot) -> None:
+    def __init__(self, snapshot: QueryIntentSnapshot) -> None:
         self.snapshot = snapshot
         self.hits = 0
         self.misses = 0
@@ -148,6 +148,6 @@ class SnapshotIntentProvider:
         entry = self.snapshot.entries.get(normalize_query(raw_query))
         if entry is None:
             self.misses += 1
-            raise IntentMiss("no precomputed intent for this query")
+            raise QueryIntentMiss("no precomputed intent for this query")
         self.hits += 1
         return build_intent(raw_query, expansions=entry.expansions, rewrites=entry.rewrites).model_dump()

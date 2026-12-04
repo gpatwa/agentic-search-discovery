@@ -5,17 +5,17 @@ import pytest
 from pydantic import ValidationError
 
 from app.config import DiscoverySettings
-from app.intelligence.adapter import BoundedIntentAdapter
-from app.intelligence.cache import CachedIntentProvider
+from app.intelligence.adapter import GuardedIntentGenerator
+from app.intelligence.cache import QueryIntentCache
 from app.intelligence.chat_provider import (
     PROMPT_VERSION,
     ChatBudgetExceeded,
-    ChatIntentProvider,
     ChatProviderError,
+    ChatQueryUnderstandingProvider,
     ChatRefused,
     build_chat_intent_provider,
 )
-from app.intelligence.guardrail import CatalogVocabulary
+from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.safety import IntelligenceSafetyPolicy
 
 ENDPOINT = "https://example.openai.azure.com"
@@ -41,10 +41,10 @@ class _Fake:
         return item
 
 
-def _provider(fake: _Fake, **kwargs: object) -> ChatIntentProvider:
+def _provider(fake: _Fake, **kwargs: object) -> ChatQueryUnderstandingProvider:
     kwargs.setdefault("api_key", "test-key")
     kwargs.setdefault("sleep", lambda _seconds: None)
-    return ChatIntentProvider(ENDPOINT, "deploy-1", transport=httpx.MockTransport(fake), **kwargs)  # type: ignore[arg-type]
+    return ChatQueryUnderstandingProvider(ENDPOINT, "deploy-1", transport=httpx.MockTransport(fake), **kwargs)  # type: ignore[arg-type]
 
 
 GOOD = {"expansions": ["space racing"], "rewrites": [{"kind": "synonym", "text": "racing game"}]}
@@ -61,7 +61,7 @@ def test_construction_makes_no_request_and_hides_the_key() -> None:
 
 def test_success_goes_through_the_adapter_and_model_only_supplies_expansions_and_rewrites() -> None:
     fake = _Fake(_reply(GOOD))
-    adapter = BoundedIntentAdapter(_provider(fake), vocabulary=CatalogVocabulary())
+    adapter = GuardedIntentGenerator(_provider(fake), vocabulary=CatalogGroundingGuardrail())
 
     result = adapter.resolve('"Lantern Harbor" racing')
 
@@ -92,7 +92,7 @@ def test_model_output_cannot_set_other_fields_or_break_the_contract() -> None:
         with pytest.raises(ChatProviderError) as info:
             provider.generate("racing")
         assert "racing" not in str(info.value)
-        result = BoundedIntentAdapter(_provider(_Fake(_reply(output)))).resolve("racing")
+        result = GuardedIntentGenerator(_provider(_Fake(_reply(output)))).resolve("racing")
         assert result.used_fallback is True and result.fallback_reason == "provider_invalid"
 
 
@@ -167,13 +167,13 @@ def test_request_cap_and_spend_ceiling_are_hard_limits() -> None:
 def test_token_provider_auth_refreshes_once_on_401_then_fails_on_403() -> None:
     tokens = iter(["t1", "t2"])
     fake = _Fake(httpx.Response(401), _reply(GOOD))
-    provider = ChatIntentProvider(
+    provider = ChatQueryUnderstandingProvider(
         ENDPOINT, "d", token_provider=lambda: next(tokens), transport=httpx.MockTransport(fake), sleep=lambda _s: None
     )
     provider.generate("racing")
     assert [r.headers["authorization"] for r in fake.requests] == ["Bearer t1", "Bearer t2"]
 
-    denied = ChatIntentProvider(
+    denied = ChatQueryUnderstandingProvider(
         ENDPOINT, "d", token_provider=lambda: "t", transport=httpx.MockTransport(_Fake(httpx.Response(403)))
     )
     with pytest.raises(ChatProviderError, match="HTTP 403"):
@@ -182,20 +182,20 @@ def test_token_provider_auth_refreshes_once_on_401_then_fails_on_403() -> None:
 
 def test_constructor_validation() -> None:
     with pytest.raises(ValueError, match="https"):
-        ChatIntentProvider("http://x", "d", api_key="k")
+        ChatQueryUnderstandingProvider("http://x", "d", api_key="k")
     with pytest.raises(ValueError, match="either"):
-        ChatIntentProvider(ENDPOINT, "d")
+        ChatQueryUnderstandingProvider(ENDPOINT, "d")
     with pytest.raises(ValueError, match="either"):
-        ChatIntentProvider(ENDPOINT, "d", api_key="k", token_provider=lambda: "t")
+        ChatQueryUnderstandingProvider(ENDPOINT, "d", api_key="k", token_provider=lambda: "t")
     with pytest.raises(ValueError):
-        ChatIntentProvider(ENDPOINT, "d", api_key="k", max_requests=0)
+        ChatQueryUnderstandingProvider(ENDPOINT, "d", api_key="k", max_requests=0)
 
 
 def test_cache_in_front_means_repeat_queries_cost_one_request() -> None:
     fake = _Fake(_reply(GOOD))
     provider = _provider(fake)
-    cached = CachedIntentProvider(provider, provider_name=provider.cache_name)
-    adapter = BoundedIntentAdapter(cached)
+    cached = QueryIntentCache(provider, provider_name=provider.cache_name)
+    adapter = GuardedIntentGenerator(cached)
 
     adapter.resolve("racing")
     adapter.resolve(" Racing ")
@@ -242,7 +242,7 @@ def test_enabled_settings_build_a_provider_without_a_network_call() -> None:
         transport=httpx.MockTransport(fake),
     )
 
-    assert isinstance(provider, ChatIntentProvider) and fake.requests == []
+    assert isinstance(provider, ChatQueryUnderstandingProvider) and fake.requests == []
     assert provider.deployment == "d"
 
 
@@ -265,10 +265,10 @@ def test_domain_changes_the_prompt_and_the_cache_name_and_is_validated() -> None
 
 def test_local_mode_sends_an_openai_compatible_request_without_credentials() -> None:
     fake = _Fake(_reply(GOOD))
-    provider = ChatIntentProvider(
+    provider = ChatQueryUnderstandingProvider(
         "http://localhost:11434", "qwen3:latest", local=True, transport=httpx.MockTransport(fake), sleep=lambda _s: None
     )
-    adapter = BoundedIntentAdapter(provider, vocabulary=CatalogVocabulary())
+    adapter = GuardedIntentGenerator(provider, vocabulary=CatalogGroundingGuardrail())
 
     result = adapter.resolve("racing")
 
@@ -284,10 +284,10 @@ def test_local_mode_sends_an_openai_compatible_request_without_credentials() -> 
 def test_local_mode_is_loopback_only_and_takes_no_key() -> None:
     for endpoint in ("http://example.com", "https://localhost", "http://192.168.1.5:11434", "http://localhost.evil.com"):
         with pytest.raises(ValueError, match="local model endpoint"):
-            ChatIntentProvider(endpoint, "m", local=True)
+            ChatQueryUnderstandingProvider(endpoint, "m", local=True)
     with pytest.raises(ValueError, match="no key"):
-        ChatIntentProvider("http://127.0.0.1:11434", "m", local=True, api_key="k")
+        ChatQueryUnderstandingProvider("http://127.0.0.1:11434", "m", local=True, api_key="k")
     with pytest.raises(ValueError, match="https"):  # non-local mode is unchanged
-        ChatIntentProvider("http://localhost", "d", api_key="k")
-    assert ChatIntentProvider("http://[::1]:11434", "m", local=True).is_billable is False
-    assert ChatIntentProvider(ENDPOINT, "d", api_key="k").is_billable is True
+        ChatQueryUnderstandingProvider("http://localhost", "d", api_key="k")
+    assert ChatQueryUnderstandingProvider("http://[::1]:11434", "m", local=True).is_billable is False
+    assert ChatQueryUnderstandingProvider(ENDPOINT, "d", api_key="k").is_billable is True
