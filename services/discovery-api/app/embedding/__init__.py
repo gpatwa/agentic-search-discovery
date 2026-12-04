@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from app.embedding.hashing import HASH_EMBEDDING_VERSION, HashingEmbedder
@@ -10,6 +11,8 @@ if TYPE_CHECKING:
     from app.config import DiscoverySettings
 
 __all__ = ["HASH_EMBEDDING_VERSION", "HashingEmbedder", "create_embedder"]
+
+_LOG = logging.getLogger(__name__)
 
 
 def create_embedder(settings: DiscoverySettings):  # type: ignore[no-untyped-def]
@@ -29,9 +32,10 @@ def create_embedder(settings: DiscoverySettings):  # type: ignore[no-untyped-def
             timeout=settings.request_timeout_seconds,
         )
     if settings.embedding_provider == "local":
+        from app.embedding.azure_openai import EmbeddingError
         from app.embedding.local_model import LocalModelEmbedder
 
-        return LocalModelEmbedder(
+        embedder = LocalModelEmbedder(
             settings.local_embedding_endpoint,
             settings.local_embedding_model,
             dimensions=settings.embedding_dimensions,
@@ -40,4 +44,14 @@ def create_embedder(settings: DiscoverySettings):  # type: ignore[no-untyped-def
             max_texts=settings.embedding_max_texts,
             timeout=max(settings.request_timeout_seconds, 30.0),
         )
+        wants_vectors = settings.features.vector or settings.features.hybrid
+        if wants_vectors and settings.search_backend == "memory":
+            # The in-memory demo has no index to protect, so fall back to the model-free embedder when the local
+            # model server is not running. With OpenSearch the index needs this model's vectors: fail, do not mix.
+            try:
+                embedder.embed("probe")
+            except EmbeddingError as exc:
+                _LOG.warning("local embedding model unavailable (%s); using the hashing embedder", exc)
+                return HashingEmbedder(settings.embedding_dimensions)
+        return embedder
     return HashingEmbedder(settings.embedding_dimensions)

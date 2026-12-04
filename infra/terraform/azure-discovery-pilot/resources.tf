@@ -136,6 +136,16 @@ resource "azurerm_container_app" "api" {
         name  = "DISCOVERY_OPENSEARCH_VERIFY_TLS"
         value = "false"
       }
+      # The default embedder is a local model server, which the container cannot reach; pin the model-free one, with
+      # the 384 dimensions of the existing index.
+      env {
+        name  = "DISCOVERY_EMBEDDING_PROVIDER"
+        value = "hashing"
+      }
+      env {
+        name  = "DISCOVERY_EMBEDDING_DIMENSIONS"
+        value = "384"
+      }
       env {
         name  = "DISCOVERY_FEATURE_VECTOR"
         value = "true"

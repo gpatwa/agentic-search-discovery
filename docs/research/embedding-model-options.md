@@ -31,24 +31,31 @@ Do not choose from leaderboard averages alone. A [2026 AACL paper](https://aclan
 
 ## Decision and recommendation
 
+Status: implemented as the default on 2026-12-04, with the model server and model weights not yet downloaded or run here.
+
 Chosen model: **Arctic Embed 2.0 medium** (`Snowflake/snowflake-arctic-embed-m-v2.0`). It is Apache 2.0, covers 74 languages, is small enough for CPU and publishes its training and evaluation. This is a reasoned choice, not a measured one: it has not been run on this project's data.
 
 1. **Model-backed embeddings are now one setting away.** `embedding_provider=local` uses the chosen model through any OpenAI-compatible server on this machine (Ollama, vLLM, llama.cpp, Text Embeddings Inference). It is free and sends no text off the machine.
-2. **The in-code default is still `hashing`.** Making the model the default for every run would need a model server in CI and in every local run, would make the default settings invalid (a model embedder requires `no_model=False`), would change the README claim that model use is off by default, and would break the deployed pilot on its next release, because a container cannot reach a laptop's `localhost`. Flipping it is a one-line change once those four points are accepted.
+2. **It is now the default provider** (`embedding_provider=local`, 768 dimensions). Default search is lexical-only, so no model is called until vector or hybrid search is switched on. Then:
+   - Vector or hybrid with the default provider requires `no_model=False`; otherwise settings are rejected with a message that says so (or set `embedding_provider=hashing`).
+   - **In-memory demo:** if the local model server is not running, it logs a warning and uses the model-free hashing embedder, for documents and queries alike.
+   - **OpenSearch:** no fallback. The index holds one model's vectors, so a missing server is an error, never a silent switch.
+   - **Deployed pilot:** it enables vector and hybrid search with a 384-dimension index and no model server, so the Terraform now pins `DISCOVERY_EMBEDDING_PROVIDER=hashing` and `DISCOVERY_EMBEDDING_DIMENSIONS=384`. Without those lines the next release would refuse to start. The change applies on the next owner-approved deploy; nothing was applied.
+   - **Dimensions:** the default is 768 (see the check below); hashing can use any size, and an existing 384-dimension index needs `DISCOVERY_EMBEDDING_DIMENSIONS=384` or a new index generation.
 3. **Keep `text-embedding-3-small` as the hosted baseline.** It is already provisioned.
 4. **Back-ups to test alongside:** Qwen3-Embedding-0.6B, EmbeddingGemma, multilingual-e5-large-instruct.
 5. **Confirm by measurement.** Run the candidates and BM25 on a multilingual product-search set, report nDCG@10 per language with bootstrap intervals (the method the ESCI evaluation already uses), and keep the model only if it beats BM25 and `text-embedding-3-small` in the languages you serve. ESCI has Japanese and Spanish locales, subject to the owner approving any download and confirming the data terms.
 
 ### Running Arctic Embed 2.0 medium
 
+The provider, model and 768 dimensions are the defaults. To use vector search with them:
+
 ```bash
 export DISCOVERY_NO_MODEL=false
-export DISCOVERY_SEARCH_BACKEND=opensearch
-export DISCOVERY_OPENSEARCH_URL=http://localhost:9200
-export DISCOVERY_EMBEDDING_PROVIDER=local
+export DISCOVERY_FEATURE_VECTOR=true   # or DISCOVERY_FEATURE_HYBRID=true
+# optional, these are the defaults:
 export DISCOVERY_LOCAL_EMBEDDING_ENDPOINT=http://localhost:11434
 export DISCOVERY_LOCAL_EMBEDDING_MODEL=Snowflake/snowflake-arctic-embed-m-v2.0
-export DISCOVERY_EMBEDDING_DIMENSIONS=768
 ```
 
 Check before relying on it:

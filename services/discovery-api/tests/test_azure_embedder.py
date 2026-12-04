@@ -162,8 +162,8 @@ def test_azure_provider_needs_a_model_an_index_https_and_credentials() -> None:
         _azure(azure_openai_deployment=None)
 
 
-def test_default_is_the_local_embedder_and_the_key_is_never_dumped() -> None:
-    assert isinstance(create_embedder(DiscoverySettings()), HashingEmbedder)
+def test_hashing_is_selectable_and_the_key_is_never_dumped() -> None:
+    assert isinstance(create_embedder(DiscoverySettings(embedding_provider="hashing")), HashingEmbedder)
     assert isinstance(create_embedder(_azure()), AzureOpenAIEmbedder)
     dump = _azure().redacted_dump()
     assert KEY not in str(dump) and "api_key" not in str(dump).lower() and dump["azure_openai_credential_set"] is True

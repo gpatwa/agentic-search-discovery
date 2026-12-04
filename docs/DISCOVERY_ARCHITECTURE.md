@@ -125,7 +125,7 @@ the answers, and writes the snapshot file. A snapshot holds query text and model
 | `offline_evaluation.py`, `hybrid_weight_optimizer.py` | Suggestions on real ESCI subset; weight tuning on dev; `--local` and `--claude-cli` model choices; reports include skip reasons |
 | `metrics.py` | Pure retrieval metrics (recall, MRR, nDCG, coverage, diversity, calibration) |
 
-Embedding model options, the chosen model (Arctic Embed 2.0 medium through `embedding_provider=local`) and how to switch: `docs/research/embedding-model-options.md`. The in-code default is still the model-free `hashing` embedder.
+Embedding model options, the chosen model (Arctic Embed 2.0 medium through `embedding_provider=local`) and how to switch: `docs/research/embedding-model-options.md`. It is the default embedding provider; default search is lexical-only, so no model is called until vector or hybrid search is on, and the in-memory demo falls back to the model-free `hashing` embedder if the model server is down.
 
 ### Renames to industry terms (2026-12-04)
 
@@ -166,7 +166,7 @@ Not renamed: module and file names (`adapter.py`, `precompute.py` and so on), th
 | Area | Modules |
 |---|---|
 | Catalog and domain | `domain/models.py` (immutable contracts), `adapters/catalog.py` (provenance-gated fixture adapter), `generation/catalog.py` (seedable demo catalog), `demo_data.py`, `enrichment/workflow.py` (review-gated metadata) |
-| Search and index | `search/*` (lexical, vector, fusion, mapper, OpenSearch mapping), `opensearch/*` (client, index, bootstrap, retriever, service, products), `indexing/*` (outbox worker, maintenance), `embedding/*` (hashing and Azure OpenAI) |
+| Search and index | `search/*` (lexical, vector, fusion, mapper, OpenSearch mapping), `opensearch/*` (client, index, bootstrap, retriever, service, products), `indexing/*` (outbox worker, maintenance), `embedding/*` (local model, hashing and Azure OpenAI) |
 | Candidates | `candidates/*`: cold start, consented social, social graph, similar items, trending, orchestrator (bounded, degradable sources) |
 | Ranking | `ranking/*`: contracts, pre-rank, exploration, objectives, inference with closed-world fallback, final rerank, router, registry; `retrieval/two_tower.py` (CPU baseline); `training/*` (offline, synthetic) |
 | Signals and features | `events/*`, `event_lake/writer.py`, `features/*` (point-in-time), `profiles/builder.py`, `integrity/defenses.py`, `experiments/assignment.py`, `simulation/behavior.py` |
@@ -178,7 +178,7 @@ Not renamed: module and file names (`adapter.py`, `precompute.py` and so on), th
 | Setting | Default | Effect |
 |---|---|---|
 | `no_model` | `True` | Model-backed features refuse to start unless `False` |
-| `embedding_provider` | `hashing` | `azure_openai` is a billable model call; needs `no_model=False` and the OpenSearch backend |
+| `embedding_provider` | `local` | Arctic Embed 2.0 medium on a loopback server, 768 dimensions; only called when vector or hybrid search is on (then needs `no_model=False`). `hashing` is model-free; `azure_openai` is a billable model call and needs `no_model=False` and the OpenSearch backend |
 | `intent_provider` | `none` | `azure_openai_chat` needs `no_model=False`, endpoint, deployment, https and auth settings; caps via `intent_max_requests`, `intent_cost_per_request_usd`, `intent_max_spend_usd` |
 | `intent_snapshot_path` (`DISCOVERY_INTENT_SNAPSHOT_PATH`) | unset | Serve precomputed suggestions; no model call at serve time |
 | `search_backend` | `memory` | `opensearch` needs `opensearch_url`; staging and production need https and credentials |

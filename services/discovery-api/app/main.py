@@ -48,9 +48,13 @@ def build_intent_observer(snapshot_path: str | None) -> InstrumentedIntentProvid
 
 
 def create_app() -> FastAPI:
-    experiences, documents, users = load_demo_catalog()
     settings = settings_from_env()
     embedder = create_embedder(settings)
+    wants_vectors = settings.features.vector or settings.features.hybrid
+    # Demo document vectors must come from the same embedder as the queries; OpenSearch indexes them separately.
+    experiences, documents, users = load_demo_catalog(
+        embedder=embedder if wants_vectors and settings.search_backend == "memory" else None
+    )
     intent_observer = build_intent_observer(settings.intent_snapshot_path)
     billable = getattr(embedder, "is_billable", False)
     if settings.search_backend == "opensearch":
