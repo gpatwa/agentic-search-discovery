@@ -1,20 +1,23 @@
 # agentic-search-discovery
 
-Hybrid (lexical and vector) search and personalised discovery over OpenSearch, with model use optional and off by default and an LLM-ready safety boundary. The agentic capability is the roadmap, not a current feature.
+Hybrid (lexical and vector) search and personalised discovery over OpenSearch. Model use is optional and off by default, and a safety boundary sits between the search path and any language model.
 
-## What is agentic here
+## Where AI fits
 
-**Not agentic yet.** There is no agent loop. Model use is optional and off by default (`no_model: True`). The only model call in the default path is Azure OpenAI embeddings for vector and hybrid retrieval. An optional Azure OpenAI chat provider for intent suggestions exists behind `IntentProvider` and is off by default; it has only been run in offline evaluations. Search can serve precomputed suggestions from a snapshot file (`DISCOVERY_INTENT_SNAPSHOT_PATH`, unset by default) with no model call at request time. The relevance judge and safety policy contain no model client.
+- **Search runs without a model.** By default, lexical, vector and hybrid retrieval need no language-model call. Vector retrieval uses an embeddings model.
+- **Intent suggestions are optional.** Query rewrites and expansions sit behind an `IntentProvider` interface. A provider can be Azure OpenAI, a local model (Ollama) or the Claude CLI. Suggestions are built offline into a snapshot file, and search can serve them with no model call at request time. This is off by default.
+- **Guardrails.** Model output is treated as untrusted. It is validated and checked against the catalogue vocabulary before it can affect results.
+- **Agent loop: planned.** The agent loop is the next step. Today the project has no loop that plans, calls tools and acts.
+- **Evidence.** On a real product benchmark (ESCI, 200 held-out queries) none of four models beat the lexical baseline, so suggestions are not enabled. See `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md`.
 
-**Evidence so far:** on a real product benchmark (ESCI, 200 held-out queries) the suggestions showed no measurable relevance gain, so this is not enabled anywhere. See `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md`.
-
-**Roadmap:** improve the intent provider until it shows a measured gain on real data, then an agent loop. See `docs/DISCOVERY_ARCHITECTURE.md` for the components.
-
-**Not claimed:** LLM-powered or agentic search; learned personalisation or engagement gains (no consented behavioural data exists; the pilot runs a fictional catalogue).
+Architecture and component diagrams: `docs/DISCOVERY_ARCHITECTURE.md`.
 
 ## Layout
 
-`services/discovery-api` (contracts in `app/contracts`), `apps/discovery-web`, `infra/terraform/azure-discovery-pilot`, `infra/terraform/github-repo`, `docs/execution/immersive-discovery`.
+- `services/discovery-api`: search API and intelligence layer
+- `apps/discovery-web`: web front end
+- `infra/terraform`: Azure deployment
+- `docs`: architecture, evaluation results and decisions
 
 ## Test
 
@@ -24,17 +27,8 @@ cd services/discovery-api && PYTHONPATH=. python3 -m pytest tests -q
 
 ## Status
 
-Pilot stage. Nothing here is production, and no compliance certification is claimed. Cloud changes (Terraform apply,
-deploys) are made only on the owner's explicit request. See `CLAUDE.md` for the working rules and
-`docs/handoffs/CLAUDE_CODE_HANDOFF.md` for the current state.
-
-## Related repositories
-
-This repository was extracted from a monorepo with its history. The products are independent and import nothing from each other:
-
-- `agentic-data-analytics`
-- `agentic-resolution-intelligence`
+Pilot stage on a fictional catalogue. Not production, and no compliance certification is claimed. See `CONTRIBUTING.md` to contribute.
 
 ## Licence
 
-MIT (see `LICENSE`).
+Apache License 2.0. See `LICENSE` and `NOTICE`.
