@@ -310,3 +310,50 @@ top 10 judged, BM25 baseline: nothing here says what a stronger model would do. 
 
 **Not done.** Splitting the 20 skips by cause; a different prompt; another model (any download needs approval; `llama3` is
 installed locally); a score threshold. The wiring stays off by default; README claims are unchanged.
+
+## Two more models on ESCI: Claude Haiku and llama3 (2026-12-03, owner-approved)
+
+**Why.** The `qwen3` result (previous section) left open whether a better model changes the picture. The owner asked to try
+another model, then to use their Claude subscription. Same data, subset, prompt (`intent-chat-v1`, retail products), samples
+(200 held-out, 200 dev), fusion and protocol as before; only the model differs.
+
+- **Claude Haiku** through the local `claude` command (`ClaudeCliIntentProvider`, PR #25): every tool, settings source, slash
+  command and session persistence disabled, empty temp directory, query on stdin as quoted JSON, same two-field contract and
+  guardrail. It sent the redacted text of about 400 ESCI queries to Anthropic and used subscription allowance. Offline
+  evaluation only; not reachable from settings or serving.
+- **llama3:latest** (8B, Q4_0) through the local Ollama, local mode (PR #23). Free, nothing left the machine.
+
+**Coverage (usable entry / 200, with skip reasons from PR #22).**
+
+| Model | Held-out | Dev | Skips |
+|---|---|---|---|
+| Claude Haiku | 200 | 200 | none |
+| llama3 8B | 199 | 199 | 1 and 1, `ChatProviderError` |
+| qwen3 8B | 180 | 179 | 20 and 21, `ChatProviderError` |
+
+**Relevance (nDCG@10; baseline 0.441 on the held-out sample; mean paired delta, 95% bootstrap CI).**
+
+| Model | Held-out, weight 1.0, 3 suggestions | Chosen on dev | Wrong-query control |
+|---|---|---|---|
+| gpt-6-luna (earlier) | +0.009 (-0.026 to +0.041) | weight 1.0, 3 | -0.261 |
+| Claude Haiku | -0.0004 (-0.041 to +0.037); 51 wins, 46 losses, 103 ties | weight 0.3, 1 suggestion: -0.003 (-0.030 to +0.025), not validated on dev (+0.010, -0.018 to +0.036) | -0.296 |
+| qwen3 8B | -0.027 (-0.056 to +0.003) | weight 0 (off) | -0.267 |
+| llama3 8B | -0.098 (-0.137 to -0.061); 30 wins, 77 losses, 93 ties | weight 0 (off) | -0.244 |
+
+For llama3 every dev weight above 0 was negative with an interval below zero (-0.043 to -0.099). For Haiku every dev delta
+had an interval spanning zero (-0.013 to +0.010).
+
+**Reading.** Suggestion quality sets the outcome: the stronger the model, the closer the result gets to zero, and no model
+beats the BM25 baseline by a margin that can be told apart from noise. Higher coverage did not mean better suggestions
+(llama3 covered 199 of 200 and hurt most). The wrong-query control is strongly negative every time, so the suggestions are
+query-specific but do not add relevant products that BM25 misses. This is a measurement of one prompt on one benchmark, not
+a statement about the intent layer's value elsewhere.
+
+**Limits.** One 25k subset, 200 queries per sample, 10% of the top 10 judged (a good suggestion that finds an unjudged
+product counts as a miss), BM25 baseline rather than the pilot's ranking, one prompt, one seed. Haiku is the smallest
+Claude model; a larger one was not tried. The model timings differ (Haiku about 3 s per query, llama3 about 12 s, qwen3
+about 16 to 25 s) and are not a quality signal.
+
+**Not done.** A larger Claude model; a different prompt (for example asking for the product-type terms ESCI judges as
+exact); a score threshold; splitting the remaining skips by cause; a larger judged sample. The wiring stays off by default;
+README claims are unchanged.
