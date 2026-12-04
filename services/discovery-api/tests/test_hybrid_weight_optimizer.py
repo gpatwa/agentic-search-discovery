@@ -3,7 +3,7 @@ from pathlib import Path
 
 from tests.test_product_search_eval import built  # noqa: F401  (fixture)
 
-from app.evaluation.product_intent_tune import SCOPE, choose, dev_grid, main, memoized
+from app.evaluation.hybrid_weight_optimizer import SCOPE, choose, dev_grid, main, memoized
 from app.evaluation.product_search import EvalQuery
 from app.intelligence.adapter import ScriptedIntentProvider
 from app.intelligence.precompute import IntentSnapshot, SnapshotEntry

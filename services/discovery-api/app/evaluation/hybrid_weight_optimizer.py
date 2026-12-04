@@ -2,14 +2,14 @@
 
 Protocol, fixed before looking at any dev result:
 - Dev and held-out queries come from `split_queries` (disjoint by hash). The held-out snapshot and sample are the
-  ones already used in `product_intent_eval`; nothing is tuned on them.
+  ones already used in `offline_evaluation`; nothing is tuned on them.
 - Grid: suggestion weight in WEIGHTS x suggestions per query in LIMITS (weighted reciprocal-rank fusion).
 - Selection: highest mean paired nDCG delta over baseline on dev; ties go to the smaller weight, then fewer suggestions.
   A choice only counts as validated on dev if its 95% bootstrap interval is above zero.
 - The chosen config is evaluated ONCE on held-out. The report also prints the weight-1 held-out result for reference
   (already known from the previous run) but does not use it for selection.
 Dev suggestions are built live (billable; needs --confirm-live; capped). Offline benchmark only; see the module docstring
-of `product_intent_eval` for data terms and citation.
+of `offline_evaluation` for data terms and citation.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from app.embedding.azure_openai import token_provider_for
-from app.evaluation.product_intent_eval import (
+from app.evaluation.offline_evaluation import (
     DOMAIN,
     LOCAL_TIMEOUT_SECONDS,
     evaluate_configs,
@@ -34,7 +34,12 @@ from app.intelligence.adapter import IntentProvider
 from app.intelligence.chat_provider import ChatIntentProvider
 from app.intelligence.claude_cli_provider import ClaudeCliIntentProvider
 from app.intelligence.guardrail import CatalogVocabulary
-from app.intelligence.precompute import IntentSnapshot, build_snapshot, load_snapshot, save_snapshot
+from app.intelligence.precompute import (
+    IntentSnapshot,
+    load_snapshot,
+    run_offline_query_understanding_batch,
+    save_snapshot,
+)
 
 WEIGHTS = (0.0, 0.1, 0.2, 0.3, 0.5, 1.0)
 LIMITS = (1, 3)
@@ -85,10 +90,10 @@ def main(
 ) -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(prog="python -m app.evaluation.product_intent_tune")
+    parser = argparse.ArgumentParser(prog="python -m app.evaluation.hybrid_weight_optimizer")
     parser.add_argument("--subset", type=Path, required=True)
     parser.add_argument("--examples", type=Path, required=True)
-    parser.add_argument("--heldout-snapshot", type=Path, required=True, help="snapshot from product_intent_eval")
+    parser.add_argument("--heldout-snapshot", type=Path, required=True, help="snapshot from offline_evaluation")
     parser.add_argument("--dev-snapshot", type=Path, required=True, help="built live if the file does not exist")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--sample", type=int, default=200)
@@ -144,7 +149,7 @@ def main(
         )
         started = time.monotonic()
         try:
-            snapshot = build_snapshot(
+            snapshot = run_offline_query_understanding_batch(
                 [q.text for q in dev],
                 provider,
                 source=getattr(provider, "cache_name", "provider"),

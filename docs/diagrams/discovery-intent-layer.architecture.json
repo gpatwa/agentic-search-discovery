@@ -123,8 +123,8 @@
     {
       "id": "build",
       "type": "backend",
-      "label": "build_snapshot",
-      "sublabel": "offline, capped",
+      "label": "Offline batch",
+      "sublabel": "query understanding, capped",
       "pos": [
         490,
         370

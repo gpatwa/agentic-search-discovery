@@ -3,7 +3,7 @@ from pathlib import Path
 
 from app.evaluation.intent_relevance import SCOPE, build_report, compare, load_golden, main, score
 from app.intelligence.adapter import ScriptedIntentProvider
-from app.intelligence.precompute import IntentSnapshot, build_snapshot, save_snapshot
+from app.intelligence.precompute import IntentSnapshot, run_offline_query_understanding_batch, save_snapshot
 
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"
 
@@ -46,7 +46,7 @@ def test_empty_snapshot_changes_nothing(tmp_path: Path) -> None:
 def test_cli_writes_a_report_without_query_text(tmp_path: Path) -> None:
     queries = json.loads((GOLDEN / "queries.json").read_text())
     texts = [item["text"] for item in queries]
-    snapshot = build_snapshot(texts, ScriptedIntentProvider(expansions=("racing adventure",)), source="scripted")
+    snapshot = run_offline_query_understanding_batch(texts, ScriptedIntentProvider(expansions=("racing adventure",)), source="scripted")
     snap_path, out = tmp_path / "snap.json", tmp_path / "rel.json"
     save_snapshot(snapshot, snap_path)
 

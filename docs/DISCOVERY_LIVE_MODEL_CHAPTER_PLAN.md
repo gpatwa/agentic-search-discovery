@@ -357,3 +357,5 @@ about 16 to 25 s) and are not a quality signal.
 **Not done.** A larger Claude model; a different prompt (for example asking for the product-type terms ESCI judges as
 exact); a score threshold; splitting the remaining skips by cause; a larger judged sample. The wiring stays off by default;
 README claims are unchanged.
+
+> Naming note (2026-12-04): `product_intent_eval` is now `offline_evaluation` and `product_intent_tune` is now `hybrid_weight_optimizer`. The commands above are kept as run.

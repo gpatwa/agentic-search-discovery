@@ -91,7 +91,7 @@ change meaning, identity or eligibility. Everything is behind the `IntentProvide
 | `telemetry.py` | `ObservedIntentAdapter`: one record per request (outcome, cache result, bucketed latency, guardrail drops, estimated cost); no query text or identifiers. |
 | `chat_provider.py` | `ChatIntentProvider`: Azure OpenAI chat provider. **Off by default** (`intent_provider=none`; enabling needs `no_model=False` and full https and auth config). Query goes in as quoted JSON data; the model may supply only `expansions` and `rewrites`; request cap, spend ceiling, bounded retries, errors carry status only; runs the safety policy first. `local=True` talks to an OpenAI-compatible server on this machine (Ollama): loopback `http` only, no key, non-billable. `intent_from_model_text` is the shared reply check (two-field contract, rebuild from the parse). Tested with a fake transport; run live only in offline evaluations. |
 | `claude_cli_provider.py` | `ClaudeCliIntentProvider`: asks Claude through the local `claude -p` command (subscription). Every tool, settings source, slash command and session persistence disabled, empty temp directory, query on stdin as quoted JSON, request cap, errors carry a short reason only. Offline evaluation only; not reachable from settings or serving; the scripts need `--confirm-live`. |
-| `precompute.py` | Offline head-query snapshot: `select_head_queries`, `build_snapshot` (full adapter plus guardrail; records `skipped` counts by reason: exception type name, `emptied_by_guardrail`, `model_returned_nothing`; no query text), atomic `save_snapshot`, strict `load_snapshot` (format and intent-version checked), `SnapshotIntentProvider` (serving; no network; a miss raises `IntentMiss`). Entries hold only expansions and rewrites; the served intent is rebuilt from the real query's parse. |
+| `precompute.py` | Offline head-query snapshot: `select_head_queries`, `run_offline_query_understanding_batch` (full adapter plus guardrail; records `skipped` counts by reason: exception type name, `emptied_by_guardrail`, `model_returned_nothing`; no query text), atomic `save_snapshot`, strict `load_snapshot` (format and intent-version checked), `SnapshotIntentProvider` (serving; no network; a miss raises `IntentMiss`). Entries hold only expansions and rewrites; the served intent is rebuilt from the real query's parse. |
 | `safety.py` | `IntelligenceSafetyPolicy`: kill switch, input and output token budgets, secret redaction (bearer tokens, key/token/password values; **emails and phone numbers are not redacted**), prompt-injection quarantine. |
 | `judge.py`, `refinement.py` | Offline relevance judge with a scripted provider (no model client) and session refinement over the adapter. Not read in depth in this pass. |
 
@@ -109,7 +109,7 @@ and any adapter error is swallowed per request, so search never fails because of
 retriever, eligibility and blocked-ID handling as the main source and, for the OpenSearch service, lexical lookups only (no
 embedding call).
 
-Offline build (billable, explicit flags): `intent_precompute` or `product_intent_eval` selects head queries, calls the chat
+Offline build (billable, explicit flags): `intent_precompute` or `offline_evaluation` selects head queries, calls the chat
 provider once per query (capped; Azure and Claude CLI need `--confirm-live`, the Azure key only from a named environment variable; `--local` uses Ollama at no cost), validates and guardrails
 the answers, and writes the snapshot file. A snapshot holds query text and model suggestions; treat it like the query log.
 
@@ -122,8 +122,20 @@ the answers, and writes the snapshot file. A snapshot holds query text and model
 | `intent_precompute.py` | Build a snapshot and measure serving from it |
 | `intent_relevance.py` | Golden-corpus relevance: baseline vs suggestions vs a shuffled control |
 | `product_search.py` | ESCI product evaluation: BM25 baseline, held-out split, graded nDCG |
-| `product_intent_eval.py`, `product_intent_tune.py` | Suggestions on real ESCI subset; weight tuning on dev; `--local` and `--claude-cli` model choices; reports include skip reasons |
+| `offline_evaluation.py`, `hybrid_weight_optimizer.py` | Suggestions on real ESCI subset; weight tuning on dev; `--local` and `--claude-cli` model choices; reports include skip reasons |
 | `metrics.py` | Pure retrieval metrics (recall, MRR, nDCG, coverage, diversity, calibration) |
+
+### Renames to industry terms (2026-12-04)
+
+Applied from `docs/research/industry-search-architecture-terminology.md`, strong-confidence names only. Earlier results sections below and in the chapter plan keep the old names because they record commands run at the time.
+
+| Old | New |
+|---|---|
+| `build_snapshot` | `run_offline_query_understanding_batch` |
+| `app.evaluation.product_intent_eval` | `app.evaluation.offline_evaluation` |
+| `app.evaluation.product_intent_tune` | `app.evaluation.hybrid_weight_optimizer` |
+
+Not renamed: the `*IntentProvider`, `BoundedIntentAdapter`, `IntentSnapshot` and guardrail classes. The research rates those renames moderate or weak, and renaming the protocol alone would leave its implementations with mismatched names. Fusion, pre-ranking, ranking and re-ranking already use the standard names.
 
 ### Evidence so far (what the numbers do and do not say)
 
