@@ -59,9 +59,13 @@ class DiscoverySettings(BaseModel):
     opensearch_username: str | None = Field(default=None, max_length=255)
     opensearch_password: str | None = Field(default=None, max_length=512, repr=False)
     opensearch_verify_tls: bool = True
-    embedding_provider: Literal["hashing", "azure_openai"] = "hashing"
+    embedding_provider: Literal["hashing", "local", "azure_openai"] = "hashing"
     embedding_dimensions: int = Field(default=384, ge=8, le=4096)
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
+    local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
+    local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)
+    embedding_query_prefix: str = Field(default="query: ", max_length=64)
+    embedding_document_prefix: str = Field(default="", max_length=64)
     azure_openai_endpoint: str | None = Field(default=None, max_length=512)
     azure_openai_deployment: str | None = Field(default=None, max_length=255)
     azure_openai_api_key: str | None = Field(default=None, max_length=512, repr=False)
@@ -99,6 +103,15 @@ class DiscoverySettings(BaseModel):
                     raise ValueError("staging and production require opensearch credentials")
                 if not self.opensearch_verify_tls and self.environment is Environment.PRODUCTION:
                     raise ValueError("production requires TLS verification for opensearch")
+        if self.embedding_provider == "local":
+            if self.no_model:
+                raise ValueError("embedding_provider=local is a model call and requires no_model=False")
+            if self.search_backend != "opensearch":
+                raise ValueError("embedding_provider=local requires search_backend=opensearch")
+            from app.embedding.local_model import is_loopback_http  # noqa: PLC0415
+
+            if not is_loopback_http(self.local_embedding_endpoint):
+                raise ValueError("local_embedding_endpoint must be http on localhost, 127.0.0.1 or ::1")
         if self.embedding_provider == "azure_openai":
             if self.no_model:
                 raise ValueError("embedding_provider=azure_openai is a model call and requires no_model=False")
@@ -207,6 +220,10 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "EMBEDDING_PROVIDER": "embedding_provider",
         "EMBEDDING_DIMENSIONS": "embedding_dimensions",
         "EMBEDDING_MAX_TEXTS": "embedding_max_texts",
+        "LOCAL_EMBEDDING_ENDPOINT": "local_embedding_endpoint",
+        "LOCAL_EMBEDDING_MODEL": "local_embedding_model",
+        "EMBEDDING_QUERY_PREFIX": "embedding_query_prefix",
+        "EMBEDDING_DOCUMENT_PREFIX": "embedding_document_prefix",
         "AZURE_OPENAI_ENDPOINT": "azure_openai_endpoint",
         "AZURE_OPENAI_DEPLOYMENT": "azure_openai_deployment",
         "AZURE_OPENAI_API_KEY": "azure_openai_api_key",
