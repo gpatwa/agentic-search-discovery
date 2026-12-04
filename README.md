@@ -10,7 +10,17 @@ Hybrid (lexical and vector) search and personalised discovery over OpenSearch. M
 - **Agent loop: planned.** The agent loop is the next step. Today the project has no loop that plans, calls tools and acts.
 - **Evidence.** On a real product benchmark (ESCI, 200 held-out queries) none of four models beat the lexical baseline, so suggestions are not enabled. See `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md`.
 
-Architecture and component diagrams: `docs/DISCOVERY_ARCHITECTURE.md`.
+## Architecture
+
+Request path and backends:
+
+![System architecture](docs/images/system.png)
+
+Intent layer (serving path and offline snapshot build):
+
+![Intent layer](docs/images/intent-layer.png)
+
+Details: [architecture and components](docs/DISCOVERY_ARCHITECTURE.md). Interactive versions of the diagrams (download and open in a browser): [system](docs/diagrams/discovery-system.html), [intent layer](docs/diagrams/discovery-intent-layer.html).
 
 ## Layout
 
