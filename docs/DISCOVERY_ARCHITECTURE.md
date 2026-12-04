@@ -125,7 +125,7 @@ the answers, and writes the snapshot file. A snapshot holds query text and model
 | `offline_evaluation.py`, `hybrid_weight_optimizer.py` | Suggestions on real ESCI subset; weight tuning on dev; `--local` and `--claude-cli` model choices; reports include skip reasons |
 | `metrics.py` | Pure retrieval metrics (recall, MRR, nDCG, coverage, diversity, calibration) |
 
-Embedding model options and how to switch: `docs/research/embedding-model-options.md`.
+Embedding model options, the chosen model (Arctic Embed 2.0 medium through `embedding_provider=local`) and how to switch: `docs/research/embedding-model-options.md`. The in-code default is still the model-free `hashing` embedder.
 
 ### Renames to industry terms (2026-12-04)
 
