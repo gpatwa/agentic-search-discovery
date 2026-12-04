@@ -37,6 +37,7 @@ from app.ingest.pipeline import verify_subset
 from app.intelligence.adapter import IntentProvider
 from app.intelligence.cache import normalize_query
 from app.intelligence.chat_provider import ChatIntentProvider
+from app.intelligence.claude_cli_provider import ClaudeCliIntentProvider
 from app.intelligence.guardrail import CatalogVocabulary
 from app.intelligence.precompute import IntentSnapshot, SnapshotEntry, build_snapshot
 
@@ -166,14 +167,21 @@ def main(
     parser.add_argument("--sample", type=int, default=200)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--held-out-fraction", type=float, default=0.3)
-    parser.add_argument("--endpoint", required=True)
-    parser.add_argument("--deployment", required=True)
+    parser.add_argument("--endpoint")
+    parser.add_argument("--deployment")
     parser.add_argument("--api-key-env")
     parser.add_argument("--max-requests", type=int, default=400)
     parser.add_argument("--confirm-live", action="store_true", help="required: billable model calls")
+    parser.add_argument("--claude-cli", metavar="MODEL", help="ask Claude through the local claude CLI (subscription); needs --confirm-live")
     parser.add_argument("--local", action="store_true", help="model on this machine (loopback endpoint, no key, free)")
     args = parser.parse_args(argv)
-    if not args.confirm_live and not args.local:
+    if args.claude_cli and not args.confirm_live:
+        printer("refusing to run: --claude-cli sends redacted query text to Anthropic and uses subscription allowance; pass --confirm-live")
+        return 2
+    if not args.claude_cli and not (args.endpoint and args.deployment):
+        printer("--endpoint and --deployment are required")
+        return 2
+    if not args.confirm_live and not args.local and not args.claude_cli:
         printer("refusing to run: this makes billable model calls; pass --confirm-live")
         return 2
     key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
@@ -190,16 +198,20 @@ def main(
     vocabulary = CatalogVocabulary(terms=(r.title for r in records))
 
     factory = provider_factory or ChatIntentProvider
-    provider = factory(
-        args.endpoint,
-        args.deployment,
-        **(
-            {"local": True, "timeout": LOCAL_TIMEOUT_SECONDS}
-            if args.local
-            else {"api_key": key} if key else {"token_provider": token_provider_for("az_cli")}
-        ),
-        max_requests=args.max_requests,
-        domain=DOMAIN,
+    provider = (
+        ClaudeCliIntentProvider(args.claude_cli, max_requests=args.max_requests, domain=DOMAIN)
+        if args.claude_cli
+        else factory(
+            args.endpoint,
+            args.deployment,
+            **(
+                {"local": True, "timeout": LOCAL_TIMEOUT_SECONDS}
+                if args.local
+                else {"api_key": key} if key else {"token_provider": token_provider_for("az_cli")}
+            ),
+            max_requests=args.max_requests,
+            domain=DOMAIN,
+        )
     )
     started = time.monotonic()
     try:
