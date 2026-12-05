@@ -25,8 +25,8 @@ class FeatureFlags(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     lexical: bool = True
-    vector: bool = True
-    hybrid: bool = True
+    vector: bool = False
+    hybrid: bool = False
     learned: bool = False
     llm: bool = False
 
@@ -84,6 +84,27 @@ class DiscoverySettings(BaseModel):
     entra_tenant_map: dict[str, str] = Field(default_factory=dict)
     entra_principal_map: dict[str, str] = Field(default_factory=dict)
     features: FeatureFlags = Field(default_factory=FeatureFlags)
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_search_mode_from_embedder(cls, data: object) -> object:
+        """Vector and hybrid search default to on only when a real embedding model is configured.
+
+        The model-free hashing embedder scored below BM25 on every benchmark, so with it the default is lexical only
+        (docs/research/retrieval-benchmarks.md). A flag set explicitly, by env or in code, always wins.
+        """
+        if not isinstance(data, dict):
+            return data
+        has_model = data.get("embedding_provider", "hashing") != "hashing"
+        features = data.get("features")
+        if features is None:
+            return {**data, "features": FeatureFlags(vector=has_model, hybrid=has_model)}
+        if isinstance(features, FeatureFlags):
+            explicit = features.model_fields_set
+            update = {name: has_model for name in ("vector", "hybrid") if name not in explicit}
+            if update:
+                return {**data, "features": features.model_copy(update=update)}
+        return data
 
     @model_validator(mode="after")
     def validate_runtime_safety(self) -> DiscoverySettings:
