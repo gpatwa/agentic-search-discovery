@@ -72,3 +72,26 @@ To add a model:
 Two things to check per model. Some models expect different prefixes for queries and documents; the interface already separates `embed` (queries) from `embed_document`, so prefixes fit, but confirm the model card's rule. And the dimensions setting must match the model.
 
 Nothing in this document was deployed or run.
+
+## Result: Arctic Embed 2.0 medium on WANDS (2026-12-04)
+
+Run with `scripts/wands_embedding_benchmark.py`. WANDS (Wayfair, MIT, English home goods): 480 queries, 42,994 products. Full model on Apple silicon, documents cut to 256 tokens. All 480 queries were scored once and nothing was tuned. Graded nDCG@10 with gains Exact 1.0 and Partial 0.5 (assumed from memory of the paper, not confirmed); unjudged products count as irrelevant. Intervals are paired bootstrap against BM25.
+
+| Method | nDCG@10 | Change vs BM25 (95% interval) | Queries better / worse | Recall@100 |
+|---|---|---|---|---|
+| BM25 (the repository's baseline) | 0.677 | n/a | n/a | 0.364 |
+| Arctic Embed 2.0 medium alone | 0.781 | +0.103 (+0.083 to +0.124) | 263 / 110 | 0.400 |
+| Fusion: equal-weight RRF of both | 0.777 | +0.100 (+0.086 to +0.114) | 289 / 63 | 0.399 |
+
+What it supports:
+- On this English product set the model beats BM25 outside noise, by about 0.10 nDCG@10.
+- Fusion has the fewest queries that get worse (63 against 110), but a slightly lower average than the model alone. I did not test the model-versus-fusion difference, so I make no claim about which is better.
+- Recall@100 is low for every method because many queries have hundreds or thousands of relevant products, so it is not a useful absolute number here.
+
+Limits:
+- English only and one catalogue. This says nothing about the multilingual cases that motivated the model choice.
+- The BM25 is the repository's small baseline and was not tuned. A tuned BM25 would narrow the gap.
+- Documents were truncated to 256 tokens, which may cost the model some accuracy. The gain values are assumed. The judged pool was built around the queries, which favours methods that retrieve what the pool contains.
+- Not compared with `text-embedding-3-small` or any other candidate yet, so this does not show Arctic Embed is the best choice, only that a good embedding model helps here.
+- Embedding the 42,994 products took about 39 minutes on this laptop (2,338 seconds).
+
