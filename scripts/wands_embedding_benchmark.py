@@ -70,7 +70,10 @@ def document_text(row: dict[str, str]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="wands_embedding_benchmark")
     parser.add_argument("--data", type=Path, required=True)
-    parser.add_argument("--model", required=True, help="local model directory or hub id")
+    parser.add_argument("--embedder", choices=("model", "hashing"), default="model",
+                        help="'hashing' runs the service's model-free default embedder instead of a model")
+    parser.add_argument("--hashing-dimensions", type=int, default=384)
+    parser.add_argument("--model", default=None, help="local model directory or hub id (needed unless --embedder hashing)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--query-prefix", default="query: ")
     parser.add_argument("--document-prefix", default="")
@@ -79,6 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--limit-products", type=int, default=0, help="debug only: embed the first N products")
     args = parser.parse_args(argv)
+    if args.embedder == "model" and not args.model:
+        parser.error("--model is required unless --embedder hashing")
 
     queries = read_rows(args.data / "query.csv")
     products = read_rows(args.data / "product.csv")
@@ -106,34 +111,54 @@ def main(argv: list[str] | None = None) -> int:
         ]  # type: ignore[arg-type]
     )
 
-    from sentence_transformers import SentenceTransformer  # noqa: PLC0415
-
-    device = None if args.device == "auto" else args.device
-    # The Arctic Embed 2.0 config asks for xformers' memory-efficient attention and unpadding, which need CUDA.
-    # Turning them off gives the same result with plain attention, only slower.
-    model = SentenceTransformer(
-        args.model,
-        device=device,
-        trust_remote_code=True,
-        config_kwargs={"use_memory_efficient_attention": False, "unpad_inputs": False},
-    )
-    model.max_seq_length = args.max_seq
     started = time.monotonic()
-    doc_vectors = model.encode(
-        [args.document_prefix + document_text(p) for p in products],
-        batch_size=args.batch,
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-        show_progress_bar=False,
-    )
-    embed_seconds = time.monotonic() - started
-    query_vectors = model.encode(
-        [args.query_prefix + q["query"] for q in queries],
-        batch_size=args.batch,
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-        show_progress_bar=False,
-    )
+    if args.embedder == "hashing":
+        from app.embedding.hashing import HashingEmbedder  # noqa: PLC0415
+
+        hasher = HashingEmbedder(args.hashing_dimensions)
+
+        def encode(texts: list[str]) -> np.ndarray:
+            out = np.zeros((len(texts), hasher.dimensions), dtype=np.float32)
+            for i, text in enumerate(texts):
+                try:
+                    out[i] = hasher.embed(text)
+                except ValueError:  # no embeddable tokens: leave a zero vector, which scores nothing
+                    pass
+            return out
+
+        doc_vectors = encode([document_text(p) for p in products])
+        embed_seconds = time.monotonic() - started
+        query_vectors = encode([q["query"] for q in queries])
+        model_label = f"hashing-d{args.hashing_dimensions} ({hasher.model_version})"
+    else:
+        from sentence_transformers import SentenceTransformer  # noqa: PLC0415
+
+        device = None if args.device == "auto" else args.device
+        # The Arctic Embed 2.0 config asks for xformers' memory-efficient attention and unpadding, which need CUDA.
+        # Turning them off gives the same result with plain attention, only slower.
+        model = SentenceTransformer(
+            args.model,
+            device=device,
+            trust_remote_code=True,
+            config_kwargs={"use_memory_efficient_attention": False, "unpad_inputs": False},
+        )
+        model.max_seq_length = args.max_seq
+        doc_vectors = model.encode(
+            [args.document_prefix + document_text(p) for p in products],
+            batch_size=args.batch,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+            show_progress_bar=False,
+        )
+        embed_seconds = time.monotonic() - started
+        query_vectors = model.encode(
+            [args.query_prefix + q["query"] for q in queries],
+            batch_size=args.batch,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+            show_progress_bar=False,
+        )
+        model_label = str(args.model)
     ids = [p["product_id"] for p in products]
     scores = query_vectors @ doc_vectors.T
 
@@ -155,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
         "dataset": "WANDS (Chen et al., ECIR 2022), MIT",
         "queries": len(queries),
         "products": len(products),
-        "model": str(args.model),
+        "model": model_label,
         "max_seq_length": args.max_seq,
         "embed_seconds": round(embed_seconds, 1),
         "gains": GAINS,
