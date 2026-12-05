@@ -1,0 +1,51 @@
+# Retrieval benchmarks: model, multilingual and query expansion (2026-12-05)
+
+Offline, internal evaluation. Datasets: WANDS (Wayfair, MIT), ESCI (Amazon, Reddy et al. 2022) and TREC Product Search 2023. The owner decided that licence terms are not a blocker because the data is used for internal evaluation only and is never shown to customers; the files stay outside the repository. The embedding model is Arctic Embed 2.0 medium; "hybrid" is BM25 plus the model fused by reciprocal rank fusion (k=60, equal weights). Nothing was tuned unless stated. Scripts: `scripts/wands_embedding_benchmark.py`, `esci_pool_prepare.py`, `trec_pool_prepare.py`, `wands_query_expansion_benchmark.py`.
+
+## Method and limits
+
+- WANDS: all 480 queries over all 42,994 products. Gains Exact 1.0, Partial 0.5 (assumed).
+- ESCI and TREC are scored over **pools**: a fixed-seed sample of test queries (300 per ESCI locale, 60 for TREC 2023) and every product judged for them (6,000 to 26,000 products). Methods are comparable with each other; absolute scores are higher than on a full catalogue and are not catalogue-scale numbers.
+- ESCI gains: Exact 1.0, Substitute 0.1, Complement and Irrelevant 0 (Complement's 0.01 is treated as 0). TREC grades map to Exact (3), Partial (1 or 2, gain 0.5) and Irrelevant, which approximates linear gains.
+- Intervals are paired bootstrap against BM25. Head, torso and tail could not be measured, because none of the datasets has query frequencies; query length (1, 2 to 3, 4 or more words) is the proxy used.
+
+## Model against BM25 (nDCG@10, change against BM25 in brackets)
+
+| Dataset | Queries | BM25 | Arctic alone | BM25 + Arctic |
+|---|---|---|---|---|
+| WANDS (en, full catalogue) | 480 | 0.677 | 0.781 (+0.103) | 0.777 (+0.100) |
+| ESCI en (pool) | 300 | 0.596 | 0.694 (+0.098) | 0.655 (+0.059) |
+| ESCI es (pool) | 300 | 0.542 | 0.667 (+0.126) | 0.632 (+0.090) |
+| ESCI ja (pool), Unicode word split | 300 | 0.371 | 0.611 (+0.239) | 0.585 (+0.214) |
+| ESCI ja (pool), character split | 300 | 0.515 | 0.611 (+0.096) | 0.603 (+0.089) |
+| TREC 2023 (pool) | 60 | 0.761 | 0.811 (+0.050) | 0.807 (+0.046) |
+
+Every interval for the model against BM25 excludes zero. TREC's model-alone interval is +0.004 to +0.090, wide because of 60 queries.
+
+- The model beats BM25 in English, Spanish and Japanese, so the WANDS result is not specific to one catalogue or language. The gain is largest in Japanese.
+- Fusing with BM25 raises Recall@100 but lowers nDCG@10 compared with the model alone in every set. Equal-weight fusion does not beat the model alone here; a weight for BM25 was not tried.
+- **Tokenizer finding.** The evaluation module's BM25 keeps only `[a-z0-9]`, which drops Japanese entirely (nDCG 0.113) and splits Spanish words at accents; that was a benchmark artefact and the figures above use a Unicode word split instead. The service's in-memory lexical search also splits on Unicode word characters, which leaves Japanese text unsegmented, so its Japanese lexical quality is closer to the 0.371 row than to the 0.515 row. The OpenSearch path has no analyzer configured in the code (grep found none), so it uses the cluster's default. Japanese lexical search needs character or morphological tokenization.
+
+## The model-free hashing embedder (WANDS)
+
+Fused with BM25 it scores 0.610 against BM25's 0.677 (-0.067, interval -0.085 to -0.050); alone it scores 0.358. Hybrid search needs a real embedding model; see `embedding-model-options.md`.
+
+## LLM query expansion and rewriting (WANDS, offline build)
+
+Claude Haiku built suggestions offline for all 480 queries (480 requests, no failures, about 23 minutes, about $0.15 at list price, through `ClaudeCliQueryUnderstandingProvider` and the catalogue guardrail). Search used the snapshot with no model call, in the service's shape: up to 3 extra lexical lists, top 10 each, fused by RRF. Every query had suggestions, so this is the best case; production would cover only precomputed head queries.
+
+| Comparison | Change in nDCG@10 | 95% interval | Wins / losses |
+|---|---|---|---|
+| BM25 + suggestions against BM25 | -0.007 | -0.025 to +0.011 | 173 / 212 |
+| Hybrid + suggestions against hybrid | -0.046 | -0.060 to -0.033 | 110 / 258 |
+
+By query length, suggestions lowered hybrid nDCG for 2 to 3 word queries (-0.053) and 4 or more words (-0.040); one-word queries (23) showed no clear change. Suggestions attached to the wrong query cut BM25 to 0.143, so equal-weight lists have a strong pull. An exploratory weight sweep, chosen after seeing the results and not held out: at weight 0.1 the BM25 change is +0.009 (interval +0.002 to +0.016) and the hybrid change is about 0 (-0.0005); at 0.5 hybrid is -0.024. No weight gave a clear gain on hybrid.
+
+Conclusion: with a real embedding model, LLM expansion does not help hybrid search here, which agrees with the earlier ESCI result on a lexical baseline. The intent layer stays off.
+
+## Not covered
+
+- Full-catalogue scale on TREC (1.1 million products): only pools were scored.
+- Real head, torso and tail by traffic: no query log exists.
+- Whether results hold on the Discovery catalogue, which is fictional.
+- A weighted fusion of BM25 and the model; the weight optimizer exists but was not run on these sets.
