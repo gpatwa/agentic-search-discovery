@@ -1,12 +1,13 @@
 # Discovery architecture (component level)
 
-Written 2026-11-29 from `b687ad7`; updated 2026-12-03 from `origin/main` at `f4bb687` (new providers, skip reasons, results from four models, diagrams). One-line descriptions of modules come from each module's own docstring;
+Written 2026-11-29 from `b687ad7`; updated 2026-12-05 from `origin/main` after PR #43 (hybrid default depends on a real embedding model, benchmark results, ranking-module trace). One-line descriptions of modules come from each module's own docstring;
 statements about behaviour come from code and tests I read or ran in the intent-layer work (marked "verified"). Modules I did
 not read beyond their docstring are listed but not described further. This is a map, not a design approval. The decision
 records are the ADRs in `docs/adr/`; this file does not replace them.
 
-Model use is optional and off by default (`no_model=True`). The only model call in the default code path is Azure OpenAI
-embeddings, and only when `embedding_provider=azure_openai`. The agentic capability is roadmap, not a feature.
+Model use is optional and off by default (`no_model=True`). The default embedder is the model-free hashing one. The only model calls
+in the search path are embeddings, and only when `embedding_provider` is `local` (Arctic Embed 2.0 medium on a loopback endpoint) or
+`azure_openai`. Vector and hybrid search default to on only in those two cases. The agentic capability is roadmap, not a feature.
 
 ## Diagrams (interactive, generated with Archify)
 
@@ -74,8 +75,11 @@ request. `app/main.py` wires the backend, embedder, auth verifier and the option
 6. `ranking/router.py` routes the fused list through the bounded ranking stage; results are paged, an impression token is
    issued, and a decision trace records each stage's outcome and the source names.
 
-Not on the search path today: the candidate orchestrator, learned ranker, pre-ranker, exploration and final re-rank modules
-exist under `candidates/` and `ranking/` with their own tests; I did not trace which routes use them in this pass.
+Not on the search path today (traced 2026-12-05 by imports under `app/`): of `ranking/`, only `router.py` is imported by a route
+(`routes/search.py`); `exploration`, `final_rerank`, `inference`, `objectives`, `pre_rank` and `registry` are imported by no route
+(`inference` imports `pre_rank` and `registry`, and nothing imports `inference`). Of `candidates/`, only `contracts.py` is used;
+`orchestrator`, `cold_start`, `similar`, `trending`, `consented_social` and `social_graph` are imported by nothing outside
+`candidates/`. They have their own tests. Import tracing does not rule out use by scripts or tests.
 
 ## 4. Intent layer (`app/intelligence`), the part added in November 2026
 
@@ -189,8 +193,7 @@ Not renamed: module and file names (`adapter.py`, `precompute.py` and so on), th
 
 ## 7. What is not verified or not done
 
-- What is live in Azure now (last known: images `d95a10d`; I did not re-check).
-- Wiring of the ranking and candidate modules into the routes beyond what is stated above.
+- What is live in Azure now (last known: images `d95a10d`; not re-checked, and the Azure account is being fixed).
 - Relevance for the experiences catalogue on real data (none exists; the pilot runs a fictional catalogue).
-- ESCI data terms (unconfirmed); the ESCI files are local and untracked (re-downloaded 2026-12-02 into a scratch folder).
+- ESCI and TREC data terms: the owner decided on 2026-12-05 that the data is for internal evaluation only and never shown to customers; the files stay local and untracked.
 - Any claim of LLM-powered or agentic search, learned personalisation, or engagement gains: not made.
