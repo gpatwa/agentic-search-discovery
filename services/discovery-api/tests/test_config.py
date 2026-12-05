@@ -12,7 +12,8 @@ def test_local_defaults_are_safe_and_model_paths_are_disabled() -> None:
     assert settings.fake_provider is True
     assert settings.no_model is True
     assert settings.features.lexical is True
-    assert settings.features.vector is False
+    assert settings.features.vector is True
+    assert settings.features.hybrid is True
     assert settings.features.learned is False
     assert settings.features.llm is False
 
@@ -147,3 +148,11 @@ def test_opensearch_password_is_loaded_from_env_but_never_dumped_or_repr() -> No
     assert "s3cr3t-value" not in str(settings.redacted_dump())
     assert "s3cr3t-value" not in repr(settings)
     assert settings.redacted_dump()["opensearch_password_set"] is True
+
+
+def test_default_search_is_hybrid_and_adds_no_model_call() -> None:
+    settings = DiscoverySettings()
+
+    assert (settings.features.lexical, settings.features.vector, settings.features.hybrid) == (True, True, True)
+    assert settings.no_model is True
+    assert settings.embedding_provider == "hashing"
