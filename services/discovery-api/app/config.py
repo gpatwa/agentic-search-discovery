@@ -25,8 +25,8 @@ class FeatureFlags(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     lexical: bool = True
-    vector: bool = False
-    hybrid: bool = False
+    vector: bool = True
+    hybrid: bool = True
     learned: bool = False
     llm: bool = False
 

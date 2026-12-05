@@ -282,7 +282,7 @@ def test_service_ranks_with_cluster_results_when_available() -> None:
 
 def test_service_falls_back_to_the_in_memory_catalog_when_the_cluster_is_down() -> None:
     response = _service(FakeCluster(down=True)).search(_request())
-    local = LocalSearchService(DOCUMENTS, USERS).search(_request())
+    local = LocalSearchService(DOCUMENTS, USERS, embedder=HashingEmbedder()).search(_request())
 
     assert response.error is None and response.fallback is True
     assert [r.experience_id for r in response.results] == [r.experience_id for r in local.results]
