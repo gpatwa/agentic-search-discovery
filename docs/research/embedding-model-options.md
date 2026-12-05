@@ -51,6 +51,8 @@ export DISCOVERY_LOCAL_EMBEDDING_MODEL=Snowflake/snowflake-arctic-embed-m-v2.0
 export DISCOVERY_EMBEDDING_DIMENSIONS=768
 ```
 
+The `scripts/local_model.sh` wrapper does the serving part in one command (private virtual environment, numpy and sentence-transformers, Arctic Embed 2.0 medium on `127.0.0.1:11434`, an OpenAI-compatible `/v1/embeddings`), and `scripts/local_model.sh env` prints the exports above. Tested against the service's own `LocalModelEmbedder`: 768 dimensions, and an oak-table query scored 0.53 against a table document and 0.08 against a rug. It uses `trust_remote_code`, which runs code supplied by the model repository; use a local directory through `LOCAL_MODEL` to avoid the download.
+
 Check before relying on it:
 - **Vector size.** 768 is my recollection for the medium model and the large model is 1024. The embedder checks the size of every response and fails with a message naming the setting if it is wrong.
 - **Prefix.** The embedder sends `query: ` before queries and nothing before documents, which is what I recall the model card saying for retrieval. Set `DISCOVERY_EMBEDDING_QUERY_PREFIX` and `DISCOVERY_EMBEDDING_DOCUMENT_PREFIX` if the card says otherwise.

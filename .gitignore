@@ -91,3 +91,4 @@ infra/terraform/*/tfplan
 
 # Personal inputs fetched from private storage at run time (see .github/actions/terraform)
 infra/terraform/*/personal.auto.tfvars.json
+.local-model/
