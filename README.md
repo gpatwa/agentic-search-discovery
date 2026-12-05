@@ -31,6 +31,15 @@ Details: [architecture and components](docs/DISCOVERY_ARCHITECTURE.md), [industr
 - `infra/terraform`: Azure deployment
 - `docs`: architecture, evaluation results and decisions
 
+## Run with the local model (hybrid search)
+
+```bash
+scripts/local_model.sh            # first run installs into .local-model/ and downloads Arctic Embed 2.0 medium (about 1.2 GB)
+eval "$(scripts/local_model.sh env)"   # in another terminal: point the API at it
+```
+
+The server listens on `127.0.0.1` only and sends nothing off the machine while serving. With it configured, vector and hybrid search turn on by themselves. `scripts/local_model.sh check` confirms the server answers with 768 dimensions. The API also needs an OpenSearch to search against (`DISCOVERY_OPENSEARCH_URL`, default in the printed exports).
+
 ## Test
 
 ```bash
