@@ -12,8 +12,8 @@ def test_local_defaults_are_safe_and_model_paths_are_disabled() -> None:
     assert settings.fake_provider is True
     assert settings.no_model is True
     assert settings.features.lexical is True
-    assert settings.features.vector is True
-    assert settings.features.hybrid is True
+    assert settings.features.vector is False
+    assert settings.features.hybrid is False
     assert settings.features.learned is False
     assert settings.features.llm is False
 
@@ -150,9 +150,28 @@ def test_opensearch_password_is_loaded_from_env_but_never_dumped_or_repr() -> No
     assert settings.redacted_dump()["opensearch_password_set"] is True
 
 
-def test_default_search_is_hybrid_and_adds_no_model_call() -> None:
+def test_default_search_is_lexical_until_a_real_embedding_model_is_configured() -> None:
     settings = DiscoverySettings()
 
-    assert (settings.features.lexical, settings.features.vector, settings.features.hybrid) == (True, True, True)
+    assert (settings.features.lexical, settings.features.vector, settings.features.hybrid) == (True, False, False)
     assert settings.no_model is True
     assert settings.embedding_provider == "hashing"
+
+
+def test_real_embedding_model_turns_hybrid_on_by_default() -> None:
+    settings = DiscoverySettings(
+        embedding_provider="local", no_model=False, search_backend="opensearch", opensearch_url="http://localhost:9200"
+    )
+
+    assert (settings.features.lexical, settings.features.vector, settings.features.hybrid) == (True, True, True)
+
+
+def test_explicit_feature_flags_win_over_the_model_default() -> None:
+    off = DiscoverySettings(
+        embedding_provider="local", no_model=False, search_backend="opensearch", opensearch_url="http://localhost:9200",
+        features=FeatureFlags(hybrid=False),
+    )
+    on = settings_from_env({"DISCOVERY_FEATURE_HYBRID": "true"})
+
+    assert (off.features.vector, off.features.hybrid) == (True, False)
+    assert (on.features.vector, on.features.hybrid) == (False, True)
