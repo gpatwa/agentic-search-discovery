@@ -123,6 +123,8 @@ the answers, and writes the snapshot file. A snapshot holds query text and model
 | `intent_relevance.py` | Golden-corpus relevance: baseline vs suggestions vs a shuffled control |
 | `product_search.py` | ESCI product evaluation: BM25 baseline, held-out split, graded nDCG |
 | `offline_evaluation.py`, `hybrid_weight_optimizer.py` | Suggestions on real ESCI subset; weight tuning on dev; `--local` and `--claude-cli` model choices; reports include skip reasons |
+| `relevance_judge.py`, `calibrate_relevance_judge.py` | LLM relevance judge (Exact, Partial, Irrelevant) with a local-model backend and a Claude CLI backend, and its calibration against the human labels in WANDS: confusion matrix, per-class precision and recall, accuracy and kappa with bootstrap intervals. Evaluation only; the Claude backend needs `--confirm-live`. No live calibration run has been made yet |
+| `scripts/wands_embedding_benchmark.py` | BM25 vs a dense embedding model vs fusion on WANDS; needs numpy and sentence-transformers, not run in CI |
 | `metrics.py` | Pure retrieval metrics (recall, MRR, nDCG, coverage, diversity, calibration) |
 
 Embedding model options, the chosen model (Arctic Embed 2.0 medium through `embedding_provider=local`) and how to switch: `docs/research/embedding-model-options.md`. The in-code default is still the model-free `hashing` embedder.
