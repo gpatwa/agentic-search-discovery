@@ -95,3 +95,17 @@ Limits:
 - Not compared with `text-embedding-3-small` or any other candidate yet, so this does not show Arctic Embed is the best choice, only that a good embedding model helps here.
 - Embedding the 42,994 products took about 39 minutes on this laptop (2,338 seconds).
 
+
+## Result: the model-free hashing embedder on WANDS (2026-12-04)
+
+Same data, queries, scoring and bootstrap as the Arctic result above, run with `scripts/wands_embedding_benchmark.py --embedder hashing` (384 dimensions, the service default). Embedding 42,994 products took 11.6 s.
+
+| Method | nDCG@10 | Change vs BM25 (95% interval) | Wins / losses | Recall@100 |
+|---|---|---|---|---|
+| BM25 | 0.6773 | | | 0.3642 |
+| Hashing embedder alone | 0.3575 | -0.3198 (-0.3510 to -0.2904) | 48 / 396 | 0.1707 |
+| BM25 + hashing, RRF | 0.6102 | -0.0671 (-0.0846 to -0.0495) | 119 / 270 | 0.2974 |
+| Arctic Embed 2.0 medium, for comparison | 0.7807 | +0.1034 | 263 / 110 | 0.4000 |
+| BM25 + Arctic, RRF, for comparison | 0.7768 | +0.0995 | 289 / 63 | 0.3987 |
+
+Reading: on this catalogue the hashing embedder is not neutral. Fusing it with BM25 lowers nDCG@10 by about 0.07, and the interval excludes zero. The hashing embedder measures word overlap only, so it adds noisy candidates to a lexical source that is already good at overlap. Hybrid search with the hashing embedder should therefore not be treated as an improvement over lexical search; hybrid helps when the vector source is a real model. One catalogue, English, 480 queries; direction only.
