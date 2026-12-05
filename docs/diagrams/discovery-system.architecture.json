@@ -124,8 +124,8 @@
     {
       "id": "embed",
       "type": "cloud",
-      "label": "Azure OpenAI",
-      "sublabel": "embeddings",
+      "label": "Embedding model",
+      "sublabel": "local or Azure OpenAI",
       "pos": [
         880,
         440
@@ -206,7 +206,7 @@
       "id": "search-embed",
       "from": "search",
       "to": "embed",
-      "label": "embed query",
+      "label": "embed query (hybrid)",
       "variant": "dashed",
       "fromSide": "bottom",
       "toSide": "left"
@@ -218,7 +218,7 @@
       "title": "Default path",
       "items": [
         "Fake providers and the in-memory catalog",
-        "No model call anywhere on the default path",
+        "Lexical search; no model call on the default path",
         "OpenSearch failure degrades to the local catalog"
       ]
     },
@@ -236,7 +236,7 @@
       "title": "Optional and off",
       "items": [
         "Intent snapshot: unset by default",
-        "Azure embeddings: embedding_provider=azure_openai",
+        "Hybrid: on when embedding_provider is local or azure_openai",
         "Live Azure state not re-checked since images d95a10d"
       ]
     }
