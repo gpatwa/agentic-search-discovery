@@ -81,3 +81,20 @@ def test_scope_version_and_boundary_eligibility_are_enforced():
         is_eligible=lambda experience_id, _: experience_id == "exp-2",
     )
     assert [item.experience_id for item in result.candidates] == ["exp-2"]
+
+
+
+def test_rrf_source_weights_scale_each_source_and_default_to_one():
+    lexical = _result("lexical", (_candidate("lexical", "a", 0.9), _candidate("lexical", "b", 0.8)))
+    vector = _result("vector", (_candidate("vector", "b", 0.9), _candidate("vector", "a", 0.8)))
+    plain = fuse_candidates((lexical, vector), tenant_id="tenant-1", request_id="request-1")
+    weighted = fuse_candidates(
+        (lexical, vector),
+        tenant_id="tenant-1",
+        request_id="request-1",
+        config=FusionConfig(source_weights={"vector": 3.0}),
+    )
+
+    assert plain.candidates[0].score == plain.candidates[1].score  # symmetric ranks tie under plain RRF
+    assert [c.experience_id for c in weighted.candidates] == ["b", "a"]  # the vector source's top result wins
+    assert weighted.candidates[0].score == round(1 / 62 + 3 / 61, 8)

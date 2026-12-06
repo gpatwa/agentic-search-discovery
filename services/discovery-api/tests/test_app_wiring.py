@@ -74,3 +74,25 @@ def test_demo_catalog_is_deterministic_fictional_and_skips_unindexable_records()
     assert 0 < len(documents) < len(experiences)
     assert all(d.synthetic for d in documents)
     assert all(user.synthetic for user in users)
+
+
+def test_app_starts_with_a_local_embedding_model_and_keeps_its_fallback_lexical(monkeypatch) -> None:
+    """Regression: the 768-dimension model was handed to the 384-dimension in-memory fallback and startup failed."""
+    from app.routes import home, products, search
+
+    for module in (home, products, search):  # create_app replaces these; put them back after the test
+        monkeypatch.setattr(module, "service", module.service)
+    for name, value in {
+        "DISCOVERY_NO_MODEL": "false",
+        "DISCOVERY_SEARCH_BACKEND": "opensearch",
+        "DISCOVERY_OPENSEARCH_URL": "http://localhost:9200",
+        "DISCOVERY_EMBEDDING_PROVIDER": "local",
+        "DISCOVERY_EMBEDDING_DIMENSIONS": "768",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    create_app()  # no network call at construction
+
+    assert search.service._embedder is None
+    assert search.service._remote_embedder.dimensions == 768
+    assert search.service._features.hybrid is True

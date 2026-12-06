@@ -162,7 +162,10 @@ class HybridFusion:
     @staticmethod
     def _score(evidence: list[SourceEvidence], config: FusionConfig) -> float:
         if config.method is FusionMethod.RRF:
-            return round(sum(1.0 / (config.rrf_k + item.rank) for item in evidence), 8)
+            # Weighted RRF: a source missing from source_weights counts 1.0, so no weights is plain RRF.
+            return round(
+                sum(config.source_weights.get(item.source, 1.0) / (config.rrf_k + item.rank) for item in evidence), 8
+            )
         return round(
             sum(
                 item.score * config.source_weights.get(item.source, 0.0)

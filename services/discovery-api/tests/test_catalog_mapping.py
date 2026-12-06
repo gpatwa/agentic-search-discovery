@@ -47,7 +47,7 @@ def test_unchanged_contract_is_compatible_across_generations() -> None:
     [
         (("_meta", "embedding_dimensions"), 768, "metadata.embedding_dimensions changed"),
         (("_meta", "embedding_similarity"), "dot_product", "metadata.embedding_similarity changed"),
-        (("_meta", "analyzer_version"), "imd-analyzer-v2", "metadata.analyzer_version changed"),
+        (("_meta", "analyzer_version"), "imd-analyzer-v3", "metadata.analyzer_version changed"),
         (
             ("mappings", "properties", "title", "type"),
             "keyword",

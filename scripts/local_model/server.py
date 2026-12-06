@@ -1,10 +1,10 @@
 """Serve an embedding model on this machine through an OpenAI-compatible /v1/embeddings endpoint.
 
 Local development only. It binds to 127.0.0.1, sends nothing off the machine once the model is on disk, and is what
-`embedding_provider=local` talks to (default http://localhost:11434). Needs numpy and sentence-transformers; the
+`embedding_provider=local` talks to (point DISCOVERY_LOCAL_EMBEDDING_ENDPOINT at it). Needs numpy and sentence-transformers; the
 `scripts/local_model.sh` wrapper installs them into a private virtual environment.
 
-    python server.py --model Snowflake/snowflake-arctic-embed-m-v2.0 --port 11434
+    python server.py --model Snowflake/snowflake-arctic-embed-m-v2.0 --port 11435
 
 The model is downloaded from Hugging Face on first use (about 1.2 GB for Arctic Embed 2.0 medium). Its repository
 supplies model code, which `trust_remote_code` runs. Pass a local directory as --model to avoid any download.
@@ -18,6 +18,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BODY_BYTES = 4_000_000
 MAX_INPUTS = 64
+
+
+def dimensions_of(model) -> int:  # type: ignore[no-untyped-def]
+    """sentence-transformers renamed this method; support both names."""
+    method = getattr(model, "get_embedding_dimension", None) or model.get_sentence_embedding_dimension
+    return int(method())
 
 
 def build_handler(model, model_name: str):  # type: ignore[no-untyped-def]
@@ -36,7 +42,7 @@ def build_handler(model, model_name: str):  # type: ignore[no-untyped-def]
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path in {"/health", "/"}:
-                self._send(200, {"status": "ok", "model": model_name, "dimensions": model.get_sentence_embedding_dimension()})
+                self._send(200, {"status": "ok", "model": model_name, "dimensions": dimensions_of(model)})
             else:
                 self._send(404, {"error": "not found"})
 
@@ -74,7 +80,7 @@ def build_handler(model, model_name: str):  # type: ignore[no-untyped-def]
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="local_model_server")
     parser.add_argument("--model", default="Snowflake/snowflake-arctic-embed-m-v2.0", help="hub id or local directory")
-    parser.add_argument("--port", type=int, default=11434)
+    parser.add_argument("--port", type=int, default=11435)
     parser.add_argument("--max-seq", type=int, default=256)
     args = parser.parse_args(argv)
 
@@ -88,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     model.max_seq_length = args.max_seq
     server = ThreadingHTTPServer(("127.0.0.1", args.port), build_handler(model, args.model))
-    print(f"serving {args.model} ({model.get_sentence_embedding_dimension()} dimensions) on http://127.0.0.1:{args.port}", flush=True)
+    print(f"serving {args.model} ({dimensions_of(model)} dimensions) on http://127.0.0.1:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

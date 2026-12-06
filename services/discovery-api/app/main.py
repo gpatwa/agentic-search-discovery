@@ -14,7 +14,7 @@ from fastapi import FastAPI
 
 from app.config import settings_from_env
 from app.demo_data import load_demo_catalog
-from app.embedding import create_embedder
+from app.embedding import HashingEmbedder, create_embedder
 from app.intelligence.adapter import GuardedIntentGenerator
 from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.precompute import PrecomputedQueryUnderstanding, SnapshotError, load_snapshot
@@ -52,7 +52,6 @@ def create_app() -> FastAPI:
     settings = settings_from_env()
     embedder = create_embedder(settings)
     intent_observer = build_intent_observer(settings.intent_snapshot_path)
-    billable = getattr(embedder, "is_billable", False)
     if settings.search_backend == "opensearch":
         client = OpenSearchClient(
             settings.opensearch_url or "",
@@ -66,15 +65,19 @@ def create_app() -> FastAPI:
             OpenSearchRetriever(client),
             documents,
             users,
-            embedder=None if billable else embedder,
+            # The in-memory fallback catalog is embedded with the hashing embedder, so only that embedder can search
+            # its vectors. With a model (local or Azure) the fallback is lexical and the model serves the cluster.
+            embedder=embedder if isinstance(embedder, HashingEmbedder) else None,
             remote_embedder=embedder,
             features=settings.features,
             intent_adapter=intent_observer,
+            vector_weight=settings.hybrid_vector_weight,
         )
     else:
         products.service = products.UnconfiguredProductService()
         search.service = search.LocalSearchService(
-            documents, users, embedder=embedder, features=settings.features, intent_adapter=intent_observer
+            documents, users, embedder=embedder, features=settings.features, intent_adapter=intent_observer,
+            vector_weight=settings.hybrid_vector_weight,
         )
     home.service = home.LocalHomeService(experiences, users)
 

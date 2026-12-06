@@ -23,8 +23,35 @@ Offline, internal evaluation. Datasets: WANDS (Wayfair, MIT), ESCI (Amazon, Redd
 Every interval for the model against BM25 excludes zero. TREC's model-alone interval is +0.004 to +0.090, wide because of 60 queries.
 
 - The model beats BM25 in English, Spanish and Japanese, so the WANDS result is not specific to one catalogue or language. The gain is largest in Japanese.
-- Fusing with BM25 raises Recall@100 but lowers nDCG@10 compared with the model alone in every set. Equal-weight fusion does not beat the model alone here; a weight for BM25 was not tried.
-- **Tokenizer finding.** The evaluation module's BM25 keeps only `[a-z0-9]`, which drops Japanese entirely (nDCG 0.113) and splits Spanish words at accents; that was a benchmark artefact and the figures above use a Unicode word split instead. The service's in-memory lexical search also splits on Unicode word characters, which leaves Japanese text unsegmented, so its Japanese lexical quality is closer to the 0.371 row than to the 0.515 row. The OpenSearch path has no analyzer configured in the code (grep found none), so it uses the cluster's default. Japanese lexical search needs character or morphological tokenization.
+- Fusing with BM25 raises Recall@100 but lowers nDCG@10 compared with the model alone in every set. Equal-weight fusion does not beat the model alone here; see the weighted fusion section below.
+- **Tokenizer finding.** The evaluation module's BM25 keeps only `[a-z0-9]`, which drops Japanese entirely (nDCG 0.113) and splits Spanish words at accents; that was a benchmark artefact and the figures above use a Unicode word split instead. See the Japanese tokenization section for what the service now does.
+
+## Weighted fusion: how much the model should count (2026-12-06)
+
+`scripts/fusion_weight_benchmark.py`, on the cached vectors above. Fusion score = 1/(60 + BM25 rank) + w/(60 + model rank). The weight grid (0.5, 1, 1.5, 2, 3, 4, 6) was fixed in advance. Held-out: each half of the queries is scored with the weight chosen on the other half.
+
+| Set | BM25 | Model | Equal (w=1) | w=3 | Held-out | Held-out against equal (95% interval) | Held-out against model |
+|---|---|---|---|---|---|---|---|
+| WANDS | 0.677 | 0.781 | 0.777 | 0.790 | 0.790 | +0.013 (+0.003 to +0.022) | +0.009 (+0.003 to +0.015) |
+| ESCI en | 0.596 | 0.694 | 0.655 | 0.680 | 0.684 | +0.030 (+0.018 to +0.041) | -0.010 (-0.020 to 0.000) |
+| ESCI es | 0.542 | 0.667 | 0.632 | 0.657 | 0.665 | +0.033 (+0.021 to +0.046) | -0.002 (-0.010 to +0.006) |
+| ESCI ja (character split) | 0.515 | 0.611 | 0.603 | 0.617 | 0.617 | +0.013 (+0.004 to +0.024) | +0.006 (-0.004 to +0.015) |
+| TREC 2023 | 0.761 | 0.811 | 0.807 | 0.810 | 0.804 | -0.003 (-0.016 to +0.008) | -0.006 (-0.023 to +0.013) |
+
+- Counting the model more than BM25 beats equal fusion on four of five sets; on TREC (60 queries) there is no clear change. The weights chosen per half ranged from 2 to 6, and nDCG rises with the weight up to the top of the grid, so hybrid is best when BM25 mostly breaks ties and adds recall.
+- Against the model alone, weighted fusion is ahead on WANDS and level elsewhere.
+- **Service default:** the vector source now has RRF weight 3 against 1 for lexical (`hybrid_vector_weight`, env `DISCOVERY_HYBRID_VECTOR_WEIGHT`). 3 was picked from these results, the low end of the chosen range, so it is informed by the same sets and is not a held-out number.
+
+## Japanese tokenization (ESCI ja pool, BM25 only)
+
+| Tokenization | nDCG@10 |
+|---|---|
+| Unicode words (runs left whole) | 0.371 |
+| Single characters | 0.515 |
+| Kanji and hiragana single, katakana runs whole (close to OpenSearch `standard`) | 0.525 |
+| Overlapping character pairs (bigrams) | 0.594 |
+
+Bigrams against single characters: +0.080 (interval +0.059 to +0.101). The service now uses bigrams on both paths: the in-memory lexical search splits kana and CJK runs into pairs, and the OpenSearch analyzers add the built-in `cjk_width` and `cjk_bigram` filters (catalog analyzer `imd-analyzer-v2`, product mapping `v2`). On a live OpenSearch 2.15 both produce the same tokens for a mixed test string. Existing indexes need a rebuild to pick this up. A morphological analyzer (kuromoji) was not tried; it needs a plugin.
 
 ## The model-free hashing embedder (WANDS)
 
@@ -48,4 +75,4 @@ Conclusion: with a real embedding model, LLM expansion does not help hybrid sear
 - Full-catalogue scale on TREC (1.1 million products): only pools were scored.
 - Real head, torso and tail by traffic: no query log exists.
 - Whether results hold on the Discovery catalogue, which is fictional.
-- A weighted fusion of BM25 and the model; the weight optimizer exists but was not run on these sets.
+- The weighted fusion and bigram results were not re-run with each other (Japanese fusion used the character split).

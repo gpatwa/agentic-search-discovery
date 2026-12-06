@@ -28,6 +28,10 @@ from app.domain.models import (
 from app.search.mapper import CatalogSearchDocument
 
 _TOKEN = re.compile(r"[\w]+", re.UNICODE)
+# Kana and CJK ideographs: Japanese and Chinese are written without spaces, so a run is split into overlapping
+# character pairs, like OpenSearch's `cjk_bigram` filter. On the ESCI Japanese pool this lifted BM25 nDCG@10 from
+# 0.371 (whole runs) to 0.594, against 0.515 for single characters (docs/research/retrieval-benchmarks.md).
+_CJK_RUN = re.compile(r"([\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]+)")
 _MAX_QUERY_LENGTH = 256
 _MAX_PAGE_SIZE = 100
 
@@ -263,7 +267,16 @@ def _normalize(value: str) -> str:
 
 
 def _tokens(value: str) -> tuple[str, ...]:
-    return tuple(_TOKEN.findall(_normalize(value)))
+    out: list[str] = []
+    for token in _TOKEN.findall(_normalize(value)):
+        for part in _CJK_RUN.split(token):
+            if not part:
+                continue
+            if _CJK_RUN.fullmatch(part) and len(part) > 1:
+                out.extend(part[i : i + 2] for i in range(len(part) - 1))
+            else:
+                out.append(part)
+    return tuple(out)
 
 
 def _contains_phrase(query: str, value: str) -> bool:

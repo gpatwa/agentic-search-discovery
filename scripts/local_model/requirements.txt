@@ -1,0 +1,7 @@
+# Versions tested with Arctic Embed 2.0 medium on macOS. Newer transformers (5.x) and sentence-transformers (6.x)
+# failed on the model's custom code with an index error, so these are pinned.
+numpy==2.2.6
+sentence-transformers==3.3.1
+transformers==4.46.3
+tokenizers==0.20.3
+torch==2.15.0
