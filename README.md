@@ -4,8 +4,8 @@ Hybrid (lexical and vector) search and personalised discovery over OpenSearch. M
 
 ## Where AI fits
 
-- **Search is lexical by default and becomes hybrid once an embeddings model is configured.** With `embedding_provider=local` or `azure_openai`, lexical and vector results are blended by rank fusion (RRF). With the default model-free hashing embedder, search stays lexical, because hashing scored below BM25 on every benchmark. `DISCOVERY_FEATURE_VECTOR` and `DISCOVERY_FEATURE_HYBRID` override this. No language-model call is made.
-- **Embeddings.** The chosen model is Arctic Embed 2.0 medium (Snowflake, Apache 2.0, 768 dimensions), run locally and opt-in through `embedding_provider=local`. On WANDS (480 queries, 42,994 products) it beat BM25 on nDCG@10: 0.781 against 0.677, and fused with BM25 0.777. It also beat BM25 on ESCI English, Spanish and Japanese and on TREC. LLM query expansion, built offline, did not help hybrid search. See `docs/research/embedding-model-options.md` and `docs/research/retrieval-benchmarks.md`.
+- **Search is lexical by default and becomes hybrid once an embeddings model is configured.** With `embedding_provider=local` or `azure_openai`, lexical and vector results are blended by rank fusion (RRF), with the model weighted 3 to 1 because it ranks better than BM25 on every benchmark. With the default model-free hashing embedder, search stays lexical, because hashing scored below BM25 on every benchmark. `DISCOVERY_FEATURE_VECTOR` and `DISCOVERY_FEATURE_HYBRID` override this. No language-model call is made.
+- **Embeddings.** The chosen model is Arctic Embed 2.0 medium (Snowflake, Apache 2.0, 768 dimensions), run locally and opt-in through `embedding_provider=local`. On WANDS (480 queries, 42,994 products) it beat BM25 on nDCG@10: 0.781 against 0.677, and fused with BM25 0.777. It also beat BM25 on ESCI English, Spanish and Japanese and on TREC. Japanese and Chinese text is split into character pairs for lexical search. LLM query expansion, built offline, did not help hybrid search. See `docs/research/embedding-model-options.md` and `docs/research/retrieval-benchmarks.md`.
 - **Intent suggestions are optional.** Query rewrites and expansions sit behind a `QueryUnderstandingProvider` interface. A provider can be Azure OpenAI, a local model (Ollama) or the Claude CLI. Suggestions are built offline into a snapshot file, and search can serve them with no model call at request time. This is off by default.
 - **Guardrails.** Model output is treated as untrusted. It is validated and checked against the catalogue vocabulary before it can affect results.
 - **Agent loop: planned.** The agent loop is the next step. Today the project has no loop that plans, calls tools and acts.
@@ -38,7 +38,15 @@ scripts/local_model.sh            # first run installs into .local-model/ and do
 eval "$(scripts/local_model.sh env)"   # in another terminal: point the API at it
 ```
 
-The server listens on `127.0.0.1` only and sends nothing off the machine while serving. With it configured, vector and hybrid search turn on by themselves. `scripts/local_model.sh check` confirms the server answers with 768 dimensions. The API also needs an OpenSearch to search against (`DISCOVERY_OPENSEARCH_URL`, default in the printed exports).
+The server listens on `127.0.0.1:11435` only (11434 is left to Ollama) and sends nothing off the machine while serving. The first run took about 17 minutes here (pinned packages from `scripts/local_model/requirements.txt`, then the model). With it configured, vector and hybrid search turn on by themselves. `scripts/local_model.sh check` confirms the server answers with 768 dimensions. The API also needs an OpenSearch (`DISCOVERY_OPENSEARCH_URL`, `http://localhost:9200` in the printed exports). The full path, tested end to end on OpenSearch 2.15:
+
+```bash
+docker run -d --name discovery-opensearch -p 127.0.0.1:9200:9200 -e discovery.type=single-node \
+  -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true opensearchproject/opensearch:2.15.0
+cd services/discovery-api && eval "$(../../scripts/local_model.sh env)"
+PYTHONPATH=. python3 -m app.opensearch.bootstrap      # embeds and indexes the demo catalogue
+PYTHONPATH=. python3 -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8110
+```
 
 ## Test
 

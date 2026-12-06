@@ -21,7 +21,7 @@ from app.ingest import IngestError, ProductRecord, verify_subset
 from app.opensearch.client import OpenSearchClient, OpenSearchError
 
 PRODUCT_INDEX_PREFIX = "discovery-products"
-PRODUCT_MAPPING_VERSION = "v1"
+PRODUCT_MAPPING_VERSION = "v2"  # v2: cjk_bigram analyzer for Japanese and Chinese text
 DEFAULT_PRODUCT_INDEX = f"{PRODUCT_INDEX_PREFIX}-{PRODUCT_MAPPING_VERSION}"
 BATCH_SIZE = 500
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
@@ -29,9 +29,20 @@ SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
 
 def product_mapping() -> dict[str, object]:
     """Strict mapping: an unexpected field is rejected rather than silently indexed."""
-    text = {"type": "text"}
+    text = {"type": "text", "analyzer": "product_text"}
     return {
-        "settings": {"index": {"number_of_shards": 1, "number_of_replicas": 0}},
+        "settings": {
+            "index": {"number_of_shards": 1, "number_of_replicas": 0},
+            "analysis": {
+                "analyzer": {
+                    "product_text": {
+                        "type": "custom",
+                        "tokenizer": "standard",
+                        "filter": ["cjk_width", "lowercase", "cjk_bigram"],
+                    }
+                }
+            },
+        },
         "mappings": {
             "dynamic": "strict",
             "_meta": {"mapping_version": PRODUCT_MAPPING_VERSION},
@@ -41,7 +52,7 @@ def product_mapping() -> dict[str, object]:
                 "title": text,
                 "description": text,
                 "bullets": text,
-                "brand": {"type": "text", "fields": {"raw": {"type": "keyword", "ignore_above": 255}}},
+                "brand": {"type": "text", "analyzer": "product_text", "fields": {"raw": {"type": "keyword", "ignore_above": 255}}},
                 "color": text,
             },
         },

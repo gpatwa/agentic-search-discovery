@@ -188,8 +188,10 @@ class LocalSearchService:
         embedder: HashingEmbedder | None = None,
         features: FeatureFlags | None = None,
         intent_adapter: IntentResolver | None = None,
+        vector_weight: float = 1.0,
     ) -> None:
         self._intent_adapter = intent_adapter
+        self._fusion = FusionConfig(limit=_MAX_RESULTS, source_weights={"vector": vector_weight})
         self._documents = tuple(documents)
         self._profiles = tuple(profiles)
         self._retriever = LexicalRetriever()
@@ -338,7 +340,7 @@ class LocalSearchService:
                 sources,
                 tenant_id=request.context.tenant_id,
                 request_id=request.context.request_id,
-                config=FusionConfig(limit=_MAX_RESULTS),
+                config=self._fusion,
             )
             routed = self._route(request, fused.candidates)
             results = tuple(

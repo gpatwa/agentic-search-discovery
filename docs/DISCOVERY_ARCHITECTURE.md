@@ -68,7 +68,7 @@ request. `app/main.py` wires the backend, embedder, auth verifier and the option
 3. Retrieval, one or more candidate sources (`search/lexical.py`, `search/vector.py`, or the OpenSearch retriever):
    - `LocalSearchService` over the in-memory catalog; `OpenSearchSearchService` (`opensearch/service.py`) ranks through
      OpenSearch and degrades to the local service on failure.
-   - Feature flags (`lexical`, `vector`, `hybrid`, `learned`, `llm`) pick sources. `lexical` is on by default. `vector` and `hybrid` default to on only when `embedding_provider` is a real model (`local` or `azure_openai`); with the model-free hashing embedder they default to off, so search is lexical. When on, the sources are blended by RRF fusion in step 5. `DISCOVERY_FEATURE_*` overrides each default.
+   - Feature flags (`lexical`, `vector`, `hybrid`, `learned`, `llm`) pick sources. `lexical` is on by default. `vector` and `hybrid` default to on only when `embedding_provider` is a real model (`local` or `azure_openai`); with the model-free hashing embedder they default to off, so search is lexical. When on, the sources are blended by RRF fusion in step 5, with the vector source weighted 3 (`hybrid_vector_weight`). `DISCOVERY_FEATURE_*` overrides each default.
 4. **Optional intent suggestions** (section 4): up to 3 extra lexical sources, off unless a snapshot file is configured.
 5. Blocked IDs are removed from every source; `search/fusion.py` fuses sources (unique source names, per-request scope
    checked).

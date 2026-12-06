@@ -61,6 +61,9 @@ class DiscoverySettings(BaseModel):
     opensearch_verify_tls: bool = True
     embedding_provider: Literal["hashing", "local", "azure_openai"] = "hashing"
     embedding_dimensions: int = Field(default=384, ge=8, le=4096)
+    # RRF weight of the vector source against 1.0 for lexical. The model scored above BM25 on every benchmark, and
+    # weighting it 3x beat equal fusion on WANDS and ESCI en, es and ja (docs/research/retrieval-benchmarks.md).
+    hybrid_vector_weight: float = Field(default=3.0, ge=0.0, le=100.0, allow_inf_nan=False)
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
     local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
     local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)
@@ -232,6 +235,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "AUDIT_LOGGING_ENABLED": "audit_logging_enabled",
         "MAX_REQUEST_EVENTS": "max_request_events",
         "REQUEST_TIMEOUT_SECONDS": "request_timeout_seconds",
+        "HYBRID_VECTOR_WEIGHT": "hybrid_vector_weight",
         "CANDIDATE_CAP": "candidate_cap",
         "SEARCH_BACKEND": "search_backend",
         "OPENSEARCH_URL": "opensearch_url",
@@ -267,7 +271,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "opensearch_verify_tls",
     }
     int_fields = {"port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts"}
-    float_fields = {"request_timeout_seconds"}
+    float_fields = {"request_timeout_seconds", "hybrid_vector_weight"}
     for suffix, field_name in names.items():
         raw = source.get(f"DISCOVERY_{suffix}")
         if raw is None:

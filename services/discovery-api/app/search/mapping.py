@@ -25,7 +25,7 @@ class CatalogMappingVersions:
 
     schema_version: str = "imd-catalog-schema-v1"
     embedding_model_version: str = "imd-text-embedding-v1"
-    analyzer_version: str = "imd-analyzer-v1"
+    analyzer_version: str = "imd-analyzer-v2"
     generation: str = "1"
     embedding_dimensions: int = EMBEDDING_DIMENSIONS
     embedding_similarity: str = EMBEDDING_SIMILARITY
@@ -69,7 +69,8 @@ def generate_catalog_mapping(
                     "imd_catalog_text": {
                         "type": "custom",
                         "tokenizer": "standard",
-                        "filter": ["lowercase"],
+                        # cjk_bigram: Japanese and Chinese text into overlapping character pairs (built in).
+                        "filter": ["cjk_width", "lowercase", "cjk_bigram"],
                     }
                 }
             },

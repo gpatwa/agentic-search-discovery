@@ -175,3 +175,8 @@ def test_explicit_feature_flags_win_over_the_model_default() -> None:
 
     assert (off.features.vector, off.features.hybrid) == (True, False)
     assert (on.features.vector, on.features.hybrid) == (False, True)
+
+
+def test_hybrid_vector_weight_defaults_to_three_and_reads_from_env() -> None:
+    assert DiscoverySettings().hybrid_vector_weight == 3.0
+    assert settings_from_env({"DISCOVERY_HYBRID_VECTOR_WEIGHT": "1"}).hybrid_vector_weight == 1.0

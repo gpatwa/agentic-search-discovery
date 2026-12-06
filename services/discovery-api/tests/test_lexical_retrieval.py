@@ -108,3 +108,12 @@ def test_empty_results_and_pagination_are_bounded():
     assert empty.source_result.degradation.value == "empty"
     assert empty.total_matches == 0
     assert len(page.source_result.candidates) <= 20
+
+
+def test_japanese_runs_split_into_character_pairs_and_other_text_into_words():
+    from app.search.lexical import _tokens
+
+    assert _tokens("木製テーブル") == ("木製", "製テ", "テー", "ーブ", "ブル")
+    assert _tokens("Oak 机") == ("oak", "机")
+    assert _tokens("iPhoneケース 2個") == ("iphone", "ケー", "ース", "2", "個")
+    assert _tokens("ＡＢＣ") == ("abc",)  # full-width Latin is normalised first
