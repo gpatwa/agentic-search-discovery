@@ -7,7 +7,9 @@ Local development only. It binds to 127.0.0.1, sends nothing off the machine onc
     python server.py --model Snowflake/snowflake-arctic-embed-m-v2.0 --port 11435
 
 The model is downloaded from Hugging Face on first use (about 1.2 GB for Arctic Embed 2.0 medium). Its repository
-supplies model code, which `trust_remote_code` runs. Pass a local directory as --model to avoid any download.
+supplies model code, which `trust_remote_code` runs, so the default model is pinned to one commit (DEFAULT_REVISION):
+neither its weights nor its code can change under us. The code lives in the model's own repository, so that one
+revision covers both. Pass a local directory as --model to avoid any download.
 Vectors are normalised. Each request is capped in size so a mistake cannot exhaust memory.
 """
 from __future__ import annotations
@@ -16,6 +18,9 @@ import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+DEFAULT_MODEL = "Snowflake/snowflake-arctic-embed-m-v2.0"
+# Hugging Face commit of DEFAULT_MODEL. Change it deliberately, after reading the new code the commit ships.
+DEFAULT_REVISION = "95c2741480856aa9666782eb4afe11959938017f"
 MAX_BODY_BYTES = 4_000_000
 MAX_INPUTS = 64
 
@@ -79,22 +84,26 @@ def build_handler(model, model_name: str):  # type: ignore[no-untyped-def]
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="local_model_server")
-    parser.add_argument("--model", default="Snowflake/snowflake-arctic-embed-m-v2.0", help="hub id or local directory")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="hub id or local directory")
+    parser.add_argument("--revision", default=None,
+                        help=f"hub commit to load; defaults to {DEFAULT_REVISION[:12]} for the default model")
     parser.add_argument("--port", type=int, default=11435)
     parser.add_argument("--max-seq", type=int, default=256)
     args = parser.parse_args(argv)
+    revision = args.revision or (DEFAULT_REVISION if args.model == DEFAULT_MODEL else None)
 
     from sentence_transformers import SentenceTransformer  # noqa: PLC0415
 
     # The Arctic Embed 2.0 config asks for xformers attention and unpadding, which need CUDA; plain attention gives
     # the same vectors, only slower.
     model = SentenceTransformer(
-        args.model, trust_remote_code=True,
+        args.model, trust_remote_code=True, revision=revision,
         config_kwargs={"use_memory_efficient_attention": False, "unpad_inputs": False},
     )
     model.max_seq_length = args.max_seq
     server = ThreadingHTTPServer(("127.0.0.1", args.port), build_handler(model, args.model))
-    print(f"serving {args.model} ({dimensions_of(model)} dimensions) on http://127.0.0.1:{args.port}", flush=True)
+    pinned = f" at {revision[:12]}" if revision else ""
+    print(f"serving {args.model}{pinned} ({dimensions_of(model)} dimensions) on http://127.0.0.1:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
