@@ -36,10 +36,12 @@ Every interval for the model against BM25 excludes zero. TREC's model-alone inte
 | ESCI en | 0.596 | 0.694 | 0.655 | 0.680 | 0.684 | +0.030 (+0.018 to +0.041) | -0.010 (-0.020 to 0.000) |
 | ESCI es | 0.542 | 0.667 | 0.632 | 0.657 | 0.665 | +0.033 (+0.021 to +0.046) | -0.002 (-0.010 to +0.006) |
 | ESCI ja (character split) | 0.515 | 0.611 | 0.603 | 0.617 | 0.617 | +0.013 (+0.004 to +0.024) | +0.006 (-0.004 to +0.015) |
+| ESCI ja (bigrams, service tokenizer) | 0.602 | 0.611 | 0.635 | 0.632 | 0.637 | +0.001 (-0.006 to +0.008) | +0.026 (+0.014 to +0.037) |
 | TREC 2023 | 0.761 | 0.811 | 0.807 | 0.810 | 0.804 | -0.003 (-0.016 to +0.008) | -0.006 (-0.023 to +0.013) |
 
 - Counting the model more than BM25 beats equal fusion on four of five sets; on TREC (60 queries) there is no clear change. The weights chosen per half ranged from 2 to 6, and nDCG rises with the weight up to the top of the grid, so hybrid is best when BM25 mostly breaks ties and adds recall.
 - Against the model alone, weighted fusion is ahead on WANDS and level elsewhere.
+- **Japanese with bigrams (2026-12-07).** The service tokenizes Japanese into character pairs, so the ESCI ja row was re-run with `--bm25-bigrams`, which uses the service's own lexical tokenizer. BM25 rises to 0.602 and now carries real signal, so equal fusion beats the model alone (+0.025, interval +0.009 to +0.040). Both halves chose weight 2. Weighting the model no longer helps: held-out against equal fusion is +0.001 (-0.006 to +0.008), and w=3 scores 0.632 against 0.635 for w=1 over all queries (descriptive). So weight 3 does not hold as the best choice for Japanese; it costs about 0.003 there and the difference from equal fusion is within noise. The character-split row was reproduced exactly before this run (same data, partial gain 0.1, seed 7). The BM25 figure (0.602) differs slightly from the 0.594 in the tokenization table below, which came from a one-off script; the service tokenizer also applies NFKC and case folding, and the exact cause was not checked.
 - **Service default:** the vector source now has RRF weight 3 against 1 for lexical (`hybrid_vector_weight`, env `DISCOVERY_HYBRID_VECTOR_WEIGHT`). 3 was picked from these results, the low end of the chosen range, so it is informed by the same sets and is not a held-out number.
 
 ## Japanese tokenization (ESCI ja pool, BM25 only)

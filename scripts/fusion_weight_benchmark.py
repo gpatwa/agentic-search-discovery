@@ -11,6 +11,9 @@ model weights w is fixed in advance. Held-out choice: queries are split in two h
 that scores best on one half is applied to the other, and the other way round, so every query is scored by a weight
 chosen without it. The held-out run is compared with equal-weight fusion (w=1), with the model alone and with BM25,
 by paired bootstrap. The per-weight table uses all queries and is descriptive only. Benchmark direction only.
+
+BM25 tokenizer: `[a-z0-9]+` by default; --bm25-unicode for Unicode words; --bm25-bigrams for the service's own
+lexical tokenizer (`app.search.lexical`), which splits kana and CJK runs into overlapping character pairs.
 """
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ import wands_embedding_benchmark as base  # noqa: E402
 
 from app.evaluation.offline_evaluation import paired_bootstrap  # noqa: E402
 from app.evaluation.product_search import Bm25Retriever  # noqa: E402
+from app.search.lexical import _tokens as service_tokens  # noqa: E402
 
 WEIGHTS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 DEPTH = 100
@@ -63,10 +67,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--label", default="")
     parser.add_argument("--partial-gain", type=float, default=0.5)
-    parser.add_argument("--bm25-unicode", action="store_true")
+    tokenizer = parser.add_mutually_exclusive_group()
+    tokenizer.add_argument("--bm25-unicode", action="store_true")
+    tokenizer.add_argument("--bm25-bigrams", action="store_true",
+                           help="the service tokenizer: Unicode words, kana and CJK runs as character pairs")
     parser.add_argument("--bm25-cjk-chars", action="store_true")
     parser.add_argument("--seed", type=int, default=7)
     args = parser.parse_args(argv)
+    if args.bm25_bigrams and args.bm25_cjk_chars:
+        parser.error("--bm25-bigrams already splits CJK text; do not combine it with --bm25-cjk-chars")
     base.GAINS["Partial"] = args.partial_gain
 
     queries = base.read_rows(args.data / "query.csv")
@@ -83,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.bm25_unicode:
         Bm25Retriever._tokens = staticmethod(lambda text: re.findall(r"\w+", text.lower()))  # type: ignore[method-assign]
+    elif args.bm25_bigrams:
+        Bm25Retriever._tokens = staticmethod(lambda text: list(service_tokens(text)))  # type: ignore[method-assign]
     prep = base.cjk_chars if args.bm25_cjk_chars else (lambda t: t)
     bm25 = Bm25Retriever([
         SimpleNamespace(product_id=p["product_id"], title=prep(p["product_name"]), brand="", color="",
@@ -123,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         "queries": n,
         "products": len(products),
         "partial_gain": args.partial_gain,
-        "bm25_tokenizer": "unicode" if args.bm25_unicode else "a-z0-9",
+        "bm25_tokenizer": "unicode" if args.bm25_unicode else "service-bigrams" if args.bm25_bigrams else "a-z0-9",
         "bm25_cjk_chars": args.bm25_cjk_chars,
         "ndcg_at_10_all_queries": {k: mean(v) for k, v in per.items()},
         "held_out": {
