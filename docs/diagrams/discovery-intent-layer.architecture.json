@@ -95,8 +95,8 @@
     {
       "id": "eval",
       "type": "backend",
-      "label": "ESCI evaluation",
-      "sublabel": "tune, compare",
+      "label": "Offline evaluation",
+      "sublabel": "ESCI, WANDS",
       "pos": [
         720,
         230
@@ -235,9 +235,9 @@
       "dot": "rose",
       "title": "Evidence",
       "items": [
-        "No model beat the BM25 baseline outside noise",
-        "Haiku -0.0004, qwen3 -0.027, llama3 -0.098",
-        "Wiring stays off; see the chapter plan"
+        "ESCI vs BM25: Haiku -0.0004, qwen3 -0.027, llama3 -0.098",
+        "WANDS hybrid + Haiku expansion: -0.046",
+        "No gain anywhere; wiring stays off"
       ]
     }
   ]
