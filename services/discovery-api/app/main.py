@@ -72,12 +72,14 @@ def create_app() -> FastAPI:
             features=settings.features,
             intent_adapter=intent_observer,
             vector_weight=settings.hybrid_vector_weight,
+            cjk_vector_weight=settings.hybrid_vector_weight_cjk,
         )
     else:
         products.service = products.UnconfiguredProductService()
         search.service = search.LocalSearchService(
             documents, users, embedder=embedder, features=settings.features, intent_adapter=intent_observer,
             vector_weight=settings.hybrid_vector_weight,
+            cjk_vector_weight=settings.hybrid_vector_weight_cjk,
         )
     home.service = home.LocalHomeService(experiences, users)
 

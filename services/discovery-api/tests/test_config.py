@@ -180,3 +180,8 @@ def test_explicit_feature_flags_win_over_the_model_default() -> None:
 def test_hybrid_vector_weight_defaults_to_three_and_reads_from_env() -> None:
     assert DiscoverySettings().hybrid_vector_weight == 3.0
     assert settings_from_env({"DISCOVERY_HYBRID_VECTOR_WEIGHT": "1"}).hybrid_vector_weight == 1.0
+
+
+def test_cjk_hybrid_vector_weight_defaults_to_two_and_reads_from_env() -> None:
+    assert DiscoverySettings().hybrid_vector_weight_cjk == 2.0
+    assert settings_from_env({"DISCOVERY_HYBRID_VECTOR_WEIGHT_CJK": "1.5"}).hybrid_vector_weight_cjk == 1.5
