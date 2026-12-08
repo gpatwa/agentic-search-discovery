@@ -101,3 +101,22 @@ def test_fastapi_handler_uses_the_configured_provider(monkeypatch):
 
     assert len(response.results) == 1
     assert response.request_id == "request-search-001"
+
+
+def test_cjk_queries_use_their_own_vector_weight(monkeypatch):
+    import app.routes.search as module
+
+    seen = []
+    real = module.fuse_candidates
+
+    def spy(*args, **kwargs):
+        seen.append(dict(kwargs["config"].source_weights))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "fuse_candidates", spy)
+    service = LocalSearchService(_documents(), (_user(),), vector_weight=3.0, cjk_vector_weight=2.0)
+    for query in ("mystery", "ミステリー", "推理小说", "ＡＢＣ mystery"):
+        service.search(_request(query=query))
+    LocalSearchService(_documents(), (_user(),), vector_weight=3.0).search(_request(query="ミステリー"))
+
+    assert seen == [{"vector": 3.0}, {"vector": 2.0}, {"vector": 2.0}, {"vector": 3.0}, {"vector": 3.0}]

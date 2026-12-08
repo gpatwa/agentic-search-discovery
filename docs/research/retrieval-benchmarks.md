@@ -43,6 +43,7 @@ Every interval for the model against BM25 excludes zero. TREC's model-alone inte
 - Against the model alone, weighted fusion is ahead on WANDS and level elsewhere.
 - **Japanese with bigrams (2026-12-07).** The service tokenizes Japanese into character pairs, so the ESCI ja row was re-run with `--bm25-bigrams`, which uses the service's own lexical tokenizer. BM25 rises to 0.602 and now carries real signal, so equal fusion beats the model alone (+0.025, interval +0.009 to +0.040). Both halves chose weight 2. Weighting the model no longer helps: held-out against equal fusion is +0.001 (-0.006 to +0.008), and w=3 scores 0.632 against 0.635 for w=1 over all queries (descriptive). So weight 3 does not hold as the best choice for Japanese; it costs about 0.003 there and the difference from equal fusion is within noise. The character-split row was reproduced exactly before this run (same data, partial gain 0.1, seed 7). The BM25 figure (0.602) differs slightly from the 0.594 in the tokenization table below, which came from a one-off script; the service tokenizer also applies NFKC and case folding, and the exact cause was not checked.
 - **Service default:** the vector source now has RRF weight 3 against 1 for lexical (`hybrid_vector_weight`, env `DISCOVERY_HYBRID_VECTOR_WEIGHT`). 3 was picked from these results, the low end of the chosen range, so it is informed by the same sets and is not a held-out number.
+- **Japanese and Chinese default (2026-12-08):** queries with any kana or CJK character use weight 2 instead (`hybrid_vector_weight_cjk`, env `DISCOVERY_HYBRID_VECTOR_WEIGHT_CJK`). On ESCI ja with bigram BM25, both halves chose 2, and over all queries the weights from 1 to 2 score 0.635 to 0.637 against 0.632 for 3; the differences are within noise. Chinese uses the same tokenizer but has not been benchmarked, and a mostly-Latin query with one CJK character also gets weight 2.
 
 ## Japanese tokenization (ESCI ja pool, BM25 only)
 
@@ -101,4 +102,4 @@ Conclusion: with a real embedding model, LLM expansion does not help hybrid sear
 - Full-catalogue scale on TREC (1.1 million products): only pools were scored.
 - Real head, torso and tail by traffic: no query log exists.
 - Whether results hold on the Discovery catalogue, which is fictional.
-- The weighted fusion and bigram results were not re-run with each other (Japanese fusion used the character split).
+- Chinese: the weight for CJK queries comes from Japanese data only.

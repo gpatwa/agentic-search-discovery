@@ -279,6 +279,11 @@ def _tokens(value: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+def has_cjk(value: str) -> bool:
+    """True when the text has kana or CJK ideographs, the characters the tokenizer splits into pairs."""
+    return _CJK_RUN.search(unicodedata.normalize("NFKC", value)) is not None
+
+
 def _contains_phrase(query: str, value: str) -> bool:
     return bool(query and query in value)
 

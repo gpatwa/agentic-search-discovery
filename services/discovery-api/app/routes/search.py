@@ -33,7 +33,7 @@ from app.ranking.router import (
     StageRouterRequest,
 )
 from app.search.fusion import FusionConfig, fuse_candidates
-from app.search.lexical import LexicalRetriever
+from app.search.lexical import LexicalRetriever, has_cjk
 from app.search.mapper import CatalogSearchDocument
 from app.search.vector import VectorDocument, VectorQuery, VectorRetriever
 from app.security import Identity, bind_identity, require_identity
@@ -189,9 +189,16 @@ class LocalSearchService:
         features: FeatureFlags | None = None,
         intent_adapter: IntentResolver | None = None,
         vector_weight: float = 1.0,
+        cjk_vector_weight: float | None = None,
     ) -> None:
         self._intent_adapter = intent_adapter
         self._fusion = FusionConfig(limit=_MAX_RESULTS, source_weights={"vector": vector_weight})
+        # Japanese and Chinese queries: bigram BM25 is about as strong as the model there, so the model counts less.
+        self._fusion_cjk = (
+            self._fusion
+            if cjk_vector_weight is None
+            else FusionConfig(limit=_MAX_RESULTS, source_weights={"vector": cjk_vector_weight})
+        )
         self._documents = tuple(documents)
         self._profiles = tuple(profiles)
         self._retriever = LexicalRetriever()
@@ -340,7 +347,7 @@ class LocalSearchService:
                 sources,
                 tenant_id=request.context.tenant_id,
                 request_id=request.context.request_id,
-                config=self._fusion,
+                config=self._fusion_cjk if has_cjk(request.query) else self._fusion,
             )
             routed = self._route(request, fused.candidates)
             results = tuple(
