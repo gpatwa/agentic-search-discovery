@@ -60,8 +60,8 @@ def compare(a: list[float], b: list[float]) -> dict[str, object]:
     }
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="fusion_weight_benchmark")
+def add_data_arguments(parser: argparse.ArgumentParser) -> None:
+    """Arguments shared with scripts that reuse the per-query scores (for example query_bucket_benchmark.py)."""
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True, help="directory with docs.npy and queries.npy")
     parser.add_argument("--out", type=Path, required=True)
@@ -72,12 +72,20 @@ def main(argv: list[str] | None = None) -> int:
     tokenizer.add_argument("--bm25-bigrams", action="store_true",
                            help="the service tokenizer: Unicode words, kana and CJK runs as character pairs")
     parser.add_argument("--bm25-cjk-chars", action="store_true")
-    parser.add_argument("--seed", type=int, default=7)
-    args = parser.parse_args(argv)
+
+
+def check_data_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.bm25_bigrams and args.bm25_cjk_chars:
         parser.error("--bm25-bigrams already splits CJK text; do not combine it with --bm25-cjk-chars")
-    base.GAINS["Partial"] = args.partial_gain
 
+
+def tokenizer_name(args: argparse.Namespace) -> str:
+    return "unicode" if args.bm25_unicode else "service-bigrams" if args.bm25_bigrams else "a-z0-9"
+
+
+def score_queries(args: argparse.Namespace) -> tuple[list[dict[str, str]], int, dict[str, list[float]], Bm25Retriever]:
+    """nDCG@10 per query for BM25, the model alone and fusion at every weight in WEIGHTS, in query order."""
+    base.GAINS["Partial"] = args.partial_gain
     queries = base.read_rows(args.data / "query.csv")
     products = base.read_rows(args.data / "product.csv")
     judged: dict[str, dict[str, float]] = defaultdict(dict)
@@ -113,6 +121,16 @@ def main(argv: list[str] | None = None) -> int:
         per["dense"].append(base.ndcg_at_k(dense, gains))
         for w in WEIGHTS:
             per[f"w{w}"].append(base.ndcg_at_k(weighted_rrf(lexical, dense, w), gains))
+    return queries, len(products), per, bm25
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="fusion_weight_benchmark")
+    add_data_arguments(parser)
+    parser.add_argument("--seed", type=int, default=7)
+    args = parser.parse_args(argv)
+    check_data_arguments(parser, args)
+    queries, product_count, per, _ = score_queries(args)
 
     n = len(queries)
     order = list(range(n))
@@ -132,9 +150,9 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         "data": args.label or str(args.data.name),
         "queries": n,
-        "products": len(products),
+        "products": product_count,
         "partial_gain": args.partial_gain,
-        "bm25_tokenizer": "unicode" if args.bm25_unicode else "service-bigrams" if args.bm25_bigrams else "a-z0-9",
+        "bm25_tokenizer": tokenizer_name(args),
         "bm25_cjk_chars": args.bm25_cjk_chars,
         "ndcg_at_10_all_queries": {k: mean(v) for k, v in per.items()},
         "held_out": {
