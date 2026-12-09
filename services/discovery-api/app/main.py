@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from app.accounts import SqliteAccountStore
 from app.config import settings_from_env
 from app.demo_data import load_demo_catalog
 from app.embedding import HashingEmbedder, create_embedder
@@ -22,7 +23,7 @@ from app.intelligence.telemetry import InstrumentedIntentProvider
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
-from app.routes import home, interactions, products, search
+from app.routes import catalog, home, interactions, products, search
 from app.security import TokenVerifier
 
 API_PREFIX = "/api/discovery"
@@ -61,6 +62,7 @@ def create_app() -> FastAPI:
             timeout=settings.request_timeout_seconds,
         )
         products.service = products.OpenSearchProductService(client)
+        catalog.client = client
         search.service = OpenSearchSearchService(
             OpenSearchRetriever(client),
             documents,
@@ -76,12 +78,15 @@ def create_app() -> FastAPI:
         )
     else:
         products.service = products.UnconfiguredProductService()
+        catalog.client = None
         search.service = search.LocalSearchService(
             documents, users, embedder=embedder, features=settings.features, intent_adapter=intent_observer,
             vector_weight=settings.hybrid_vector_weight,
             cjk_vector_weight=settings.hybrid_vector_weight_cjk,
         )
     home.service = home.LocalHomeService(experiences, users)
+    catalog.store = SqliteAccountStore(settings.accounts_db_path) if settings.accounts_db_path else None
+    catalog.signup_enabled = settings.signup_enabled
 
     application = FastAPI(title="Compass Discovery API", version="0.1.0")
     application.state.intent_observer = intent_observer
@@ -104,7 +109,7 @@ def create_app() -> FastAPI:
 
         return {"service": "discovery-api", "status": "ok"}
 
-    for router in (search.router, products.router, home.router, interactions.router):
+    for router in (search.router, products.router, catalog.router, home.router, interactions.router):
         application.include_router(router, prefix=API_PREFIX)
     return application
 

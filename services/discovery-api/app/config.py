@@ -67,6 +67,9 @@ class DiscoverySettings(BaseModel):
     # The same weight for queries with kana or CJK characters. With bigram BM25 on ESCI ja, both held-out halves chose
     # 2, and 3 trailed equal fusion on short queries. Chinese shares the tokenizer but was not benchmarked.
     hybrid_vector_weight_cjk: float = Field(default=2.0, ge=0.0, le=100.0, allow_inf_nan=False)
+    # Self-serve catalogue API (app/routes/catalog.py): off unless a database file is set. Sign-up is a separate switch.
+    accounts_db_path: str | None = Field(default=None, max_length=1024)
+    signup_enabled: bool = False
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
     local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
     local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)
@@ -241,6 +244,8 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "HYBRID_VECTOR_WEIGHT": "hybrid_vector_weight",
         "HYBRID_VECTOR_WEIGHT_CJK": "hybrid_vector_weight_cjk",
         "CANDIDATE_CAP": "candidate_cap",
+        "ACCOUNTS_DB": "accounts_db_path",
+        "SIGNUP_ENABLED": "signup_enabled",
         "SEARCH_BACKEND": "search_backend",
         "OPENSEARCH_URL": "opensearch_url",
         "OPENSEARCH_USERNAME": "opensearch_username",
@@ -273,6 +278,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "tls_enabled",
         "audit_logging_enabled",
         "opensearch_verify_tls",
+        "signup_enabled",
     }
     int_fields = {"port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts"}
     float_fields = {"request_timeout_seconds", "hybrid_vector_weight", "hybrid_vector_weight_cjk"}

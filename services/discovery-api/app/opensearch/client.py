@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Mapping
+from urllib.parse import quote
 
 import httpx
 
@@ -84,6 +85,15 @@ class OpenSearchClient:
         if len(items) != len(documents):
             raise OpenSearchError("bulk response did not match the request")
         return [int(next(iter(item.values())).get("status", 500)) for item in items]
+
+    def delete_document(self, index: str, document_id: str) -> bool:
+        """Delete one document; True if it existed. Refreshes so the next search no longer sees it."""
+        response = self._request("DELETE", f"/{index}/_doc/{quote(document_id, safe='')}", params={"refresh": "true"})
+        if response.status_code == 404:
+            return False
+        if response.status_code != 200:
+            raise OpenSearchError(f"delete failed (HTTP {response.status_code})")
+        return True
 
     def refresh(self, index: str) -> None:
         self._request("POST", f"/{index}/_refresh")
