@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.accounts import SqliteAccountStore
 from app.analytics import SqliteQueryLog
 from app.embedding.azure_openai import EmbeddingError
+from app.merchandising import SqliteMerchandisingStore
 from app.opensearch.client import OpenSearchClient
 from app.routes import catalog
 
@@ -137,10 +138,15 @@ class FakeCluster:
             ids = sorted(pid for pid in docs if pid > after)[: body["size"]]
             hits = [{"_id": pid, "_source": docs[pid], "sort": [pid]} for pid in ids]
             return httpx.Response(200, json={"hits": {"hits": hits}})
-        match = query.get("multi_match") or query["bool"]["must"][0]["multi_match"]
-        words = set(match["query"].lower().split())
+        inner = query["bool"]["must"][0] if "must" in query.get("bool", {}) else query
+        if "ids" in inner:  # pinned products fetched by ID
+            hits = [{"_id": pid, "_score": 1.0, "_source": docs[pid]} for pid in inner["ids"]["values"] if pid in docs]
+            return httpx.Response(200, json={"hits": {"total": {"value": len(hits)}, "hits": hits}})
+        clauses = [c["multi_match"] for c in inner["bool"]["should"]] if "bool" in inner else [inner["multi_match"]]
+        alternatives = [set(clause["query"].lower().split()) for clause in clauses]  # query plus synonym rewrites
         scored = sorted(
-            ((len(words & set(d["title"].lower().split())), pid) for pid, d in docs.items()),
+            ((max(len(words & set(d["title"].lower().split())) for words in alternatives), pid)
+             for pid, d in docs.items()),
             key=lambda item: (-item[0], item[1]),
         )
         hits = [{"_id": pid, "_score": float(s), "_source": docs[pid]} for s, pid in scored if s > 0]
@@ -156,6 +162,7 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "embedder", None)
     monkeypatch.setattr(catalog, "_index_specs", {})
     monkeypatch.setattr(catalog, "query_log", None)
+    monkeypatch.setattr(catalog, "merchandising", SqliteMerchandisingStore(tmp_path / "accounts.db"))
     return fake
 
 

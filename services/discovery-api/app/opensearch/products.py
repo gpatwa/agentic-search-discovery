@@ -339,6 +339,11 @@ class ProductHit:
     color: str
     snippet: str
     score: float
+    locale: str = ""
+
+
+# Reorders a ranked candidate list (merchandising rules). Given, search ranks a fixed window and pages it in Python.
+Rerank = Callable[[list[ProductHit]], list[ProductHit]]
 
 
 @dataclass(frozen=True)
@@ -356,7 +361,8 @@ RRF_K = 60
 # Lucene reports cosine similarity as (1 + cosine) / 2; below this (cosine 0.25) a vector match is treated as noise,
 # the same cut-off experience search uses (app/routes/search.py).
 MIN_VECTOR_SCORE = 0.625
-_DISPLAY_FIELDS = ["title", "brand", "color", "bullets", "description"]
+_DISPLAY_FIELDS = ["title", "brand", "color", "bullets", "description", "locale"]
+MAX_VARIANTS = 5  # synonym variants of one query
 
 
 def _snippet(source: dict[str, object]) -> str:
@@ -373,6 +379,7 @@ def _hit(hit: dict[str, Any], score: float) -> ProductHit:
         color=str(source.get("color", "")),
         snippet=_snippet(source),
         score=score,
+        locale=str(source.get("locale", "")),
     )
 
 
@@ -381,17 +388,31 @@ def _locale_filter(query: dict[str, object], locale: str | None) -> dict[str, ob
 
 
 def _lexical(
-    client: OpenSearchClient, text: str, *, offset: int, size: int, locale: str | None, index: str
+    client: OpenSearchClient,
+    text: str,
+    *,
+    offset: int,
+    size: int,
+    locale: str | None,
+    index: str,
+    variants: Sequence[str] = (),
 ) -> tuple[int, list[dict[str, Any]], str]:
     """Every word must match; widen to any word only when no product has them all. Returns total, hits, match.
 
-    ``total`` counts all pages, so an out-of-range page of a strict result still counts as a strict match and does
-    not widen.
+    ``variants`` are synonym rewrites of the query: a product matching the query or any variant counts, with the same
+    word rule applied to each. ``total`` counts all pages, so an out-of-range page of a strict result still counts as
+    a strict match and does not widen.
     """
 
+    def clause(query: str, operator: str) -> dict[str, object]:
+        return {
+            "multi_match": {"query": query, "fields": list(SEARCH_FIELDS), "type": "best_fields", "operator": operator}
+        }
+
     def run(operator: str) -> tuple[int, list[dict[str, Any]]]:
-        match = {
-            "multi_match": {"query": text, "fields": list(SEARCH_FIELDS), "type": "best_fields", "operator": operator}
+        alternatives = [clause(q, operator) for q in (text, *variants[:MAX_VARIANTS])]
+        match = alternatives[0] if len(alternatives) == 1 else {
+            "bool": {"should": alternatives, "minimum_should_match": 1}
         }
         body: dict[str, object] = {
             "from": offset,
@@ -420,16 +441,45 @@ def search_page(
     page_size: int = 10,
     locale: str | None = None,
     index: str = DEFAULT_PRODUCT_INDEX,
+    variants: Sequence[str] = (),
+    rerank: Rerank | None = None,
 ) -> ProductPage:
-    """One page of ranked products with display fields. Raises ``OpenSearchError`` if the cluster fails."""
+    """One page of ranked products with display fields. Raises ``OpenSearchError`` if the cluster fails.
+
+    Without ``rerank`` OpenSearch pages the results and ``total`` counts every match. With it, the top
+    ``HYBRID_DEPTH`` are reranked and paged here, as hybrid search does, and ``total`` counts that list.
+    """
     text = query.strip()
     offset = (page - 1) * page_size
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=())
-    total, hits, match = _lexical(client, text, offset=offset, size=page_size, locale=locale, index=index)
-    return ProductPage(
-        total=total, hits=tuple(_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits), match=match
+    if rerank is None:
+        total, hits, match = _lexical(
+            client, text, offset=offset, size=page_size, locale=locale, index=index, variants=variants
+        )
+        return ProductPage(
+            total=total, hits=tuple(_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits), match=match
+        )
+    _, hits, match = _lexical(
+        client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants
     )
+    ranked = rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits])
+    return ProductPage(total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match)
+
+
+def fetch_products(
+    client: OpenSearchClient, index: str, product_ids: Sequence[str], locale: str | None = None
+) -> dict[str, ProductHit]:
+    """Display fields for specific products (pinned ones), in any order; missing IDs are left out."""
+    if not product_ids:
+        return {}
+    body = {
+        "size": len(product_ids),
+        "_source": _DISPLAY_FIELDS,
+        "query": _locale_filter({"ids": {"values": list(product_ids)}}, locale),
+    }
+    hits = client.search(index, body).get("hits", {}).get("hits", [])
+    return {str(hit["_id"]): _hit(hit, 0.0) for hit in hits}
 
 
 def vector_query(
@@ -463,8 +513,12 @@ def hybrid_search_page(
     page_size: int = 10,
     locale: str | None = None,
     index: str = DEFAULT_PRODUCT_INDEX,
+    variants: Sequence[str] = (),
+    rerank: Rerank | None = None,
 ) -> ProductPage:
-    """Keyword and vector results fused by weighted reciprocal rank fusion, then paged.
+    """Keyword and vector results fused by weighted reciprocal rank fusion, optionally reranked, then paged.
+
+    Synonym ``variants`` widen the keyword side only; the vector side embeds the query as typed.
 
     Each side contributes its top ``HYBRID_DEPTH``, so ``total`` counts the fused list (at most twice that) and pages
     past it are empty. A product found only by the vector side still ranks: that is how a query finds products that
@@ -474,7 +528,9 @@ def hybrid_search_page(
     offset = (page - 1) * page_size
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=(), retrieval="hybrid")
-    _, lexical, match = _lexical(client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index)
+    _, lexical, match = _lexical(
+        client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants
+    )
     body = {
         "size": HYBRID_DEPTH,
         "_source": _DISPLAY_FIELDS,
@@ -492,11 +548,11 @@ def hybrid_search_page(
             scores[product_id] = scores.get(product_id, 0.0) + weight / (RRF_K + rank)
             sources.setdefault(product_id, hit)
     fused = sorted(scores, key=lambda product_id: (-scores[product_id], product_id))
+    ranked = [_hit(sources[pid], round(scores[pid], 8)) for pid in fused]
+    if rerank is not None:
+        ranked = rerank(ranked)
     return ProductPage(
-        total=len(fused),
-        hits=tuple(_hit(sources[pid], round(scores[pid], 8)) for pid in fused[offset : offset + page_size]),
-        match=match,
-        retrieval="hybrid",
+        total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match, retrieval="hybrid"
     )
 
 

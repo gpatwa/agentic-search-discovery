@@ -21,10 +21,11 @@ from app.intelligence.adapter import GuardedIntentGenerator
 from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.precompute import PrecomputedQueryUnderstanding, SnapshotError, load_snapshot
 from app.intelligence.telemetry import InstrumentedIntentProvider
+from app.merchandising import SqliteMerchandisingStore
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
-from app.routes import catalog, home, interactions, products, search
+from app.routes import catalog, home, interactions, merchandising, products, search
 from app.security import TokenVerifier
 
 API_PREFIX = "/api/discovery"
@@ -90,6 +91,7 @@ def create_app() -> FastAPI:
     home.service = home.LocalHomeService(experiences, users)
     catalog.store = SqliteAccountStore(settings.accounts_db_path) if settings.accounts_db_path else None
     catalog.signup_enabled = settings.signup_enabled
+    catalog.merchandising = SqliteMerchandisingStore(settings.accounts_db_path) if settings.accounts_db_path else None
     catalog.query_log = (
         SqliteQueryLog(settings.accounts_db_path, retention_days=settings.query_log_retention_days)
         if settings.accounts_db_path and settings.query_log_enabled
@@ -119,7 +121,9 @@ def create_app() -> FastAPI:
 
         return {"service": "discovery-api", "status": "ok"}
 
-    for router in (search.router, products.router, catalog.router, home.router, interactions.router):
+    for router in (
+        search.router, products.router, catalog.router, merchandising.router, home.router, interactions.router
+    ):
         application.include_router(router, prefix=API_PREFIX)
     return application
 

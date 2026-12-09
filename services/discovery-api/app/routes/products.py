@@ -23,6 +23,7 @@ from app.opensearch.products import (
     DEFAULT_VECTOR_PROFILE,
     MAX_WINDOW,
     ProductPage,
+    Rerank,
     VectorProfile,
     hybrid_search_page,
     search_page,
@@ -76,6 +77,8 @@ class ProductSearchResponse(BaseModel):
     match: str = "all"
     retrieval: Literal["lexical", "hybrid"] = "lexical"
     query_id: str | None = Field(default=None, description="Set when the search was logged for analytics.")
+    applied_rules: tuple[str, ...] = Field(default=(), description="IDs of merchandising rules that matched.")
+    expanded_queries: tuple[str, ...] = Field(default=(), description="Synonym rewrites searched with the query.")
     error: ProductSearchError | None = None
 
 
@@ -99,7 +102,11 @@ class OpenSearchProductService:
         vector_weight: float = 3.0,
         cjk_vector_weight: float | None = None,
         vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE,
+        variants: tuple[str, ...] = (),
+        rerank: Rerank | None = None,
     ) -> None:
+        self._variants = variants
+        self._rerank = rerank
         self._client = client
         self._vector_profile = vector_profile
         self._index = index
@@ -130,6 +137,8 @@ class OpenSearchProductService:
                     page_size=request.page_size,
                     locale=request.locale,
                     index=self._index,
+                    variants=self._variants,
+                    rerank=self._rerank,
                 )
             else:
                 found = hybrid_search_page(
@@ -138,6 +147,8 @@ class OpenSearchProductService:
                     vector,
                     vector_weight=self._cjk_vector_weight if has_cjk(request.query) else self._vector_weight,
                     profile=self._vector_profile,
+                    variants=self._variants,
+                    rerank=self._rerank,
                     page=request.page,
                     page_size=request.page_size,
                     locale=request.locale,

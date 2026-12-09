@@ -82,7 +82,7 @@ def test_app_starts_with_a_local_embedding_model_and_keeps_its_fallback_lexical(
 
     for module in (home, products, search):  # create_app replaces these; put them back after the test
         monkeypatch.setattr(module, "service", module.service)
-    for name in ("store", "client", "signup_enabled", "embedder", "vector_weight", "cjk_vector_weight", "query_log"):
+    for name in ("store", "client", "signup_enabled", "embedder", "vector_weight", "cjk_vector_weight", "query_log", "merchandising"):
         monkeypatch.setattr(catalog, name, getattr(catalog, name))
     for name, value in {
         "DISCOVERY_NO_MODEL": "false",
@@ -110,7 +110,7 @@ def test_catalogue_api_is_mounted_but_off_without_a_database(monkeypatch, tmp_pa
 
     for module in (search, products, home):
         monkeypatch.setattr(module, "service", module.service)
-    for name in ("store", "client", "signup_enabled", "embedder", "vector_weight", "cjk_vector_weight", "query_log"):
+    for name in ("store", "client", "signup_enabled", "embedder", "vector_weight", "cjk_vector_weight", "query_log", "merchandising"):
         monkeypatch.setattr(catalog, name, getattr(catalog, name))
     monkeypatch.delenv("DISCOVERY_ACCOUNTS_DB", raising=False)
     client = TestClient(create_app())
@@ -122,6 +122,7 @@ def test_catalogue_api_is_mounted_but_off_without_a_database(monkeypatch, tmp_pa
     create_app()
     assert catalog.store is not None and catalog.signup_enabled
     assert catalog.query_log is not None  # on by default with an accounts database
+    assert catalog.merchandising is not None
     monkeypatch.setenv("DISCOVERY_QUERY_LOG_ENABLED", "false")
     create_app()
     assert catalog.query_log is None
