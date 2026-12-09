@@ -106,7 +106,7 @@ class QueryLog(Protocol):
 
 
 class SqliteQueryLog:
-    def __init__(self, path: str | Path, *, retention_days: int = 30) -> None:
+    def __init__(self, path: str | Path, *, retention_days: int = 90) -> None:
         if not 1 <= retention_days <= 365:
             raise ValueError("retention must be 1 to 365 days")
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)

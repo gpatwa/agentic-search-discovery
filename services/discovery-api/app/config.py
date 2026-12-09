@@ -72,7 +72,7 @@ class DiscoverySettings(BaseModel):
     signup_enabled: bool = False
     # Catalogue searches are logged per account for search analytics (docs/CATALOG_API.md). Only with an accounts DB.
     query_log_enabled: bool = True
-    query_log_retention_days: int = Field(default=30, ge=1, le=365)
+    query_log_retention_days: int = Field(default=90, ge=1, le=365)  # owner decision, 2026-12-09
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
     local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
     local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)

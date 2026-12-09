@@ -12,7 +12,7 @@ are planned next and are not built yet.
 | `DISCOVERY_SIGNUP_ENABLED` | `false` | Allows `POST /v1/accounts`. Off, the route answers 404 |
 | `DISCOVERY_SEARCH_BACKEND` | `memory` | Must be `opensearch`; otherwise the catalogue routes answer 503 |
 | `DISCOVERY_QUERY_LOG_ENABLED` | `true` | Logs catalogue searches for search analytics (below) |
-| `DISCOVERY_QUERY_LOG_RETENTION_DAYS` | `30` | Log records older than this are deleted (1 to 365) |
+| `DISCOVERY_QUERY_LOG_RETENTION_DAYS` | `90` | Log records older than this are deleted (1 to 365) |
 
 ## Routes (under `/api/discovery`)
 
@@ -112,7 +112,7 @@ events (such as clicks) can refer to it.
   first 10 product IDs and the latency.
 - **Not stored:** anything about who searched. The API has no end-user identity, and no IP address or header is kept.
   A query can still contain personal data if a shopper types it, which is why records expire.
-- **Retention:** 30 days by default (`DISCOVERY_QUERY_LOG_RETENTION_DAYS`). Old records are deleted when the API starts
+- **Retention:** 90 days by default (`DISCOVERY_QUERY_LOG_RETENTION_DAYS`), the owner's choice on 2026-12-09: a full quarter, so seasonal trends and before-and-after comparisons are visible. Old records are deleted when the API starts
   and every 1000 searches.
 - **Counting:** reports count first pages only, so paging through results does not count as another search. Searches
   that failed (cluster unavailable) are not logged. A failure to log never fails the search.

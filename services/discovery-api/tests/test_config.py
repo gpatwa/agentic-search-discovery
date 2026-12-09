@@ -199,4 +199,4 @@ def test_query_log_settings_from_env() -> None:
 
     settings = settings_from_env({"DISCOVERY_QUERY_LOG_ENABLED": "false", "DISCOVERY_QUERY_LOG_RETENTION_DAYS": "90"})
     assert settings.query_log_enabled is False and settings.query_log_retention_days == 90
-    assert settings_from_env({}).query_log_enabled is True and settings_from_env({}).query_log_retention_days == 30
+    assert settings_from_env({}).query_log_enabled is True and settings_from_env({}).query_log_retention_days == 90
