@@ -38,11 +38,11 @@ scripts/local_model.sh            # first run installs into .local-model/ and do
 eval "$(scripts/local_model.sh env)"   # in another terminal: point the API at it
 ```
 
-The server listens on `127.0.0.1:11435` only (11434 is left to Ollama) and sends nothing off the machine while serving. The first run took about 17 minutes here (pinned packages from `scripts/local_model/requirements.txt`, then the model). With it configured, vector and hybrid search turn on by themselves. `scripts/local_model.sh check` confirms the server answers with 768 dimensions. The API also needs an OpenSearch (`DISCOVERY_OPENSEARCH_URL`, `http://localhost:9200` in the printed exports). The full path, tested end to end on OpenSearch 2.15:
+The server listens on `127.0.0.1:11435` only (11434 is left to Ollama) and sends nothing off the machine while serving. The first run took about 17 minutes here (pinned packages from `scripts/local_model/requirements.txt`, then the model). With it configured, vector and hybrid search turn on by themselves. `scripts/local_model.sh check` confirms the server answers with 768 dimensions. The API also needs an OpenSearch (`DISCOVERY_OPENSEARCH_URL`, `http://localhost:9200` in the printed exports). The full path, tested end to end on OpenSearch 3.10.1 (and earlier on 2.15):
 
 ```bash
 docker run -d --name discovery-opensearch -p 127.0.0.1:9200:9200 -e discovery.type=single-node \
-  -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true opensearchproject/opensearch:2.15.0
+  -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true opensearchproject/opensearch:3.10.1
 cd services/discovery-api && eval "$(../../scripts/local_model.sh env)"
 PYTHONPATH=. python3 -m app.opensearch.bootstrap      # embeds and indexes the demo catalogue
 PYTHONPATH=. python3 -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8110
