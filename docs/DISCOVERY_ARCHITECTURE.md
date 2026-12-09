@@ -54,6 +54,7 @@ After the last deploy, an Infra plan reported no drift (checked 2026-11-11).
 | `search.py` | `POST /v1/search`: typed experience search over the catalog |
 | `products.py` | `POST /v1/products/search`: BM25 product search over the ESCI-style subset (needs the OpenSearch backend) |
 | `catalog.py` | Self-serve catalogue API, authenticated by `X-API-Key`: sign-up, keys, product load and delete, search over the account's own index (hybrid when a model is configured). Off unless `DISCOVERY_ACCOUNTS_DB` is set; see `docs/CATALOG_API.md` |
+| `merchandising.py` | Per-account rules (pin, boost, bury, hide) and synonym sets for the catalogue API, plus a with-and-without preview; deterministic, no model. Engine in `app/merchandising/`; see `docs/CATALOG_API.md` |
 | `home.py` | Personalised home feed |
 | `interactions.py` | Interaction events, feedback, explanations |
 

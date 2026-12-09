@@ -32,12 +32,14 @@ from app.accounts import Account, AccountStore
 from app.analytics import QueryCount, QueryLog, SearchEvent
 from app.embedding.azure_openai import EmbeddingError
 from app.ingest import ProductRecord
+from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
 from app.opensearch.client import OpenSearchClient, OpenSearchError
 from app.opensearch.products import (
     DEFAULT_VECTOR_PROFILE,
     EmbeddingSpec,
     VectorProfile,
     create_aliased_index,
+    fetch_products,
     index_embedding,
     load_products,
     rebuild_product_index,
@@ -53,6 +55,7 @@ store: AccountStore | None = None
 client: OpenSearchClient | None = None
 signup_enabled: bool = False
 query_log: QueryLog | None = None
+merchandising: MerchandisingStore | None = None
 embedder = None  # set when hybrid search is on; must offer embed, embed_documents, model_version and dimensions
 vector_weight: float = 3.0
 cjk_vector_weight: float = 2.0
@@ -297,14 +300,29 @@ def delete_catalog_product(product_id: str, account: Account = Depends(require_a
 @router.post("/v1/catalog/search", response_model=ProductSearchResponse)
 def search_catalog(request: ProductSearchRequest, account: Account = Depends(require_account)) -> ProductSearchResponse:
     started = time.perf_counter()
+    return _logged(account, request, run_search(account, request), started)
+
+
+def run_search(account: Account, request: ProductSearchRequest, *, merchandise: bool = True) -> ProductSearchResponse:
+    """Search the account's catalogue, with its synonyms and rules unless ``merchandise`` is False."""
     opensearch = _client()
     try:
         if not opensearch.index_exists(account.product_index):
-            response = ProductSearchResponse(page=request.page, page_size=request.page_size)
-            return _logged(account, request, response, started)
+            return ProductSearchResponse(page=request.page, page_size=request.page_size)
         spec = _index_spec(opensearch, account.product_index)
     except OpenSearchError as exc:
         raise _unavailable(exc) from None
+    variants: tuple[str, ...] = ()
+    rules: list = []  # type: ignore[type-arg]
+    if merchandise and merchandising is not None:
+        variants = expand(request.query, merchandising.list_synonyms(account.account_id))
+        rules = matching_rules(
+            merchandising.list_rules(account.account_id), request.query, datetime.now(timezone.utc)
+        )
+
+    def fetch(product_ids: list[str]):  # type: ignore[no-untyped-def]
+        return fetch_products(opensearch, account.product_index, product_ids, request.locale)
+
     usable = _usable(spec)
     response = OpenSearchProductService(
         opensearch,
@@ -313,8 +331,14 @@ def search_catalog(request: ProductSearchRequest, account: Account = Depends(req
         vector_weight=vector_weight,
         cjk_vector_weight=cjk_vector_weight,
         vector_profile=spec.profile if usable and spec else DEFAULT_VECTOR_PROFILE,
+        variants=variants,
+        rerank=(lambda hits: apply_rules(hits, rules, fetch)) if rules else None,
     ).search(request)
-    return _logged(account, request, response, started)
+    if response.error is not None:
+        return response
+    return response.model_copy(
+        update={"applied_rules": tuple(rule.rule_id for rule in rules), "expanded_queries": variants}
+    )
 
 
 def _logged(

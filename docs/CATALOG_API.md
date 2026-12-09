@@ -29,6 +29,9 @@ are planned next and are not built yet.
 | `GET /v1/analytics/summary?days=7` | Searches, distinct queries, zero-result rate, keyword-only searches, p50/p95 latency |
 | `GET /v1/analytics/top-queries?days=7&limit=20` | Most searched queries |
 | `GET /v1/analytics/zero-result-queries?days=7&limit=20` | Queries that found nothing, most frequent first |
+| `GET`/`POST /v1/merchandising/rules`, `GET`/`PUT`/`DELETE /v1/merchandising/rules/{rule_id}` | Pinning, boosting, burying and hiding rules (below) |
+| `GET`/`POST /v1/merchandising/synonyms`, `DELETE /v1/merchandising/synonyms/{synonym_id}` | Synonym sets |
+| `POST /v1/merchandising/preview` | The same search with and without merchandising; not logged |
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
 
 Every route except sign-up needs an `X-API-Key` header. A product has `product_id`, `locale` and `title` (required),
@@ -101,6 +104,44 @@ the swap; if the rebuild fails, the new index is removed and the old one keeps s
 
 The rebuild runs inside the request, and loads and deletes for that account wait for it. That suits catalogues of up to
 tens of thousands of products; larger ones need a background job (see the backlog).
+
+## Merchandising
+
+Rules and synonyms are per account, take effect on the next search with no re-index, and involve no model.
+Queries and terms are compared after normalisation (NFKC, case-folded, spaces collapsed). Search responses list
+`applied_rules` and `expanded_queries`.
+
+**Synonyms.** A `two_way` set (`{"kind": "two_way", "terms": ["tv", "television"]}`) makes every term stand for the
+others; a `one_way` set (`{"kind": "one_way", "input": "couch", "synonyms": ["sofa"]}`) expands `couch` to `sofa` but
+not the reverse. A term matches whole words, or characters for Japanese and Chinese (`カウチ` inside `革のカウチ`). Each
+match rewrites the query (`grey couch` also searches `grey sofa`, up to 5 rewrites), and a product matching the query
+or any rewrite counts. Synonyms widen the keyword side only; the model side embeds the query as typed.
+
+**Rules.** A rule has a condition and at least one action:
+
+```json
+{
+  "name": "Black Friday sofas",
+  "condition": {"match": "contains", "query": "sofa"},
+  "starts_at": "2026-11-27T00:00:00Z", "ends_at": "2026-12-01T00:00:00Z",
+  "priority": 10,
+  "pins": [{"product_id": "SKU-42", "position": 1}],
+  "boosts": [{"field": "brand", "values": ["Acme"], "factor": 3}, {"field": "color", "values": ["beige"], "factor": 0.5}],
+  "hide": ["SKU-OLD"]
+}
+```
+
+- **Condition:** `is` (the whole query), `contains` (whole words, or characters for Japanese and Chinese) or `always`.
+  Optional `starts_at` and `ends_at` (with a time zone) and `enabled`.
+- **Order of actions**, on the top 100 results after keyword and vector fusion: hide, then multiply scores by every
+  matching boost (`factor` below 1 buries) and re-sort, then pin. Boosts can match `product_id`, `brand`, `color` or
+  `locale`.
+- **Several rules:** up to 10 matching rules apply, highest `priority` first; the higher-priority rule wins a contested
+  pin position. A pinned product that search did not find is fetched by ID and placed anyway; one that does not exist,
+  or is in another locale than the request, is skipped.
+- **Paging:** when a rule matches, the reranked top 100 are paged, and `total_matches` counts that list, as for hybrid
+  search.
+- **Limits:** 500 rules and 2000 synonym sets per account; 20 pins, 10 boosts and 100 hidden products per rule.
 
 ## Search analytics
 

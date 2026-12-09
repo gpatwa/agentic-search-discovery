@@ -20,6 +20,14 @@ remove it when the pull request that delivers it merges.
 - **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation
   of the `AccountStore` protocol.
 - **Account deletion:** remove an account, its keys, its product index and its search log.
+- **Custom product attributes:** boosts can match only `product_id`, `brand`, `color` and `locale`. Category, price,
+  stock or margin need customer-defined attributes in the product schema (or LLM extraction at load time).
+- **LLM rewrites for zero-result queries:** built offline from the search log's zero-result list, kept only if they
+  return products from the account's catalogue, approved by a person, and used only when the original query finds
+  nothing. Measure the share of zero-result searches rescued. Blanket expansion stays off (it lowered hybrid nDCG@10 by
+  0.046 on WANDS).
+- **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters. Needs
+  the custom attributes above.
 - **Click and conversion events:** an endpoint for `query_id` plus clicked product, so analytics can report
   click-through and low-engagement queries, not only zero results.
 - **Per-account quotas:** limits on product count, request rate and index size.
