@@ -17,6 +17,9 @@ class OpenSearchUnavailable(OpenSearchError):
     """The cluster could not be reached or answered with a server error; callers may degrade."""
 
 
+REINDEX_TIMEOUT_SECONDS = 600.0  # a copy inside the cluster can take far longer than a search
+
+
 class OpenSearchClient:
     def __init__(
         self,
@@ -69,6 +72,39 @@ class OpenSearchClient:
         response = self._request("PUT", f"/{name}", json=body)
         if response.status_code not in (200, 201):
             raise OpenSearchError(f"create index failed (HTTP {response.status_code})")
+
+    def alias_targets(self, alias: str) -> list[str]:
+        """The indexes ``alias`` points at; empty if no such alias (``alias`` may then be a plain index)."""
+        response = self._request("GET", f"/_alias/{alias}")
+        if response.status_code == 404:
+            return []
+        if response.status_code != 200:
+            raise OpenSearchError(f"get alias failed (HTTP {response.status_code})")
+        return sorted(response.json())
+
+    def update_aliases(self, actions: list[Mapping[str, Any]]) -> None:
+        """Apply alias actions atomically."""
+        response = self._request("POST", "/_aliases", json={"actions": actions})
+        if response.status_code != 200:
+            raise OpenSearchError(f"alias update failed (HTTP {response.status_code})")
+
+    def reindex(self, source: Mapping[str, Any], dest: str) -> int:
+        """Copy documents inside the cluster; returns how many were written. Fails if any document failed."""
+        response = self._request(
+            "POST", "/_reindex", params={"refresh": "true"}, json={"source": source, "dest": {"index": dest}},
+            timeout=REINDEX_TIMEOUT_SECONDS,
+        )
+        if response.status_code != 200:
+            raise OpenSearchError(f"reindex failed (HTTP {response.status_code})")
+        body = response.json()
+        if body.get("failures"):
+            raise OpenSearchError(f"reindex had {len(body['failures'])} failures")
+        return int(body.get("created", 0)) + int(body.get("updated", 0))
+
+    def delete_index(self, index: str) -> None:
+        response = self._request("DELETE", f"/{index}")
+        if response.status_code not in (200, 404):
+            raise OpenSearchError(f"delete index failed (HTTP {response.status_code})")
 
     def get_mapping(self, index: str) -> dict[str, Any]:
         response = self._request("GET", f"/{index}/_mapping")

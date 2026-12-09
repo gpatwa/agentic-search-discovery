@@ -104,3 +104,24 @@ def test_service_falls_back_to_keywords_when_the_query_cannot_be_embedded() -> N
 def test_document_text_counts_the_title_twice_and_skips_empty_fields() -> None:
     record = ProductRecord(product_id="P1", locale="us", title="Sofa", brand="Acme", description="Grey, three seats")
     assert product_document_text(record) == "Sofa Sofa Acme Grey, three seats"
+
+
+def test_each_profile_maps_and_queries_its_own_way() -> None:
+    from app.opensearch.products import vector_query
+
+    compact = product_mapping(EmbeddingSpec("m", 8, "compact"))
+    exact = product_mapping(EmbeddingSpec("m", 8, "exact"))
+    assert compact["mappings"]["properties"]["embedding"]["mode"] == "on_disk"
+    assert compact["settings"]["index"]["knn"] is True
+    assert "knn" not in exact["settings"]["index"] and "method" not in exact["mappings"]["properties"]["embedding"]
+    assert index_embedding(StubClient([], [], exact["mappings"]), "i") == EmbeddingSpec("m", 8, "exact")
+
+    assert "knn" in vector_query((1.0,), 5, profile="compact", locale="jp")
+    script = vector_query((1.0,), 5, profile="exact", locale="jp")["script_score"]
+    assert script["script"]["params"]["space_type"] == "cosinesimil"
+    assert script["query"] == {"bool": {"filter": [{"term": {"locale": "jp"}}]}}
+
+
+def test_an_index_from_before_profiles_counts_as_accurate() -> None:
+    legacy = {"_meta": {"embedding_model_version": "m"}, "properties": {"embedding": {"dimension": 8}}}
+    assert index_embedding(StubClient([], [], legacy), "i") == EmbeddingSpec("m", 8, "accurate")

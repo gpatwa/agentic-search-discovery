@@ -12,13 +12,11 @@ remove it when the pull request that delivers it merges.
     issue `dsk_` keys only to a signed-in user.
   - Rate limiting from a library such as `slowapi` for FastAPI, or at the edge (Azure API Management, or a Front Door
     WAF rule).
-- **Re-index a catalogue:** rebuild an account's index with vectors for the current model, for indexes created
-  before a model was configured or after the model changes. Until then they stay keyword-only.
-- **Vector profiles a customer can pick:** `accurate` (Lucene HNSW, uncompressed, today's behaviour), `compact`
-  (FAISS with compression or on-disk mode, for large catalogues) and `exact` (comparison with every vector, for small
-  catalogues). Named profiles rather than engine names, so the engine or the search backend can change underneath.
-  Needs the re-index item above, since the engine is fixed when an index is created, and a benchmark of each profile's
-  recall and memory before customers are told what it costs.
+- **Background rebuilds:** profile changes and re-indexing run inside the request. Large catalogues need a background
+  job with progress (`_reindex` with `wait_for_completion=false`, or a worker for re-embedding), and a lock that holds
+  across API processes.
+- **Measure `compact` memory:** the k-NN native memory statistic read 0 on OpenSearch 3.10.1, so the memory saving of
+  the `compact` profile is unmeasured. See `docs/CATALOG_API.md`.
 - **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation
   of the `AccountStore` protocol.
 - **Account deletion:** remove an account, its keys and its product index.

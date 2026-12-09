@@ -16,12 +16,14 @@ are planned next and are not built yet.
 
 | Route | What it does |
 |---|---|
-| `POST /v1/accounts` `{"name"}` | Creates an account and returns its first API key. The key is shown once. |
+| `POST /v1/accounts` `{"name", "vector_profile"?}` | Creates an account and returns its first API key. The key is shown once. `vector_profile` defaults to `accurate` |
 | `GET /v1/account` | Account name, ID and product count |
 | `POST /v1/account/keys` | Adds a key (for rotation) |
 | `DELETE /v1/account/keys/{key_hint}` | Revokes the key whose last six characters are `key_hint` |
 | `PUT /v1/catalog/products` `{"products": [...]}` | Adds or replaces up to 1000 products by `product_id` |
 | `DELETE /v1/catalog/products/{product_id}` | Removes one product |
+| `PUT /v1/account/vector-profile` `{"vector_profile"}` | Changes the profile and rebuilds the index to match (below) |
+| `POST /v1/catalog/reindex` | Rebuilds the index for the account's profile and the configured model; 409 without a model |
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
 
 Every route except sign-up needs an `X-API-Key` header. A product has `product_id`, `locale` and `title` (required),
@@ -53,6 +55,48 @@ It falls back to keyword search, saying `"retrieval": "lexical"`:
 
 If products cannot be embedded during a load, nothing from that batch is written and the route answers 503.
 
+## Vector profiles
+
+Each account chooses how its product vectors are indexed. The choice applies only when a model is configured.
+
+| Profile | Index | For |
+|---|---|---|
+| `accurate` (default) | Lucene HNSW, full-precision vectors | Most catalogues |
+| `compact` | On-disk mode: 32x-compressed vectors in memory, full-precision vectors on disk to rescore the top matches | Large catalogues, where vector memory is the cost |
+| `exact` | No ANN graph: every vector is compared (`knn_score` script) | Small catalogues that want perfect recall |
+
+All three report scores as (1 + cosine) / 2, so hybrid fusion and the weak-match cut-off work the same way. These are
+named profiles rather than engine names, so the engine underneath can change without breaking customers.
+
+**Measured** on OpenSearch 3.10.1 on this laptop (Apple M3, 1 GB heap), with the 42,994 WANDS products and 480 WANDS
+queries embedded by Arctic Embed 2.0 (768 dimensions), each index force-merged to one segment. Recall is against
+`exact`, whose top result matched a NumPy brute-force search on 50 of 50 queries.
+
+| Profile | Recall@10 | Recall@100 | p50 | p95 | Size on disk |
+|---|---|---|---|---|---|
+| `accurate` | 0.946 | 0.901 | 6.9 ms | 17.7 ms | 129 MB |
+| `compact` | 0.984 | 0.899 | 6.7 ms | 17.4 ms | 138 MB |
+| `exact` | 1.000 | 1.000 | 53.4 ms | 117.9 ms | 647 MB |
+
+- Hybrid search asks for 100 vector results, so recall@100 is the figure that matters for fusion: about 0.90 for both
+  approximate profiles.
+- `exact` takes about five times the disk: OpenSearch 3.x leaves vectors out of the stored document only on
+  k-NN-enabled indexes, and `exact` is not one. Its latency grows with the catalogue.
+- **Not measured:** memory. The k-NN plugin's native memory statistic stayed at 0 for every index after the queries,
+  and the cause was not found, so this does not show how much memory `compact` saves. One machine, one run; latency
+  here includes the HTTP round trip from Python.
+
+**Changing profile or model.** The account's index name is an alias over a dated index. `PUT /v1/account/vector-profile`
+and `POST /v1/catalog/reindex` build a new index next to the old one, copy the products, check the count, then swap the
+alias atomically and delete the old index. When the model is unchanged the vectors are copied inside the cluster;
+otherwise every product is embedded again (this costs money with Azure OpenAI). Search keeps using the old index until
+the swap; if the rebuild fails, the new index is removed and the old one keeps serving. An index from before aliases
+(a plain index under the account's name) is replaced in the same atomic step. `GET /v1/account` reports
+`index_vector_profile` and `reindex_needed`.
+
+The rebuild runs inside the request, and loads and deletes for that account wait for it. That suits catalogues of up to
+tens of thousands of products; larger ones need a background job (see the backlog).
+
 ## Isolation and keys
 
 - The account comes from the key, never from the request body; extra body fields are rejected.
@@ -65,6 +109,6 @@ If products cannot be embedded during a load, nothing from that batch is written
 These are tracked in [BACKLOG.md](BACKLOG.md).
 
 - No rate limiting, abuse controls or email verification on sign-up. Keep sign-up off anywhere public.
-- No re-index route: an index created without vectors, or for another model, stays keyword-only.
+- Rebuilds run inside the request and lock the account only within one API process.
 - SQLite suits one API process. Several processes or hosts need the Postgres store the `AccountStore` protocol allows.
 - No account deletion and no per-account quotas.

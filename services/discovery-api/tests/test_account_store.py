@@ -58,3 +58,28 @@ def test_blank_or_long_names_are_rejected(tmp_path) -> None:
     for name in ("   ", "x" * 121):
         with pytest.raises(ValueError):
             store.create_account(name)
+
+
+def test_vector_profile_defaults_changes_and_survives_an_old_database(tmp_path) -> None:
+    import sqlite3
+
+    import pytest as _pytest
+
+    from app.accounts import SqliteAccountStore
+
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)  # the schema before vector profiles
+    old.executescript(
+        "CREATE TABLE accounts (account_id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);"
+        "INSERT INTO accounts VALUES ('acct-old', 'Old', '2026-12-01T00:00:00+00:00');"
+    )
+    old.commit()
+    old.close()
+
+    store = SqliteAccountStore(path)
+    assert store.get("acct-old").vector_profile == "accurate"
+    created = store.create_account("New", "compact")
+    assert store.authenticate(created.api_key).vector_profile == "compact"
+    assert store.set_vector_profile("acct-old", "exact").vector_profile == "exact"
+    with _pytest.raises(ValueError):
+        store.set_vector_profile("acct-old", "faiss")  # type: ignore[arg-type]
