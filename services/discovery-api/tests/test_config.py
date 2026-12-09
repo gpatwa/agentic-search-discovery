@@ -192,3 +192,11 @@ def test_catalogue_api_is_off_by_default_and_reads_from_env() -> None:
     assert (default.accounts_db_path, default.signup_enabled) == (None, False)
     on = settings_from_env({"DISCOVERY_ACCOUNTS_DB": "/tmp/a.db", "DISCOVERY_SIGNUP_ENABLED": "true"})
     assert (on.accounts_db_path, on.signup_enabled) == ("/tmp/a.db", True)
+
+
+def test_query_log_settings_from_env() -> None:
+    from app.config import settings_from_env
+
+    settings = settings_from_env({"DISCOVERY_QUERY_LOG_ENABLED": "false", "DISCOVERY_QUERY_LOG_RETENTION_DAYS": "90"})
+    assert settings.query_log_enabled is False and settings.query_log_retention_days == 90
+    assert settings_from_env({}).query_log_enabled is True and settings_from_env({}).query_log_retention_days == 30

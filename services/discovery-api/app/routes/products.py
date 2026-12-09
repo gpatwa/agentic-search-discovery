@@ -75,6 +75,7 @@ class ProductSearchResponse(BaseModel):
     page_size: int = Field(default=10, ge=1)
     match: str = "all"
     retrieval: Literal["lexical", "hybrid"] = "lexical"
+    query_id: str | None = Field(default=None, description="Set when the search was logged for analytics.")
     error: ProductSearchError | None = None
 
 

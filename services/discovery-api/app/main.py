@@ -13,6 +13,7 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from app.accounts import SqliteAccountStore
+from app.analytics import SqliteQueryLog
 from app.config import settings_from_env
 from app.demo_data import load_demo_catalog
 from app.embedding import HashingEmbedder, create_embedder
@@ -89,6 +90,11 @@ def create_app() -> FastAPI:
     home.service = home.LocalHomeService(experiences, users)
     catalog.store = SqliteAccountStore(settings.accounts_db_path) if settings.accounts_db_path else None
     catalog.signup_enabled = settings.signup_enabled
+    catalog.query_log = (
+        SqliteQueryLog(settings.accounts_db_path, retention_days=settings.query_log_retention_days)
+        if settings.accounts_db_path and settings.query_log_enabled
+        else None
+    )
     catalog.vector_weight = settings.hybrid_vector_weight
     catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
 

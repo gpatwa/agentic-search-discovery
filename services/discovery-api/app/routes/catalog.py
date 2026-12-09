@@ -20,14 +20,16 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.accounts import Account, AccountStore
+from app.analytics import QueryCount, QueryLog, SearchEvent
 from app.embedding.azure_openai import EmbeddingError
 from app.ingest import ProductRecord
 from app.opensearch.client import OpenSearchClient, OpenSearchError
@@ -50,6 +52,7 @@ MAX_PRODUCTS_PER_REQUEST = 1000
 store: AccountStore | None = None
 client: OpenSearchClient | None = None
 signup_enabled: bool = False
+query_log: QueryLog | None = None
 embedder = None  # set when hybrid search is on; must offer embed, embed_documents, model_version and dimensions
 vector_weight: float = 3.0
 cjk_vector_weight: float = 2.0
@@ -293,15 +296,17 @@ def delete_catalog_product(product_id: str, account: Account = Depends(require_a
 
 @router.post("/v1/catalog/search", response_model=ProductSearchResponse)
 def search_catalog(request: ProductSearchRequest, account: Account = Depends(require_account)) -> ProductSearchResponse:
+    started = time.perf_counter()
     opensearch = _client()
     try:
         if not opensearch.index_exists(account.product_index):
-            return ProductSearchResponse(page=request.page, page_size=request.page_size)
+            response = ProductSearchResponse(page=request.page, page_size=request.page_size)
+            return _logged(account, request, response, started)
         spec = _index_spec(opensearch, account.product_index)
     except OpenSearchError as exc:
         raise _unavailable(exc) from None
     usable = _usable(spec)
-    return OpenSearchProductService(
+    response = OpenSearchProductService(
         opensearch,
         account.product_index,
         embedder=embedder if usable else None,
@@ -309,6 +314,110 @@ def search_catalog(request: ProductSearchRequest, account: Account = Depends(req
         cjk_vector_weight=cjk_vector_weight,
         vector_profile=spec.profile if usable and spec else DEFAULT_VECTOR_PROFILE,
     ).search(request)
+    return _logged(account, request, response, started)
+
+
+def _logged(
+    account: Account, request: ProductSearchRequest, response: ProductSearchResponse, started: float
+) -> ProductSearchResponse:
+    """Record the search and return the response with its ``query_id``. A failed search is not recorded."""
+    if query_log is None or response.error is not None:
+        return response
+    event = SearchEvent(
+        account_id=account.account_id,
+        user_query=request.query,
+        locale=request.locale,
+        page=request.page,
+        total_matches=response.total_matches,
+        result_count=len(response.results),
+        retrieval=response.retrieval,
+        match=response.match,
+        hit_ids=tuple(result.product_id for result in response.results),
+        latency_ms=(time.perf_counter() - started) * 1000,
+    )
+    try:
+        query_log.record(event)
+    except Exception as exc:  # noqa: BLE001 - analytics must never break search
+        logger.warning("search was not logged: %s", type(exc).__name__)
+        return response
+    return response.model_copy(update={"query_id": event.query_id})
+
+
+class QueryCountResponse(_Model):
+    query: str
+    searches: int
+    zero_result_searches: int
+    average_results: float
+    last_searched: datetime
+
+
+class QueryListResponse(_Model):
+    days: int
+    queries: tuple[QueryCountResponse, ...]
+
+
+class SummaryResponse(_Model):
+    days: int
+    searches: int = Field(description="First-page searches; paging does not count again.")
+    unique_queries: int
+    zero_result_searches: int
+    zero_result_rate: float
+    keyword_only_searches: int = Field(description="Searches that ran without the model.")
+    latency_p50_ms: float | None
+    latency_p95_ms: float | None
+
+
+def _log() -> QueryLog:
+    if query_log is None:
+        raise HTTPException(status_code=503, detail="Search analytics is not enabled.")
+    return query_log
+
+
+def _since(days: int) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(days=days)
+
+
+def _counts(rows: list[QueryCount]) -> tuple[QueryCountResponse, ...]:
+    return tuple(
+        QueryCountResponse(
+            query=row.query, searches=row.searches, zero_result_searches=row.zero_result_searches,
+            average_results=row.average_results, last_searched=row.last_searched,
+        )
+        for row in rows
+    )
+
+
+_DAYS = Query(default=7, ge=1, le=365)
+_LIMIT = Query(default=20, ge=1, le=100)
+
+
+@router.get("/v1/analytics/summary", response_model=SummaryResponse)
+def analytics_summary(days: int = _DAYS, account: Account = Depends(require_account)) -> SummaryResponse:
+    summary = _log().summary(account.account_id, _since(days))
+    return SummaryResponse(
+        days=days, searches=summary.searches, unique_queries=summary.unique_queries,
+        zero_result_searches=summary.zero_result_searches, zero_result_rate=summary.zero_result_rate,
+        keyword_only_searches=summary.keyword_only_searches, latency_p50_ms=summary.latency_p50_ms,
+        latency_p95_ms=summary.latency_p95_ms,
+    )
+
+
+@router.get("/v1/analytics/top-queries", response_model=QueryListResponse)
+def analytics_top_queries(
+    days: int = _DAYS, limit: int = _LIMIT, account: Account = Depends(require_account)
+) -> QueryListResponse:
+    """The most searched queries, normalised (case, width and spacing ignored)."""
+    return QueryListResponse(days=days, queries=_counts(_log().top_queries(account.account_id, _since(days), limit)))
+
+
+@router.get("/v1/analytics/zero-result-queries", response_model=QueryListResponse)
+def analytics_zero_result_queries(
+    days: int = _DAYS, limit: int = _LIMIT, account: Account = Depends(require_account)
+) -> QueryListResponse:
+    """Queries that found nothing at least once, most frequent first: candidates for synonyms or new products."""
+    return QueryListResponse(
+        days=days, queries=_counts(_log().zero_result_queries(account.account_id, _since(days), limit))
+    )
 
 
 __all__ = ["router", "require_account"]
