@@ -185,3 +185,10 @@ def test_hybrid_vector_weight_defaults_to_three_and_reads_from_env() -> None:
 def test_cjk_hybrid_vector_weight_defaults_to_two_and_reads_from_env() -> None:
     assert DiscoverySettings().hybrid_vector_weight_cjk == 2.0
     assert settings_from_env({"DISCOVERY_HYBRID_VECTOR_WEIGHT_CJK": "1.5"}).hybrid_vector_weight_cjk == 1.5
+
+
+def test_catalogue_api_is_off_by_default_and_reads_from_env() -> None:
+    default = DiscoverySettings()
+    assert (default.accounts_db_path, default.signup_enabled) == (None, False)
+    on = settings_from_env({"DISCOVERY_ACCOUNTS_DB": "/tmp/a.db", "DISCOVERY_SIGNUP_ENABLED": "true"})
+    assert (on.accounts_db_path, on.signup_enabled) == ("/tmp/a.db", True)

@@ -96,3 +96,22 @@ def test_app_starts_with_a_local_embedding_model_and_keeps_its_fallback_lexical(
     assert search.service._embedder is None
     assert search.service._remote_embedder.dimensions == 768
     assert search.service._features.hybrid is True
+
+
+def test_catalogue_api_is_mounted_but_off_without_a_database(monkeypatch, tmp_path) -> None:
+    from app.routes import catalog, home, products, search
+
+    for module in (search, products, home):
+        monkeypatch.setattr(module, "service", module.service)
+    for name in ("store", "client", "signup_enabled"):
+        monkeypatch.setattr(catalog, name, getattr(catalog, name))
+    monkeypatch.delenv("DISCOVERY_ACCOUNTS_DB", raising=False)
+    client = TestClient(create_app())
+    assert client.post(f"{API_PREFIX}/v1/accounts", json={"name": "Acme"}).status_code == 404
+    assert client.get(f"{API_PREFIX}/v1/account", headers={"X-API-Key": "dsk_x"}).status_code == 503
+
+    monkeypatch.setenv("DISCOVERY_ACCOUNTS_DB", str(tmp_path / "a.db"))
+    monkeypatch.setenv("DISCOVERY_SIGNUP_ENABLED", "true")
+    create_app()
+    assert catalog.store is not None and catalog.signup_enabled
+    assert catalog.client is None  # the in-memory backend has no cluster, so catalogue routes still answer 503
