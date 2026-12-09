@@ -14,10 +14,22 @@ remove it when the pull request that delivers it merges.
     WAF rule).
 - **Re-index a catalogue:** rebuild an account's index with vectors for the current model, for indexes created
   before a model was configured or after the model changes. Until then they stay keyword-only.
+- **Vector profiles a customer can pick:** `accurate` (Lucene HNSW, uncompressed, today's behaviour), `compact`
+  (FAISS with compression or on-disk mode, for large catalogues) and `exact` (comparison with every vector, for small
+  catalogues). Named profiles rather than engine names, so the engine or the search backend can change underneath.
+  Needs the re-index item above, since the engine is fixed when an index is created, and a benchmark of each profile's
+  recall and memory before customers are told what it costs.
 - **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation
   of the `AccountStore` protocol.
 - **Account deletion:** remove an account, its keys and its product index.
 - **Per-account quotas:** limits on product count, request rate and index size.
+
+## Infrastructure
+
+- **Pilot search VM on OpenSearch 3.10.1:** local development moved to 3.10.1 on 2026-12-09, but
+  `infra/terraform/azure-discovery-pilot/search-vm.cloud-init.tftpl` still runs 2.15.0. Azure work is on hold; when it
+  resumes, upgrade the VM and re-check first start with the security plugin on (the 2.15 notes in
+  `DISCOVERY_SEARCH_VM_NETWORKING.md` may not hold for 3.x).
 
 ## Security and governance
 

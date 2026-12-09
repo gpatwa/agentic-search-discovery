@@ -32,6 +32,11 @@ Updated: 2026-12-08, after PR #52 and the Japanese weight change. Supersedes the
   OpenSearch integration tests passed. The bootstrap indexed 43 items with the model's vectors on analyzer
   `imd-analyzer-v2`, which splits `推理小説` into `推理`, `理小`, `小説`. Through the API, a Japanese query that matched an
   added Japanese item on both sources scored 3/61 (vector weight 2), and an English query scored 4/61 (weight 3).
+- OpenSearch 3.10.1 (Lucene 10.6) on 2026-12-09, local Docker: `pytest` with `DISCOVERY_TEST_OPENSEARCH_URL` set gave
+  680 passed, 1 skipped (lightgbm not installed), so all 7 live-cluster tests passed. The bootstrap indexed 43 items with
+  768-dim model vectors; experience search returned lexical plus vector evidence; the catalogue API hybrid scenario gave
+  the same results and scores as on 2.15; the `cjk_bigram` analyzer gives the same pairs. The pilot VM's cloud-init
+  still pins 2.15.0 (Azure on hold; see `docs/BACKLOG.md`).
 - Deployed pilot: last known images `d95a10d` (2026-11-11). Not re-checked, and none of the work since is deployed.
 
 ## Search defaults (what the code does today)
