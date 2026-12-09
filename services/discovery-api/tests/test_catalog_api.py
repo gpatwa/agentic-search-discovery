@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.accounts import SqliteAccountStore
+from app.analytics import SqliteQueryLog
 from app.embedding.azure_openai import EmbeddingError
 from app.opensearch.client import OpenSearchClient
 from app.routes import catalog
@@ -154,7 +155,15 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "signup_enabled", True)
     monkeypatch.setattr(catalog, "embedder", None)
     monkeypatch.setattr(catalog, "_index_specs", {})
+    monkeypatch.setattr(catalog, "query_log", None)
     return fake
+
+
+@pytest.fixture
+def query_log(cluster, tmp_path, monkeypatch) -> SqliteQueryLog:
+    log = SqliteQueryLog(tmp_path / "accounts.db")
+    monkeypatch.setattr(catalog, "query_log", log)
+    return log
 
 
 @pytest.fixture
@@ -418,3 +427,48 @@ def test_unknown_profiles_are_rejected(cluster, api) -> None:
     assert api.post("/v1/accounts", json={"name": "Acme", "vector_profile": "fast"}).status_code == 422
     key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
     assert api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "faiss"}).status_code == 422
+
+
+def test_searches_are_logged_per_account_and_reported(cluster, query_log, api) -> None:
+    a, b = _sign_up(api, "A"), _sign_up(api, "B")
+    ka, kb = {"X-API-Key": a["api_key"]}, {"X-API-Key": b["api_key"]}
+    before_load = api.post("/v1/catalog/search", headers=ka, json={"query": "sofa"}).json()
+    assert before_load["query_id"]  # a search with no catalogue yet is still a zero-result search
+    _sofa_catalogue(api, ka)
+    for query in ["Sofa", "sofa", "couch", "office chair"]:
+        found = api.post("/v1/catalog/search", headers=ka, json={"query": query}).json()
+        assert found["query_id"] and found["query_id"] != before_load["query_id"]
+    api.post("/v1/catalog/search", headers=ka, json={"query": "sofa", "page": 2})
+    api.post("/v1/catalog/search", headers=kb, json={"query": "private query"})
+
+    summary = api.get("/v1/analytics/summary", headers=ka).json()
+    assert (summary["searches"], summary["unique_queries"], summary["zero_result_searches"]) == (5, 3, 2)
+    assert summary["zero_result_rate"] == 0.4 and summary["latency_p50_ms"] is not None
+    top = api.get("/v1/analytics/top-queries", headers=ka).json()["queries"]
+    assert [(q["query"], q["searches"]) for q in top] == [("sofa", 3), ("couch", 1), ("office chair", 1)]
+    zero = api.get("/v1/analytics/zero-result-queries", headers=ka).json()["queries"]
+    assert [(q["query"], q["zero_result_searches"]) for q in zero] == [("sofa", 1), ("couch", 1)]  # ties: more searches first
+    other = api.get("/v1/analytics/top-queries", headers=kb).json()["queries"]
+    assert [q["query"] for q in other] == ["private query"]
+
+
+def test_analytics_needs_a_key_bounded_windows_and_the_log(cluster, api, monkeypatch, tmp_path) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    assert api.get("/v1/analytics/summary", headers=key).status_code == 503  # logging is off
+    assert api.post("/v1/catalog/search", headers=key, json={"query": "sofa"}).json()["query_id"] is None
+    monkeypatch.setattr(catalog, "query_log", SqliteQueryLog(tmp_path / "q.db"))
+    assert api.get("/v1/analytics/summary").status_code == 401
+    assert api.get("/v1/analytics/summary?days=0", headers=key).status_code == 422
+    assert api.get("/v1/analytics/top-queries?limit=101", headers=key).status_code == 422
+
+
+def test_a_broken_log_never_breaks_search(cluster, api, monkeypatch) -> None:
+    class Broken:
+        def record(self, event):  # type: ignore[no-untyped-def]
+            raise OSError("disk full")
+
+    monkeypatch.setattr(catalog, "query_log", Broken())
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    _sofa_catalogue(api, key)
+    found = api.post("/v1/catalog/search", headers=key, json={"query": "sofa"})
+    assert found.status_code == 200 and found.json()["results"] and found.json()["query_id"] is None

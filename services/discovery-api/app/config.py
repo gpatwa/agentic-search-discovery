@@ -70,6 +70,9 @@ class DiscoverySettings(BaseModel):
     # Self-serve catalogue API (app/routes/catalog.py): off unless a database file is set. Sign-up is a separate switch.
     accounts_db_path: str | None = Field(default=None, max_length=1024)
     signup_enabled: bool = False
+    # Catalogue searches are logged per account for search analytics (docs/CATALOG_API.md). Only with an accounts DB.
+    query_log_enabled: bool = True
+    query_log_retention_days: int = Field(default=30, ge=1, le=365)
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
     local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
     local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)
@@ -246,6 +249,8 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "CANDIDATE_CAP": "candidate_cap",
         "ACCOUNTS_DB": "accounts_db_path",
         "SIGNUP_ENABLED": "signup_enabled",
+        "QUERY_LOG_ENABLED": "query_log_enabled",
+        "QUERY_LOG_RETENTION_DAYS": "query_log_retention_days",
         "SEARCH_BACKEND": "search_backend",
         "OPENSEARCH_URL": "opensearch_url",
         "OPENSEARCH_USERNAME": "opensearch_username",
@@ -279,8 +284,12 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "audit_logging_enabled",
         "opensearch_verify_tls",
         "signup_enabled",
+        "query_log_enabled",
     }
-    int_fields = {"port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts"}
+    int_fields = {
+        "port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts",
+        "query_log_retention_days",
+    }
     float_fields = {"request_timeout_seconds", "hybrid_vector_weight", "hybrid_vector_weight_cjk"}
     for suffix, field_name in names.items():
         raw = source.get(f"DISCOVERY_{suffix}")

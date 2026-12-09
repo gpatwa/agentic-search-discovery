@@ -11,6 +11,8 @@ are planned next and are not built yet.
 | `DISCOVERY_ACCOUNTS_DB` | unset (API off) | Path of the SQLite file that holds accounts and API keys |
 | `DISCOVERY_SIGNUP_ENABLED` | `false` | Allows `POST /v1/accounts`. Off, the route answers 404 |
 | `DISCOVERY_SEARCH_BACKEND` | `memory` | Must be `opensearch`; otherwise the catalogue routes answer 503 |
+| `DISCOVERY_QUERY_LOG_ENABLED` | `true` | Logs catalogue searches for search analytics (below) |
+| `DISCOVERY_QUERY_LOG_RETENTION_DAYS` | `30` | Log records older than this are deleted (1 to 365) |
 
 ## Routes (under `/api/discovery`)
 
@@ -24,6 +26,9 @@ are planned next and are not built yet.
 | `DELETE /v1/catalog/products/{product_id}` | Removes one product |
 | `PUT /v1/account/vector-profile` `{"vector_profile"}` | Changes the profile and rebuilds the index to match (below) |
 | `POST /v1/catalog/reindex` | Rebuilds the index for the account's profile and the configured model; 409 without a model |
+| `GET /v1/analytics/summary?days=7` | Searches, distinct queries, zero-result rate, keyword-only searches, p50/p95 latency |
+| `GET /v1/analytics/top-queries?days=7&limit=20` | Most searched queries |
+| `GET /v1/analytics/zero-result-queries?days=7&limit=20` | Queries that found nothing, most frequent first |
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
 
 Every route except sign-up needs an `X-API-Key` header. A product has `product_id`, `locale` and `title` (required),
@@ -96,6 +101,27 @@ the swap; if the rebuild fails, the new index is removed and the old one keeps s
 
 The rebuild runs inside the request, and loads and deletes for that account wait for it. That suits catalogues of up to
 tens of thousands of products; larger ones need a background job (see the backlog).
+
+## Search analytics
+
+Every catalogue search is logged for the account that made it, and the response carries a `query_id` so later
+events (such as clicks) can refer to it.
+
+- **Stored:** the account, `query_id`, time, the normalised query (NFKC, case-folded, spaces collapsed, so `Sofa` and
+  `ＳＯＦＡ` count as one), locale, page, total matches, results returned, `retrieval` (hybrid or keyword-only), the
+  first 10 product IDs and the latency.
+- **Not stored:** anything about who searched. The API has no end-user identity, and no IP address or header is kept.
+  A query can still contain personal data if a shopper types it, which is why records expire.
+- **Retention:** 30 days by default (`DISCOVERY_QUERY_LOG_RETENTION_DAYS`). Old records are deleted when the API starts
+  and every 1000 searches.
+- **Counting:** reports count first pages only, so paging through results does not count as another search. Searches
+  that failed (cluster unavailable) are not logged. A failure to log never fails the search.
+- **Storage:** the same SQLite file as accounts, in a `query_log` table, behind the `QueryLog` protocol for Postgres
+  later. Field names follow OpenSearch User Behavior Insights where they overlap (`query_id`, `user_query`,
+  `query_response_hit_ids`) so the log can be exported in that shape.
+
+The zero-result list is the input for the next steps: synonyms, and offline LLM rewrites used only when a query finds
+nothing.
 
 ## Isolation and keys
 

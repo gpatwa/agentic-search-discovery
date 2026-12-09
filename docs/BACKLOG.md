@@ -19,7 +19,9 @@ remove it when the pull request that delivers it merges.
   the `compact` profile is unmeasured. See `docs/CATALOG_API.md`.
 - **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation
   of the `AccountStore` protocol.
-- **Account deletion:** remove an account, its keys and its product index.
+- **Account deletion:** remove an account, its keys, its product index and its search log.
+- **Click and conversion events:** an endpoint for `query_id` plus clicked product, so analytics can report
+  click-through and low-engagement queries, not only zero results.
 - **Per-account quotas:** limits on product count, request rate and index size.
 
 ## Infrastructure
