@@ -18,7 +18,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.embedding.azure_openai import EmbeddingError
 from app.opensearch.client import OpenSearchClient, OpenSearchError
-from app.opensearch.products import DEFAULT_PRODUCT_INDEX, MAX_WINDOW, ProductPage, hybrid_search_page, search_page
+from app.opensearch.products import (
+    DEFAULT_PRODUCT_INDEX,
+    DEFAULT_VECTOR_PROFILE,
+    MAX_WINDOW,
+    ProductPage,
+    VectorProfile,
+    hybrid_search_page,
+    search_page,
+)
 from app.search.lexical import has_cjk
 from app.security import Identity, require_identity
 
@@ -89,8 +97,10 @@ class OpenSearchProductService:
         embedder=None,  # type: ignore[no-untyped-def]
         vector_weight: float = 3.0,
         cjk_vector_weight: float | None = None,
+        vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE,
     ) -> None:
         self._client = client
+        self._vector_profile = vector_profile
         self._index = index
         self._embedder = embedder
         self._vector_weight = vector_weight
@@ -126,6 +136,7 @@ class OpenSearchProductService:
                     request.query,
                     vector,
                     vector_weight=self._cjk_vector_weight if has_cjk(request.query) else self._vector_weight,
+                    profile=self._vector_profile,
                     page=request.page,
                     page_size=request.page_size,
                     locale=request.locale,

@@ -3,7 +3,8 @@
 Stored in SQLite with Python's built-in ``sqlite3``, behind the ``AccountStore`` protocol so a Postgres store can
 replace it later. API keys are random (256 bits) and only their SHA-256 digest is stored: a key is shown once, when
 it is created, and cannot be read back. Each account's products live in their own OpenSearch index, named from the
-account ID, so one account can never search or change another's catalogue.
+account ID, so one account can never search or change another's catalogue. Each account also chooses a vector
+profile (``accurate``, ``compact`` or ``exact``), which decides how its product vectors are indexed.
 """
 
 from __future__ import annotations
@@ -18,14 +19,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-from app.opensearch.products import PRODUCT_INDEX_PREFIX, PRODUCT_MAPPING_VERSION
+from app.opensearch.products import (
+    DEFAULT_VECTOR_PROFILE,
+    PRODUCT_INDEX_PREFIX,
+    PRODUCT_MAPPING_VERSION,
+    VECTOR_PROFILES,
+    VectorProfile,
+)
 
 KEY_PREFIX = "dsk_"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     account_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    vector_profile TEXT NOT NULL DEFAULT 'accurate'
 );
 CREATE TABLE IF NOT EXISTS api_keys (
     key_hash TEXT PRIMARY KEY,
@@ -43,6 +51,7 @@ class Account:
     account_id: str
     name: str
     created_at: datetime
+    vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE
 
     @property
     def product_index(self) -> str:
@@ -65,7 +74,7 @@ def hash_key(api_key: str) -> str:
 
 
 class AccountStore(Protocol):
-    def create_account(self, name: str) -> NewKey: ...
+    def create_account(self, name: str, vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE) -> NewKey: ...
 
     def authenticate(self, api_key: str) -> Account | None: ...
 
@@ -75,26 +84,34 @@ class AccountStore(Protocol):
 
     def revoke_key(self, account_id: str, key_hint: str) -> bool: ...
 
+    def set_vector_profile(self, account_id: str, vector_profile: VectorProfile) -> Account | None: ...
+
 
 class SqliteAccountStore:
     def __init__(self, path: str | Path) -> None:
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.executescript(_SCHEMA)
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(accounts)")}
+        if "vector_profile" not in columns:  # a database created before vector profiles existed
+            self._db.execute("ALTER TABLE accounts ADD COLUMN vector_profile TEXT NOT NULL DEFAULT 'accurate'")
         self._lock = threading.Lock()
 
     def close(self) -> None:
         self._db.close()
 
-    def create_account(self, name: str) -> NewKey:
+    def create_account(self, name: str, vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE) -> NewKey:
         clean = " ".join(name.split())
         if not 1 <= len(clean) <= 120:
             raise ValueError("account name must be 1 to 120 characters")
-        account = Account(account_id=f"acct-{secrets.token_hex(8)}", name=clean, created_at=_now())
+        _check_profile(vector_profile)
+        account = Account(
+            account_id=f"acct-{secrets.token_hex(8)}", name=clean, created_at=_now(), vector_profile=vector_profile
+        )
         with self._lock:
             self._db.execute(
-                "INSERT INTO accounts (account_id, name, created_at) VALUES (?, ?, ?)",
-                (account.account_id, account.name, account.created_at.isoformat()),
+                "INSERT INTO accounts (account_id, name, created_at, vector_profile) VALUES (?, ?, ?, ?)",
+                (account.account_id, account.name, account.created_at.isoformat(), account.vector_profile),
             )
         return self.create_key(account.account_id)
 
@@ -117,20 +134,20 @@ class SqliteAccountStore:
         digest = hash_key(api_key)
         with self._lock:
             row = self._db.execute(
-                "SELECT k.key_hash, a.account_id, a.name, a.created_at FROM api_keys k "
+                "SELECT k.key_hash, a.account_id, a.name, a.created_at, a.vector_profile FROM api_keys k "
                 "JOIN accounts a ON a.account_id = k.account_id WHERE k.key_hash = ? AND k.revoked_at IS NULL",
                 (digest,),
             ).fetchone()
         if row is None or not hmac.compare_digest(row[0], digest):
             return None
-        return Account(account_id=row[1], name=row[2], created_at=datetime.fromisoformat(row[3]))
+        return _account(row[1:])
 
     def get(self, account_id: str) -> Account | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT account_id, name, created_at FROM accounts WHERE account_id = ?", (account_id,)
+                "SELECT account_id, name, created_at, vector_profile FROM accounts WHERE account_id = ?", (account_id,)
             ).fetchone()
-        return None if row is None else Account(account_id=row[0], name=row[1], created_at=datetime.fromisoformat(row[2]))
+        return None if row is None else _account(row)
 
     def revoke_key(self, account_id: str, key_hint: str) -> bool:
         with self._lock:
@@ -139,6 +156,22 @@ class SqliteAccountStore:
                 (_now().isoformat(), account_id, key_hint),
             )
         return cursor.rowcount > 0
+
+    def set_vector_profile(self, account_id: str, vector_profile: VectorProfile) -> Account | None:
+        _check_profile(vector_profile)
+        with self._lock:
+            self._db.execute("UPDATE accounts SET vector_profile = ? WHERE account_id = ?", (vector_profile, account_id))
+        return self.get(account_id)
+
+
+def _check_profile(vector_profile: str) -> None:
+    if vector_profile not in VECTOR_PROFILES:
+        raise ValueError(f"vector profile must be one of {', '.join(VECTOR_PROFILES)}")
+
+
+def _account(row: tuple) -> Account:  # type: ignore[type-arg]
+    profile = row[3] if row[3] in VECTOR_PROFILES else DEFAULT_VECTOR_PROFILE
+    return Account(account_id=row[0], name=row[1], created_at=datetime.fromisoformat(row[2]), vector_profile=profile)
 
 
 def _now() -> datetime:

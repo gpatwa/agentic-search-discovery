@@ -6,6 +6,17 @@ verified subset directory, and ``reconcile`` compares its document count to the 
 lexical unless the index was created with an ``EmbeddingSpec``: then each product also stores a model vector and
 ``hybrid_search_page`` fuses keyword and vector results by weighted reciprocal rank fusion.
 
+How vectors are indexed is a vector profile, fixed when an index is created:
+
+- ``accurate``: Lucene HNSW, full-precision vectors. The default.
+- ``compact``: on-disk mode, which keeps 32x-compressed vectors in memory and rescores the top matches with the
+  full-precision vectors on disk. For large catalogues where memory is the cost.
+- ``exact``: no ANN graph; every vector is compared (``knn_score`` script). Perfect recall, cost grows with the
+  catalogue, so for small catalogues.
+
+All three report the same (1 + cosine) / 2 score, so fusion and the weak-match cut-off do not depend on the profile.
+``rebuild_product_index`` moves an index to another profile or model behind an alias.
+
 Run: ``python -m app.opensearch.products load --subset DIR [--index NAME]`` with DISCOVERY_OPENSEARCH_URL set.
 """
 
@@ -14,8 +25,9 @@ from __future__ import annotations
 import argparse
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Literal, Sequence, get_args
 
 from app.config import settings_from_env
 from app.ingest import IngestError, ProductRecord, verify_subset
@@ -26,14 +38,44 @@ PRODUCT_MAPPING_VERSION = "v2"  # v2: cjk_bigram analyzer for Japanese and Chine
 DEFAULT_PRODUCT_INDEX = f"{PRODUCT_INDEX_PREFIX}-{PRODUCT_MAPPING_VERSION}"
 BATCH_SIZE = 500
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
+PRODUCT_FIELDS = ("product_id", "locale", "title", "description", "bullets", "brand", "color")
+
+VectorProfile = Literal["accurate", "compact", "exact"]
+VECTOR_PROFILES: tuple[str, ...] = get_args(VectorProfile)
+DEFAULT_VECTOR_PROFILE: VectorProfile = "accurate"
 
 
 @dataclass(frozen=True)
 class EmbeddingSpec:
-    """The model whose vectors an index holds. Vectors from different models are not comparable."""
+    """The model whose vectors an index holds, and how they are indexed. Vectors from different models are not
+    comparable; the profile changes speed, memory and recall, not the scores' meaning."""
 
     model_version: str
     dimensions: int
+    profile: VectorProfile = DEFAULT_VECTOR_PROFILE
+
+    def same_model(self, other: EmbeddingSpec | None) -> bool:
+        return other is not None and (self.model_version, self.dimensions) == (other.model_version, other.dimensions)
+
+
+def _vector_field(embedding: EmbeddingSpec) -> dict[str, object]:
+    if embedding.profile == "compact":
+        return {
+            "type": "knn_vector", "dimension": embedding.dimensions, "space_type": "cosinesimil",
+            "mode": "on_disk", "compression_level": "32x",
+        }
+    if embedding.profile == "exact":
+        return {"type": "knn_vector", "dimension": embedding.dimensions, "space_type": "cosinesimil"}
+    return {
+        "type": "knn_vector",
+        "dimension": embedding.dimensions,
+        "method": {
+            "name": "hnsw",
+            "space_type": "cosinesimil",
+            "engine": "lucene",
+            "parameters": {"ef_construction": 128, "m": 16},
+        },
+    }
 
 
 def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]:
@@ -51,18 +93,11 @@ def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]
         "color": text,
     }
     if embedding is not None:
-        index_settings["knn"] = True
+        if embedding.profile != "exact":  # exact search needs no ANN structures
+            index_settings["knn"] = True
         meta["embedding_model_version"] = embedding.model_version
-        properties["embedding"] = {
-            "type": "knn_vector",
-            "dimension": embedding.dimensions,
-            "method": {
-                "name": "hnsw",
-                "space_type": "cosinesimil",
-                "engine": "lucene",
-                "parameters": {"ef_construction": 128, "m": 16},
-            },
-        }
+        meta["vector_profile"] = embedding.profile
+        properties["embedding"] = _vector_field(embedding)
     return {
         "settings": {
             "index": index_settings,
@@ -107,13 +142,113 @@ def ensure_product_index(
 
 
 def index_embedding(client: OpenSearchClient, name: str) -> EmbeddingSpec | None:
-    """The model an existing index holds vectors for, or None for a lexical-only index."""
+    """The model and profile an existing index holds vectors for, or None for a lexical-only index.
+
+    An index made before profiles existed has no recorded profile; it was built as ``accurate``.
+    """
     mappings = next(iter(client.get_mapping(name).values()), {}).get("mappings", {})
-    model = mappings.get("_meta", {}).get("embedding_model_version")
+    meta = mappings.get("_meta", {})
+    model = meta.get("embedding_model_version")
     dimension = mappings.get("properties", {}).get("embedding", {}).get("dimension")
     if not isinstance(model, str) or not isinstance(dimension, int):
         return None
-    return EmbeddingSpec(model_version=model, dimensions=dimension)
+    profile = meta.get("vector_profile", DEFAULT_VECTOR_PROFILE)
+    return EmbeddingSpec(
+        model_version=model, dimensions=dimension,
+        profile=profile if profile in VECTOR_PROFILES else DEFAULT_VECTOR_PROFILE,
+    )
+
+
+def _dated(alias: str) -> str:
+    return f"{alias}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}"
+
+
+def create_aliased_index(client: OpenSearchClient, alias: str, embedding: EmbeddingSpec | None) -> str:
+    """Create a dated concrete index behind ``alias``, so it can later be rebuilt and swapped without downtime."""
+    concrete = _dated(alias)
+    client.create_index(concrete, {**product_mapping(embedding), "aliases": {alias: {"is_write_index": True}}})
+    return concrete
+
+
+@dataclass(frozen=True)
+class Rebuild:
+    previous_index: str
+    index: str
+    documents: int
+    reused_vectors: bool  # True: vectors were copied inside the cluster; False: products were embedded again
+
+
+def rebuild_product_index(
+    client: OpenSearchClient,
+    alias: str,
+    embedding: EmbeddingSpec | None,
+    *,
+    embed: DocumentEmbedder | None = None,
+) -> Rebuild | None:
+    """Copy the products behind ``alias`` into a new index built for ``embedding`` and swap the alias to it.
+
+    Vectors are copied inside the cluster when they come from the same model; otherwise every product is embedded
+    again with ``embed``. Searches keep working on the old index until the swap, which is atomic. If ``alias`` is a
+    plain index from before aliases were used, the swap replaces it. Returns None when there is nothing to rebuild.
+    Writes to the old index during the copy are not carried over, so the caller must hold them off.
+    """
+    if not client.index_exists(alias):
+        return None
+    targets = client.alias_targets(alias)
+    previous = targets[0] if targets else alias
+    current = index_embedding(client, alias)
+    reuse = embedding is not None and embedding.same_model(current)
+    if embedding is not None and not reuse and embed is None:
+        raise ValueError("the products need embedding for this model, so an embedder is required")
+    target = _dated(alias)
+    client.create_index(target, product_mapping(embedding))
+    try:
+        if reuse or embedding is None:
+            source: dict[str, object] = {"index": previous}
+            if embedding is None:
+                source["_source"] = list(PRODUCT_FIELDS)
+            client.reindex(source, target)
+            client.refresh(target)
+        else:
+            load_products(client, _scan_records(client, previous), target, embed=embed)
+        expected, copied = client.count(previous), client.count(target)
+        if copied != expected:
+            raise OpenSearchError(f"rebuild copied {copied} of {expected} products")
+        if targets:
+            client.update_aliases([
+                {"add": {"index": target, "alias": alias, "is_write_index": True}},
+                {"remove": {"index": previous, "alias": alias}},
+            ])
+        else:  # a plain index from before aliases: replace it in the same atomic step
+            client.update_aliases([
+                {"add": {"index": target, "alias": alias, "is_write_index": True}},
+                {"remove_index": {"index": previous}},
+            ])
+    except BaseException:
+        try:
+            client.delete_index(target)
+        except OpenSearchError:
+            pass  # the original failure matters more; an orphaned dated index is harmless and visible
+        raise
+    if targets:
+        client.delete_index(previous)  # after the swap: a failure here leaves an unused index, not a broken alias
+    return Rebuild(previous_index=previous, index=target, documents=copied, reused_vectors=reuse)
+
+
+def _scan_records(client: OpenSearchClient, index: str, page: int = BATCH_SIZE) -> Iterator[ProductRecord]:
+    """Every product in ``index``, in ``product_id`` order, without vectors."""
+    after: list[object] | None = None
+    while True:
+        body: dict[str, object] = {"size": page, "_source": list(PRODUCT_FIELDS), "sort": [{"product_id": "asc"}]}
+        if after is not None:
+            body["search_after"] = after
+        hits = client.search(index, body).get("hits", {}).get("hits", [])
+        for hit in hits:
+            source = hit["_source"]
+            yield ProductRecord.model_validate({field: source[field] for field in PRODUCT_FIELDS if field in source})
+        if len(hits) < page:
+            return
+        after = hits[-1]["sort"]
 
 
 def product_document_text(record: ProductRecord) -> str:
@@ -297,12 +432,33 @@ def search_page(
     )
 
 
+def vector_query(
+    vector: Sequence[float], k: int, *, profile: VectorProfile = DEFAULT_VECTOR_PROFILE, locale: str | None = None
+) -> dict[str, object]:
+    """The nearest ``k`` products. Every profile scores (1 + cosine) / 2, checked on OpenSearch 3.10."""
+    locale_filter = {"term": {"locale": locale}} if locale else None
+    if profile == "exact":
+        script = {
+            "source": "knn_score",
+            "lang": "knn",
+            "params": {"field": "embedding", "query_value": list(vector), "space_type": "cosinesimil"},
+        }
+        base: dict[str, object] = {"bool": {"filter": [locale_filter]}} if locale_filter else {"match_all": {}}
+        return {"script_score": {"query": base, "script": script}}
+    knn: dict[str, object] = {"vector": list(vector), "k": k}
+    if locale_filter:
+        # Filtering inside the ANN request keeps the neighbours in the locale rather than trimming them afterwards.
+        knn["filter"] = locale_filter
+    return {"knn": {"embedding": knn}}
+
+
 def hybrid_search_page(
     client: OpenSearchClient,
     query: str,
     vector: Sequence[float],
     *,
     vector_weight: float,
+    profile: VectorProfile = DEFAULT_VECTOR_PROFILE,
     page: int = 1,
     page_size: int = 10,
     locale: str | None = None,
@@ -319,11 +475,11 @@ def hybrid_search_page(
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=(), retrieval="hybrid")
     _, lexical, match = _lexical(client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index)
-    knn: dict[str, object] = {"vector": list(vector), "k": HYBRID_DEPTH}
-    if locale:
-        # Filtering inside the ANN request keeps the neighbours in the locale rather than trimming them afterwards.
-        knn["filter"] = {"term": {"locale": locale}}
-    body = {"size": HYBRID_DEPTH, "_source": _DISPLAY_FIELDS, "query": {"knn": {"embedding": knn}}}
+    body = {
+        "size": HYBRID_DEPTH,
+        "_source": _DISPLAY_FIELDS,
+        "query": vector_query(vector, HYBRID_DEPTH, profile=profile, locale=locale),
+    }
     dense = [
         hit for hit in client.search(index, body).get("hits", {}).get("hits", [])
         if float(hit.get("_score") or 0.0) >= MIN_VECTOR_SCORE

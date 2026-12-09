@@ -42,62 +42,108 @@ class FakeEmbedder:
 
 
 class FakeCluster:
-    """Per-index documents; search matches any query word in the title, ranked by how many match. A ``knn`` query
-    ranks by cosine similarity, reported as Lucene does: (1 + cosine) / 2."""
+    """Per-index documents behind optional aliases. Keyword search matches any query word in the title, ranked by how
+    many match; ``knn`` and the ``exact`` profile's ``knn_score`` script rank by cosine similarity, reported as
+    OpenSearch does: (1 + cosine) / 2. Supports the alias, reindex and paging calls a rebuild makes."""
 
     def __init__(self) -> None:
         self.indexes: dict[str, dict[str, dict]] = {}
         self.mappings: dict[str, dict] = {}
+        self.aliases: dict[str, str] = {}
         self.fail = False
+        self.fail_reindex = False
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
+    def resolve(self, name: str) -> str:
+        return self.aliases.get(name, name)
+
+    def docs(self, name: str) -> dict[str, dict]:
+        return self.indexes[self.resolve(name)]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:  # noqa: C901 - one branch per endpoint
         if self.fail:
             return httpx.Response(503)
         parts = request.url.path.strip("/").split("/")
+        body = json.loads(request.content) if request.content and parts != ["_bulk"] else {}
         if request.method == "HEAD":
-            return httpx.Response(200 if parts[0] in self.indexes else 404)
+            return httpx.Response(200 if self.resolve(parts[0]) in self.indexes else 404)
         if request.method == "PUT":
             self.indexes[parts[0]] = {}
-            self.mappings[parts[0]] = json.loads(request.content)["mappings"]
+            self.mappings[parts[0]] = body["mappings"]
+            for alias in body.get("aliases", {}):
+                self.aliases[alias] = parts[0]
             return httpx.Response(200, json={"acknowledged": True})
+        if parts[0] == "_alias":
+            target = self.aliases.get(parts[1])
+            return httpx.Response(200, json={target: {"aliases": {parts[1]: {}}}}) if target else httpx.Response(404)
+        if parts == ["_aliases"]:
+            for action in body["actions"]:
+                (kind, args), = action.items()
+                if kind == "add":
+                    self.aliases[args["alias"]] = args["index"]
+                elif kind == "remove_index":
+                    del self.indexes[args["index"]]
+            return httpx.Response(200, json={"acknowledged": True})
+        if parts == ["_reindex"]:
+            if self.fail_reindex:
+                return httpx.Response(400, json={})
+            fields = body["source"].get("_source")
+            source = self.docs(body["source"]["index"])
+            dest = self.indexes[body["dest"]["index"]]
+            for pid, doc in source.items():
+                dest[pid] = {k: v for k, v in doc.items() if fields is None or k in fields}
+            return httpx.Response(200, json={"created": len(source), "failures": []})
         if parts[-1] == "_mapping":
-            return httpx.Response(200, json={parts[0]: {"mappings": self.mappings[parts[0]]}})
+            concrete = self.resolve(parts[0])
+            return httpx.Response(200, json={concrete: {"mappings": self.mappings[concrete]}})
         if request.method == "DELETE":
-            found = self.indexes.get(parts[0], {}).pop(parts[2], None)
+            if len(parts) == 1:
+                self.indexes.pop(parts[0], None)
+                return httpx.Response(200, json={})
+            found = self.docs(parts[0]).pop(parts[2], None)
             return httpx.Response(200 if found is not None else 404, json={})
         if parts == ["_bulk"]:
             lines = request.content.decode().strip().split("\n")
             items = []
             for action, doc in zip(lines[0::2], lines[1::2]):
                 meta = json.loads(action)["index"]
-                self.indexes[meta["_index"]][meta["_id"]] = json.loads(doc)
+                self.docs(meta["_index"])[meta["_id"]] = json.loads(doc)
                 items.append({"index": {"status": 201}})
             return httpx.Response(200, json={"items": items})
         if parts[-1] == "_refresh":
             return httpx.Response(200, json={})
         if parts[-1] == "_count":
-            return httpx.Response(200, json={"count": len(self.indexes[parts[0]])})
+            return httpx.Response(200, json={"count": len(self.docs(parts[0]))})
         if parts[-1] == "_search":
-            body = json.loads(request.content)
-            docs = self.indexes[parts[0]]
-            if "knn" in body["query"]:
-                vector = body["query"]["knn"]["embedding"]["vector"]
-                scored = sorted(
-                    ((sum(a * b for a, b in zip(vector, d["embedding"])), pid) for pid, d in docs.items()
-                     if "embedding" in d),
-                    key=lambda item: (-item[0], item[1]),
-                )
-                hits = [{"_id": pid, "_score": (1 + c) / 2, "_source": docs[pid]} for c, pid in scored]
-                return httpx.Response(200, json={"hits": {"hits": hits[: body["size"]]}})
-            query = body["query"].get("multi_match") or body["query"]["bool"]["must"][0]["multi_match"]
-            words = set(query["query"].lower().split())
+            return self._search(self.docs(parts[0]), body)
+        return httpx.Response(404)
+
+    @staticmethod
+    def _search(docs: dict[str, dict], body: dict) -> httpx.Response:
+        query = body.get("query", {})
+        if "knn" in query or "script_score" in query:
+            vector = (
+                query["knn"]["embedding"]["vector"] if "knn" in query
+                else query["script_score"]["script"]["params"]["query_value"]
+            )
             scored = sorted(
-                ((len(words & set(d["title"].lower().split())), pid) for pid, d in docs.items()),
+                ((sum(a * b for a, b in zip(vector, d["embedding"])), pid) for pid, d in docs.items() if "embedding" in d),
                 key=lambda item: (-item[0], item[1]),
             )
-            hits = [{"_id": pid, "_score": float(s), "_source": docs[pid]} for s, pid in scored if s > 0]
-            return httpx.Response(200, json={"hits": {"total": {"value": len(hits)}, "hits": hits[: body["size"]]}})
-        return httpx.Response(404)
+            hits = [{"_id": pid, "_score": (1 + c) / 2, "_source": docs[pid]} for c, pid in scored]
+            return httpx.Response(200, json={"hits": {"hits": hits[: body["size"]]}})
+        if "search_after" in body or not query:  # a rebuild paging through every product
+            after = body.get("search_after", [""])[0]
+            ids = sorted(pid for pid in docs if pid > after)[: body["size"]]
+            hits = [{"_id": pid, "_source": docs[pid], "sort": [pid]} for pid in ids]
+            return httpx.Response(200, json={"hits": {"hits": hits}})
+        match = query.get("multi_match") or query["bool"]["must"][0]["multi_match"]
+        words = set(match["query"].lower().split())
+        scored = sorted(
+            ((len(words & set(d["title"].lower().split())), pid) for pid, d in docs.items()),
+            key=lambda item: (-item[0], item[1]),
+        )
+        hits = [{"_id": pid, "_score": float(s), "_source": docs[pid]} for s, pid in scored if s > 0]
+        return httpx.Response(200, json={"hits": {"total": {"value": len(hits)}, "hits": hits[: body["size"]]}})
 
 
 @pytest.fixture
@@ -107,7 +153,7 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(fake)))
     monkeypatch.setattr(catalog, "signup_enabled", True)
     monkeypatch.setattr(catalog, "embedder", None)
-    monkeypatch.setattr(catalog, "_vector_indexes", {})
+    monkeypatch.setattr(catalog, "_index_specs", {})
     return fake
 
 
@@ -263,3 +309,112 @@ def test_document_embedding_failure_writes_nothing_and_returns_503(cluster, mode
     model.fail = True
     assert api.put("/v1/catalog/products", headers=key, json={"products": [_product("P1", "sofa")]}).status_code == 503
     assert all(not docs for docs in cluster.indexes.values())
+
+
+def _sofa_catalogue(api: TestClient, key: dict) -> None:
+    api.put("/v1/catalog/products", headers=key, json={"products": [
+        _product("P1", "grey sofa"), _product("P2", "red running shoes"), _product("P3", "office chair"),
+    ]})
+
+
+@pytest.mark.parametrize("profile", ["accurate", "compact", "exact"])
+def test_each_vector_profile_builds_its_index_and_searches_hybrid(cluster, model, api, profile) -> None:
+    account = api.post("/v1/accounts", json={"name": "Acme", "vector_profile": profile}).json()
+    key = {"X-API-Key": account["api_key"]}
+    _sofa_catalogue(api, key)
+
+    (index,) = cluster.indexes
+    field = cluster.mappings[index]["properties"]["embedding"]
+    assert cluster.mappings[index]["_meta"]["vector_profile"] == profile
+    assert {"accurate": "method" in field, "compact": field.get("mode") == "on_disk", "exact": "method" not in field
+            and "mode" not in field}[profile]
+    found = api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()
+    assert found["retrieval"] == "hybrid" and found["results"][0]["product_id"] == "P1"
+    state = api.get("/v1/account", headers=key).json()
+    assert (state["vector_profile"], state["index_vector_profile"], state["search"], state["reindex_needed"]) == (
+        profile, profile, "hybrid", False
+    )
+
+
+def test_changing_the_profile_rebuilds_behind_the_alias_and_reuses_vectors(cluster, model, api) -> None:
+    account = _sign_up(api, "Acme")
+    key = {"X-API-Key": account["api_key"]}
+    _sofa_catalogue(api, key)
+    (old,) = cluster.indexes
+    embedded = model.documents_embedded
+
+    changed = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "exact"}).json()
+    assert changed == {"vector_profile": "exact", "reindexed": True, "documents": 3, "reused_vectors": True}
+    assert model.documents_embedded == embedded  # copied inside the cluster, not embedded again
+    (new,) = cluster.indexes
+    assert new != old and cluster.resolve(f"discovery-products-v2-{account['account_id']}") == new
+    assert cluster.mappings[new]["_meta"]["vector_profile"] == "exact"
+    assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["results"][0]["product_id"] == "P1"
+    assert api.get("/v1/account", headers=key).json()["index_vector_profile"] == "exact"
+
+    # Asking for the profile the index already has does nothing.
+    again = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "exact"}).json()
+    assert again["reindexed"] is False and set(cluster.indexes) == {new}
+
+
+def test_reindex_upgrades_an_index_from_before_models_and_aliases(cluster, api, monkeypatch) -> None:
+    account = _sign_up(api, "Acme")
+    key = {"X-API-Key": account["api_key"]}
+    alias = f"discovery-products-v2-{account['account_id']}"
+    # An index as the first catalogue release made it: a plain index under the account's name, with no vectors.
+    cluster.indexes[alias] = {"P1": {"product_id": "P1", "locale": "us", "title": "grey sofa"}}
+    cluster.mappings[alias] = {"_meta": {"mapping_version": "v2"}, "properties": {}}
+    model = FakeEmbedder()
+    monkeypatch.setattr(catalog, "embedder", model)
+    assert api.get("/v1/account", headers=key).json()["reindex_needed"] is True
+
+    result = api.post("/v1/catalog/reindex", headers=key).json()
+    assert result == {"vector_profile": "accurate", "reindexed": True, "documents": 1, "reused_vectors": False}
+    assert model.documents_embedded == 1 and alias not in cluster.indexes and alias in cluster.aliases
+    assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["retrieval"] == "hybrid"
+    assert api.get("/v1/account", headers=key).json()["reindex_needed"] is False
+
+
+def test_a_new_model_means_embedding_again(cluster, model, api, monkeypatch) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    _sofa_catalogue(api, key)
+    other = FakeEmbedder()
+    other.model_version = "fake-model-v2-d8"
+    monkeypatch.setattr(catalog, "embedder", other)
+    assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["retrieval"] == "lexical"
+
+    result = api.post("/v1/catalog/reindex", headers=key).json()
+    assert result["reused_vectors"] is False and other.documents_embedded == 3
+    assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["retrieval"] == "hybrid"
+
+
+def test_a_failed_rebuild_leaves_the_old_index_serving(cluster, model, api) -> None:
+    account = _sign_up(api, "Acme")
+    key = {"X-API-Key": account["api_key"]}
+    _sofa_catalogue(api, key)
+    (old,) = cluster.indexes
+    cluster.fail_reindex = True
+
+    assert api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "compact"}).status_code == 503
+    assert set(cluster.indexes) == {old}  # the half-built index was removed
+    assert cluster.resolve(f"discovery-products-v2-{account['account_id']}") == old
+    assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["results"][0]["product_id"] == "P1"
+    # The account asked for compact; the index is still accurate, and the account says a rebuild is pending.
+    state = api.get("/v1/account", headers=key).json()
+    assert (state["vector_profile"], state["index_vector_profile"], state["reindex_needed"]) == ("compact", "accurate", True)
+
+
+def test_without_a_model_profiles_are_stored_and_reindex_is_refused(cluster, api) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    _sofa_catalogue(api, key)
+    changed = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "compact"}).json()
+    assert changed == {"vector_profile": "compact", "reindexed": False, "documents": 0, "reused_vectors": False}
+    assert api.post("/v1/catalog/reindex", headers=key).status_code == 409
+    state = api.get("/v1/account", headers=key).json()
+    assert (state["search"], state["reindex_needed"]) == ("lexical", False)
+
+
+def test_unknown_profiles_are_rejected(cluster, api) -> None:
+    assert api.post("/v1/accounts", json={"name": "Acme", "vector_profile": "fast"}).status_code == 422
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    assert api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "faiss"}).status_code == 422
