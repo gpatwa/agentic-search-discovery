@@ -27,6 +27,11 @@ Updated: 2026-12-08, after PR #52 and the Japanese weight change. Supersedes the
 
 - Local check on 2026-12-08 with the CJK weight change: `pytest` 645 passed, 8 skipped (OpenSearch integration tests
   without `DISCOVERY_TEST_OPENSEARCH_URL`); `ruff check` clean. Licence is Apache 2.0 (PR #28).
+- Local stack on 2026-12-08: a clean `scripts/local_model.sh` install (new venv, pinned packages, empty Hugging Face
+  cache) served the model at the pinned revision and `check` gave 768 dimensions. Against OpenSearch 2.15 in Docker the 6
+  OpenSearch integration tests passed. The bootstrap indexed 43 items with the model's vectors on analyzer
+  `imd-analyzer-v2`, which splits `推理小説` into `推理`, `理小`, `小説`. Through the API, a Japanese query that matched an
+  added Japanese item on both sources scored 3/61 (vector weight 2), and an English query scored 4/61 (weight 3).
 - Deployed pilot: last known images `d95a10d` (2026-11-11). Not re-checked, and none of the work since is deployed.
 
 ## Search defaults (what the code does today)
@@ -59,8 +64,6 @@ Updated: 2026-12-08, after PR #52 and the Japanese weight change. Supersedes the
 
 - Chinese: the CJK weight comes from Japanese data only.
 - Real head, torso and tail by traffic: no query log exists here (pilot telemetry is on Azure).
-- A clean install of `scripts/local_model.sh` with the pinned `scripts/local_model/requirements.txt`. The pins were
-  tested by downgrading an existing environment.
 - Anything on Azure.
 
 ## Gotchas
