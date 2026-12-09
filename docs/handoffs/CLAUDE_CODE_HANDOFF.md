@@ -87,3 +87,5 @@ Updated: 2026-12-08, after PR #52 and the Japanese weight change. Supersedes the
 2. Deferred by the owner (2026-12-08): a full-corpus TREC 2023 run. About 5.5 to 10 hours of embedding on a Mac, and the
    in-memory BM25 will not hold 1.1 million products.
 3. A real head/torso/tail analysis needs a query log.
+4. Accepted future scope, not scheduled: see [BACKLOG.md](../BACKLOG.md). Permission filtering is scoped later as part
+   of security and governance.

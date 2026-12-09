@@ -36,6 +36,8 @@ and `description`, `bullets`, `brand` and `color` (optional).
 
 ## Not done yet
 
+These are tracked in [BACKLOG.md](BACKLOG.md).
+
 - No rate limiting, abuse controls or email verification on sign-up. Keep sign-up off anywhere public.
 - Search is lexical (BM25) only, like `/v1/products/search`. Hybrid search with the embedding model is not wired in
   for customer catalogues.
