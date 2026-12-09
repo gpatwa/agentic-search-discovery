@@ -1,8 +1,9 @@
 """Product search over the ESCI-style subset (docs/DISCOVERY_ESCI_SCOPE.md).
 
 Products are catalog items, not user-generated experiences, so this route applies no age or safety eligibility
-gate and carries no user profile: the owner can overrule that in the scope doc. It is lexical (BM25) only; a multi-word query must match every word, and widens to any word only when nothing does and
-available only with ``DISCOVERY_SEARCH_BACKEND=opensearch``; there is no in-memory fallback, so a cluster failure
+gate and carries no user profile: the owner can overrule that in the scope doc. This route is lexical (BM25); the
+catalogue API runs the same service hybrid when an account's index holds vectors. A multi-word query must match every
+word, and widens to any word only when nothing does. It is available only with ``DISCOVERY_SEARCH_BACKEND=opensearch``; there is no in-memory fallback, so a cluster failure
 returns a typed error with no results rather than silently serving something else. When auth is on, a valid bearer
 token is required like every other route; the request body carries no identity.
 """
@@ -10,13 +11,15 @@ token is required like every other route; the request body carries no identity.
 from __future__ import annotations
 
 import logging
-from typing import Protocol
+from typing import Literal, Protocol
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.embedding.azure_openai import EmbeddingError
 from app.opensearch.client import OpenSearchClient, OpenSearchError
-from app.opensearch.products import DEFAULT_PRODUCT_INDEX, MAX_WINDOW, ProductPage, search_page
+from app.opensearch.products import DEFAULT_PRODUCT_INDEX, MAX_WINDOW, ProductPage, hybrid_search_page, search_page
+from app.search.lexical import has_cjk
 from app.security import Identity, require_identity
 
 logger = logging.getLogger(__name__)
@@ -63,6 +66,7 @@ class ProductSearchResponse(BaseModel):
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=10, ge=1)
     match: str = "all"
+    retrieval: Literal["lexical", "hybrid"] = "lexical"
     error: ProductSearchError | None = None
 
 
@@ -71,22 +75,62 @@ class ProductSearchProvider(Protocol):
 
 
 class OpenSearchProductService:
-    def __init__(self, client: OpenSearchClient, index: str = DEFAULT_PRODUCT_INDEX) -> None:
+    """Lexical search, or hybrid when given an embedder for the model whose vectors the index holds.
+
+    If the query cannot be embedded (the model server is down, or the text has nothing to embed) the search is
+    lexical, and the response says so in ``retrieval``.
+    """
+
+    def __init__(
+        self,
+        client: OpenSearchClient,
+        index: str = DEFAULT_PRODUCT_INDEX,
+        *,
+        embedder=None,  # type: ignore[no-untyped-def]
+        vector_weight: float = 3.0,
+        cjk_vector_weight: float | None = None,
+    ) -> None:
         self._client = client
         self._index = index
+        self._embedder = embedder
+        self._vector_weight = vector_weight
+        self._cjk_vector_weight = vector_weight if cjk_vector_weight is None else cjk_vector_weight
+
+    def _query_vector(self, text: str) -> tuple[float, ...] | None:
+        if self._embedder is None:
+            return None
+        try:
+            return tuple(self._embedder.embed(text))
+        except (ValueError, EmbeddingError) as exc:
+            logger.warning("query embedding failed, searching by keyword only: %s", type(exc).__name__)
+            return None
 
     def search(self, request: ProductSearchRequest) -> ProductSearchResponse:
         if not request.query.strip():
             return _error(request, "invalid_query", "Enter something to search for.")
+        vector = self._query_vector(request.query)
         try:
-            found: ProductPage = search_page(
-                self._client,
-                request.query,
-                page=request.page,
-                page_size=request.page_size,
-                locale=request.locale,
-                index=self._index,
-            )
+            found: ProductPage
+            if vector is None:
+                found = search_page(
+                    self._client,
+                    request.query,
+                    page=request.page,
+                    page_size=request.page_size,
+                    locale=request.locale,
+                    index=self._index,
+                )
+            else:
+                found = hybrid_search_page(
+                    self._client,
+                    request.query,
+                    vector,
+                    vector_weight=self._cjk_vector_weight if has_cjk(request.query) else self._vector_weight,
+                    page=request.page,
+                    page_size=request.page_size,
+                    locale=request.locale,
+                    index=self._index,
+                )
         except OpenSearchError as exc:
             logger.warning("product search failed: %s", exc)
             return _error(request, "search_unavailable", "Product search is unavailable right now.")
@@ -100,7 +144,8 @@ class OpenSearchProductService:
                     color=hit.color,
                     snippet=hit.snippet,
                     rank=start + i,
-                    score=round(hit.score, 4),
+                    # Fused scores are small (1/61 at most per side), so they keep more places.
+                    score=round(hit.score, 8 if found.retrieval == "hybrid" else 4),
                 )
                 for i, hit in enumerate(found.hits, start=1)
             ),
@@ -108,6 +153,7 @@ class OpenSearchProductService:
             page=request.page,
             page_size=request.page_size,
             match=found.match,
+            retrieval="hybrid" if found.retrieval == "hybrid" else "lexical",
         )
 
 

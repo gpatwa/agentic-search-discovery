@@ -3,7 +3,12 @@
 Every route except sign-up needs an ``X-API-Key`` header. The account comes from the key, never from the request
 body, and each account reads and writes only its own product index. Sign-up is off unless
 ``DISCOVERY_SIGNUP_ENABLED`` is true, and the whole API is off unless ``DISCOVERY_ACCOUNTS_DB`` points at a database
-file and the search backend is OpenSearch. Search is the same lexical product search as ``/v1/products/search``.
+file and the search backend is OpenSearch.
+
+Search is hybrid when an embedding model is configured and hybrid search is on (``DISCOVERY_FEATURE_HYBRID``, which
+defaults on with a model): an account's index is then created with a vector field, each loaded product is embedded,
+and search fuses keyword and vector results. An index created without vectors, or for a different model, stays
+lexical, because vectors from different models are not comparable.
 """
 
 from __future__ import annotations
@@ -15,9 +20,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.accounts import Account, AccountStore
+from app.embedding.azure_openai import EmbeddingError
 from app.ingest import ProductRecord
 from app.opensearch.client import OpenSearchClient, OpenSearchError
-from app.opensearch.products import load_products
+from app.opensearch.products import EmbeddingSpec, ensure_product_index, index_embedding, load_products
 from app.routes.products import OpenSearchProductService, ProductSearchRequest, ProductSearchResponse
 
 logger = logging.getLogger(__name__)
@@ -28,6 +34,11 @@ MAX_PRODUCTS_PER_REQUEST = 1000
 store: AccountStore | None = None
 client: OpenSearchClient | None = None
 signup_enabled: bool = False
+embedder = None  # set when hybrid search is on; must offer embed, embed_documents, model_version and dimensions
+vector_weight: float = 3.0
+cjk_vector_weight: float = 2.0
+# Whether an index holds vectors for the current model. An index's mapping never changes, so one look is enough.
+_vector_indexes: dict[tuple[str, str], bool] = {}
 
 router = APIRouter(tags=["catalog"])
 
@@ -62,6 +73,7 @@ class LoadResponse(_Model):
     received: int
     accepted: int
     failed: tuple[str, ...]
+    vectors: bool = Field(description="Whether products were embedded for hybrid search.")
 
 
 def _store() -> AccountStore:
@@ -83,9 +95,24 @@ def _client() -> OpenSearchClient:
     return client
 
 
-def _unavailable(exc: OpenSearchError) -> HTTPException:
+def _unavailable(exc: Exception) -> HTTPException:
     logger.warning("catalogue request failed: %s", exc)
     return HTTPException(status_code=503, detail="The catalogue is unavailable right now.")
+
+
+def _spec() -> EmbeddingSpec | None:
+    return None if embedder is None else EmbeddingSpec(embedder.model_version, embedder.dimensions)
+
+
+def _has_vectors(opensearch: OpenSearchClient, index: str) -> bool:
+    """True if the existing ``index`` holds vectors from the configured model."""
+    spec = _spec()
+    if spec is None:
+        return False
+    key = (index, spec.model_version)
+    if key not in _vector_indexes:
+        _vector_indexes[key] = index_embedding(opensearch, index) == spec
+    return _vector_indexes[key]
 
 
 @router.post("/v1/accounts", response_model=KeyResponse, status_code=201)
@@ -133,11 +160,19 @@ def revoke_key(key_hint: str, account: Account = Depends(require_account)) -> Re
 @router.put("/v1/catalog/products", response_model=LoadResponse)
 def load_catalog_products(batch: ProductBatch, account: Account = Depends(require_account)) -> LoadResponse:
     """Add or replace products by ``product_id`` (up to 1000 per request). Re-sending a product updates it."""
+    opensearch = _client()
     try:
-        evidence = load_products(_client(), batch.products, account.product_index)
-    except OpenSearchError as exc:
+        ensure_product_index(opensearch, account.product_index, _spec())
+        vectors = _has_vectors(opensearch, account.product_index)
+        evidence = load_products(
+            opensearch, batch.products, account.product_index,
+            embed=embedder.embed_documents if vectors else None,  # type: ignore[union-attr]
+        )
+    except (OpenSearchError, EmbeddingError) as exc:
         raise _unavailable(exc) from None
-    return LoadResponse(received=evidence.received, accepted=evidence.accepted, failed=evidence.failed)
+    return LoadResponse(
+        received=evidence.received, accepted=evidence.accepted, failed=evidence.failed, vectors=vectors
+    )
 
 
 @router.delete("/v1/catalog/products/{product_id}", status_code=204)
@@ -160,9 +195,16 @@ def search_catalog(request: ProductSearchRequest, account: Account = Depends(req
     try:
         if not opensearch.index_exists(account.product_index):
             return ProductSearchResponse(page=request.page, page_size=request.page_size)
+        vectors = _has_vectors(opensearch, account.product_index)
     except OpenSearchError as exc:
         raise _unavailable(exc) from None
-    return OpenSearchProductService(opensearch, account.product_index).search(request)
+    return OpenSearchProductService(
+        opensearch,
+        account.product_index,
+        embedder=embedder if vectors else None,
+        vector_weight=vector_weight,
+        cjk_vector_weight=cjk_vector_weight,
+    ).search(request)
 
 
 __all__ = ["router", "require_account"]

@@ -94,6 +94,13 @@ class LocalModelEmbedder:
         """Embed many query texts in batches so later single calls are served from the cache."""
         self._embed_many([self._query_prefix + t for t in texts if t.strip()])
 
+    def embed_documents(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
+        """Embed catalogue documents in batches, bypassing the query cache so a large load cannot thrash it."""
+        out: list[tuple[float, ...]] = []
+        for start in range(0, len(texts), BATCH_SIZE):
+            out.extend(self._request([self._document_prefix + t for t in texts[start : start + BATCH_SIZE]]))
+        return out
+
     def _embed_many(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
         missing = list(dict.fromkeys(t for t in texts if t not in self._cache))
         for start in range(0, len(missing), BATCH_SIZE):

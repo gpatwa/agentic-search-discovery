@@ -70,6 +70,12 @@ class OpenSearchClient:
         if response.status_code not in (200, 201):
             raise OpenSearchError(f"create index failed (HTTP {response.status_code})")
 
+    def get_mapping(self, index: str) -> dict[str, Any]:
+        response = self._request("GET", f"/{index}/_mapping")
+        if response.status_code != 200:
+            raise OpenSearchError(f"get mapping failed (HTTP {response.status_code})")
+        return dict(response.json())
+
     def bulk(self, index: str, documents: list[tuple[str, Mapping[str, Any]]]) -> list[int]:
         """Upsert documents by ID; returns one HTTP-style status per document, in order."""
         lines: list[str] = []

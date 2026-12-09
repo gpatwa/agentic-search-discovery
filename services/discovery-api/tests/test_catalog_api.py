@@ -1,8 +1,9 @@
-"""Self-serve catalogue API against an in-process fake cluster: sign-up, load, search, delete, isolation."""
+"""Self-serve catalogue API against an in-process fake cluster: sign-up, load, search, delete, isolation, hybrid."""
 
 from __future__ import annotations
 
 import json
+import math
 
 import httpx
 import pytest
@@ -10,15 +11,43 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.accounts import SqliteAccountStore
+from app.embedding.azure_openai import EmbeddingError
 from app.opensearch.client import OpenSearchClient
 from app.routes import catalog
 
+# Words with the same meaning share a dimension, so the fake model finds "couch" for "sofa" with no shared word.
+_CONCEPTS = {"sofa": 0, "couch": 0, "shoes": 1, "sneakers": 1, "running": 2, "chair": 3, "red": 4, "blue": 5}
+
+
+class FakeEmbedder:
+    model_version = "fake-model-d8"
+    dimensions = 8
+
+    def __init__(self) -> None:
+        self.fail = False
+        self.documents_embedded = 0
+
+    def embed(self, text: str) -> tuple[float, ...]:
+        if self.fail:
+            raise EmbeddingError("model server down")
+        vector = [0.0] * self.dimensions
+        for word in text.lower().split():
+            vector[_CONCEPTS.get(word, 6 + len(word) % 2)] += 1.0
+        norm = math.sqrt(sum(v * v for v in vector))
+        return tuple(v / norm for v in vector)
+
+    def embed_documents(self, texts: list[str]) -> list[tuple[float, ...]]:
+        self.documents_embedded += len(texts)
+        return [self.embed(text) for text in texts]
+
 
 class FakeCluster:
-    """Per-index documents; search matches any query word in the title, ranked by how many match."""
+    """Per-index documents; search matches any query word in the title, ranked by how many match. A ``knn`` query
+    ranks by cosine similarity, reported as Lucene does: (1 + cosine) / 2."""
 
     def __init__(self) -> None:
         self.indexes: dict[str, dict[str, dict]] = {}
+        self.mappings: dict[str, dict] = {}
         self.fail = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -29,7 +58,10 @@ class FakeCluster:
             return httpx.Response(200 if parts[0] in self.indexes else 404)
         if request.method == "PUT":
             self.indexes[parts[0]] = {}
+            self.mappings[parts[0]] = json.loads(request.content)["mappings"]
             return httpx.Response(200, json={"acknowledged": True})
+        if parts[-1] == "_mapping":
+            return httpx.Response(200, json={parts[0]: {"mappings": self.mappings[parts[0]]}})
         if request.method == "DELETE":
             found = self.indexes.get(parts[0], {}).pop(parts[2], None)
             return httpx.Response(200 if found is not None else 404, json={})
@@ -47,9 +79,18 @@ class FakeCluster:
             return httpx.Response(200, json={"count": len(self.indexes[parts[0]])})
         if parts[-1] == "_search":
             body = json.loads(request.content)
+            docs = self.indexes[parts[0]]
+            if "knn" in body["query"]:
+                vector = body["query"]["knn"]["embedding"]["vector"]
+                scored = sorted(
+                    ((sum(a * b for a, b in zip(vector, d["embedding"])), pid) for pid, d in docs.items()
+                     if "embedding" in d),
+                    key=lambda item: (-item[0], item[1]),
+                )
+                hits = [{"_id": pid, "_score": (1 + c) / 2, "_source": docs[pid]} for c, pid in scored]
+                return httpx.Response(200, json={"hits": {"hits": hits[: body["size"]]}})
             query = body["query"].get("multi_match") or body["query"]["bool"]["must"][0]["multi_match"]
             words = set(query["query"].lower().split())
-            docs = self.indexes[parts[0]]
             scored = sorted(
                 ((len(words & set(d["title"].lower().split())), pid) for pid, d in docs.items()),
                 key=lambda item: (-item[0], item[1]),
@@ -65,6 +106,15 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "store", SqliteAccountStore(tmp_path / "accounts.db"))
     monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(fake)))
     monkeypatch.setattr(catalog, "signup_enabled", True)
+    monkeypatch.setattr(catalog, "embedder", None)
+    monkeypatch.setattr(catalog, "_vector_indexes", {})
+    return fake
+
+
+@pytest.fixture
+def model(cluster, monkeypatch) -> FakeEmbedder:
+    fake = FakeEmbedder()
+    monkeypatch.setattr(catalog, "embedder", fake)
     return fake
 
 
@@ -92,7 +142,7 @@ def test_sign_up_load_search_and_delete(cluster, api) -> None:
     loaded = api.put("/v1/catalog/products", headers=key, json={"products": [
         _product("P1", "red running shoes"), _product("P2", "blue running shoes"), _product("P3", "office chair"),
     ]})
-    assert loaded.json() == {"received": 3, "accepted": 3, "failed": []}
+    assert loaded.json() == {"received": 3, "accepted": 3, "failed": [], "vectors": False}
     assert api.get("/v1/account", headers=key).json()["product_count"] == 3
 
     found = api.post("/v1/catalog/search", headers=key, json={"query": "running shoes"}).json()
@@ -154,3 +204,62 @@ def test_unconfigured_api_and_cluster_failures_return_503(cluster, api, monkeypa
     assert api.get("/v1/account", headers=key).status_code == 503
     monkeypatch.setattr(catalog, "store", None)
     assert api.get("/v1/account", headers=key).status_code == 503
+
+
+def test_with_a_model_products_are_embedded_and_search_is_hybrid(cluster, model, api) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    loaded = api.put("/v1/catalog/products", headers=key, json={"products": [
+        _product("P1", "red running shoes"), _product("P2", "grey sofa"), _product("P3", "office chair"),
+    ]}).json()
+    assert loaded["vectors"] is True and model.documents_embedded == 3
+    (index,) = cluster.indexes
+    assert all(len(doc["embedding"]) == 8 for doc in cluster.indexes[index].values())
+    assert cluster.mappings[index]["_meta"]["embedding_model_version"] == "fake-model-d8"
+
+    # No product has the word "couch"; the model still finds the sofa.
+    found = api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()
+    assert found["retrieval"] == "hybrid"
+    assert found["results"][0]["product_id"] == "P2"
+
+    # A keyword match that the model also agrees with comes first.
+    found = api.post("/v1/catalog/search", headers=key, json={"query": "running shoes"}).json()
+    assert found["results"][0]["product_id"] == "P1"
+
+
+def test_an_index_made_without_vectors_stays_lexical(cluster, api, monkeypatch) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    api.put("/v1/catalog/products", headers=key, json={"products": [_product("P1", "grey sofa")]})
+    model = FakeEmbedder()
+    monkeypatch.setattr(catalog, "embedder", model)
+
+    loaded = api.put("/v1/catalog/products", headers=key, json={"products": [_product("P2", "blue sofa")]}).json()
+    assert loaded["vectors"] is False and model.documents_embedded == 0
+    found = api.post("/v1/catalog/search", headers=key, json={"query": "sofa"}).json()
+    assert found["retrieval"] == "lexical" and len(found["results"]) == 2
+
+
+def test_an_index_for_another_model_stays_lexical(cluster, model, api, monkeypatch) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    api.put("/v1/catalog/products", headers=key, json={"products": [_product("P1", "grey sofa")]})
+    other = FakeEmbedder()
+    other.model_version = "other-model-d8"
+    monkeypatch.setattr(catalog, "embedder", other)
+
+    assert api.put("/v1/catalog/products", headers=key, json={"products": [_product("P2", "sofa")]}).json()["vectors"] is False
+    assert api.post("/v1/catalog/search", headers=key, json={"query": "sofa"}).json()["retrieval"] == "lexical"
+
+
+def test_query_embedding_failure_falls_back_to_keywords(cluster, model, api) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    api.put("/v1/catalog/products", headers=key, json={"products": [_product("P1", "grey sofa")]})
+    model.fail = True
+    found = api.post("/v1/catalog/search", headers=key, json={"query": "sofa"}).json()
+    assert found["retrieval"] == "lexical" and [r["product_id"] for r in found["results"]] == ["P1"]
+    assert found["error"] is None
+
+
+def test_document_embedding_failure_writes_nothing_and_returns_503(cluster, model, api) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    model.fail = True
+    assert api.put("/v1/catalog/products", headers=key, json={"products": [_product("P1", "sofa")]}).status_code == 503
+    assert all(not docs for docs in cluster.indexes.values())

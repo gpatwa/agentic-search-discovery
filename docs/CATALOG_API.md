@@ -22,10 +22,36 @@ are planned next and are not built yet.
 | `DELETE /v1/account/keys/{key_hint}` | Revokes the key whose last six characters are `key_hint` |
 | `PUT /v1/catalog/products` `{"products": [...]}` | Adds or replaces up to 1000 products by `product_id` |
 | `DELETE /v1/catalog/products/{product_id}` | Removes one product |
-| `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products |
+| `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
 
 Every route except sign-up needs an `X-API-Key` header. A product has `product_id`, `locale` and `title` (required),
 and `description`, `bullets`, `brand` and `color` (optional).
+
+## Hybrid search
+
+With an embedding model configured (`DISCOVERY_EMBEDDING_PROVIDER=local` or `azure_openai`), hybrid search is on by
+default (`DISCOVERY_FEATURE_HYBRID`), and customer catalogues use it:
+
+- The first load creates the account's index with a vector field for that model, recorded in the index's `_meta`.
+  Each product is embedded from its title (twice), brand, colour, bullets and description, in batches of 16.
+  `PUT /v1/catalog/products` answers `"vectors": true`.
+- Search embeds the query and takes the top 100 keyword results and the top 100 vector results (vector matches below
+  cosine 0.25 are dropped), then merges them by weighted reciprocal rank fusion (k = 60): weight 3 on the model, or 2
+  for Japanese and Chinese queries (`DISCOVERY_HYBRID_VECTOR_WEIGHT`, `DISCOVERY_HYBRID_VECTOR_WEIGHT_CJK`). These are
+  the weights and depth measured in [retrieval-benchmarks.md](research/retrieval-benchmarks.md); the cosine cut-off
+  (taken from experience search) and the keyword side's every-word-first rule were not part of that benchmark, so the
+  combination has not been scored on a judged set. The response says
+  `"retrieval": "hybrid"`, `score` is the fused score, and `total_matches` counts the fused list, so pages past it
+  are empty.
+- A product with none of the query's words can still be found by meaning (for example "couch" finds a sofa).
+
+It falls back to keyword search, saying `"retrieval": "lexical"`:
+
+- when the query cannot be embedded (for example the model server is down); the search still answers;
+- for an index created before a model was configured, or for a different model. Vectors from different models are not
+  comparable, and there is no re-index route yet.
+
+If products cannot be embedded during a load, nothing from that batch is written and the route answers 503.
 
 ## Isolation and keys
 
@@ -39,7 +65,6 @@ and `description`, `bullets`, `brand` and `color` (optional).
 These are tracked in [BACKLOG.md](BACKLOG.md).
 
 - No rate limiting, abuse controls or email verification on sign-up. Keep sign-up off anywhere public.
-- Search is lexical (BM25) only, like `/v1/products/search`. Hybrid search with the embedding model is not wired in
-  for customer catalogues.
+- No re-index route: an index created without vectors, or for another model, stays keyword-only.
 - SQLite suits one API process. Several processes or hosts need the Postgres store the `AccountStore` protocol allows.
 - No account deletion and no per-account quotas.

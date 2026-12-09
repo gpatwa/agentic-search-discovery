@@ -35,3 +35,11 @@ def test_text_without_tokens_is_rejected() -> None:
 def test_dimensions_are_bounded() -> None:
     with pytest.raises(ValueError):
         HashingEmbedder(4)
+
+
+def test_embed_documents_returns_none_for_text_with_no_words() -> None:
+    from app.embedding import HashingEmbedder
+
+    embedder = HashingEmbedder(16)
+    first, empty = embedder.embed_documents(["red shoes", "!!!"])
+    assert first == embedder.embed("red shoes") and empty is None
