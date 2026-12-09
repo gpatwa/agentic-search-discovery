@@ -2,8 +2,9 @@
 
 Products are a separate record type from experiences, so they get their own index and never touch the
 experience catalog's mapping, aliases or retrieval. The index is derived: it can always be rebuilt from a
-verified subset directory, and ``reconcile`` compares its document count to the subset manifest. Lexical
-retrieval only; the hashing embedder is not used here.
+verified subset directory, and ``reconcile`` compares its document count to the subset manifest. Retrieval is
+lexical unless the index was created with an ``EmbeddingSpec``: then each product also stores a model vector and
+``hybrid_search_page`` fuses keyword and vector results by weighted reciprocal rank fusion.
 
 Run: ``python -m app.opensearch.products load --subset DIR [--index NAME]`` with DISCOVERY_OPENSEARCH_URL set.
 """
@@ -14,7 +15,7 @@ import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from app.config import settings_from_env
 from app.ingest import IngestError, ProductRecord, verify_subset
@@ -27,12 +28,44 @@ BATCH_SIZE = 500
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
 
 
-def product_mapping() -> dict[str, object]:
+@dataclass(frozen=True)
+class EmbeddingSpec:
+    """The model whose vectors an index holds. Vectors from different models are not comparable."""
+
+    model_version: str
+    dimensions: int
+
+
+def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]:
     """Strict mapping: an unexpected field is rejected rather than silently indexed."""
     text = {"type": "text", "analyzer": "product_text"}
+    index_settings: dict[str, object] = {"number_of_shards": 1, "number_of_replicas": 0}
+    meta: dict[str, object] = {"mapping_version": PRODUCT_MAPPING_VERSION}
+    properties: dict[str, object] = {
+        "product_id": {"type": "keyword"},
+        "locale": {"type": "keyword"},
+        "title": text,
+        "description": text,
+        "bullets": text,
+        "brand": {"type": "text", "analyzer": "product_text", "fields": {"raw": {"type": "keyword", "ignore_above": 255}}},
+        "color": text,
+    }
+    if embedding is not None:
+        index_settings["knn"] = True
+        meta["embedding_model_version"] = embedding.model_version
+        properties["embedding"] = {
+            "type": "knn_vector",
+            "dimension": embedding.dimensions,
+            "method": {
+                "name": "hnsw",
+                "space_type": "cosinesimil",
+                "engine": "lucene",
+                "parameters": {"ef_construction": 128, "m": 16},
+            },
+        }
     return {
         "settings": {
-            "index": {"number_of_shards": 1, "number_of_replicas": 0},
+            "index": index_settings,
             "analysis": {
                 "analyzer": {
                     "product_text": {
@@ -43,19 +76,7 @@ def product_mapping() -> dict[str, object]:
                 }
             },
         },
-        "mappings": {
-            "dynamic": "strict",
-            "_meta": {"mapping_version": PRODUCT_MAPPING_VERSION},
-            "properties": {
-                "product_id": {"type": "keyword"},
-                "locale": {"type": "keyword"},
-                "title": text,
-                "description": text,
-                "bullets": text,
-                "brand": {"type": "text", "analyzer": "product_text", "fields": {"raw": {"type": "keyword", "ignore_above": 255}}},
-                "color": text,
-            },
-        },
+        "mappings": {"dynamic": "strict", "_meta": meta, "properties": properties},
     }
 
 
@@ -76,26 +97,64 @@ class Reconciliation:
         return self.expected == self.indexed
 
 
-def ensure_product_index(client: OpenSearchClient, name: str = DEFAULT_PRODUCT_INDEX) -> str:
+def ensure_product_index(
+    client: OpenSearchClient, name: str = DEFAULT_PRODUCT_INDEX, embedding: EmbeddingSpec | None = None
+) -> str:
+    """Create the index if it is missing. An existing index keeps its mapping, with or without vectors."""
     if not client.index_exists(name):
-        client.create_index(name, product_mapping())
+        client.create_index(name, product_mapping(embedding))
     return name
 
 
+def index_embedding(client: OpenSearchClient, name: str) -> EmbeddingSpec | None:
+    """The model an existing index holds vectors for, or None for a lexical-only index."""
+    mappings = next(iter(client.get_mapping(name).values()), {}).get("mappings", {})
+    model = mappings.get("_meta", {}).get("embedding_model_version")
+    dimension = mappings.get("properties", {}).get("embedding", {}).get("dimension")
+    if not isinstance(model, str) or not isinstance(dimension, int):
+        return None
+    return EmbeddingSpec(model_version=model, dimensions=dimension)
+
+
+def product_document_text(record: ProductRecord) -> str:
+    """The text a product is embedded from: the title counted twice, as in the fusion benchmarks."""
+    return " ".join(
+        part for part in (record.title, record.title, record.brand, record.color, record.bullets, record.description)
+        if part
+    )
+
+
+DocumentEmbedder = Callable[[list[str]], Sequence["tuple[float, ...] | None"]]
+
+
 def load_products(
-    client: OpenSearchClient, records: Iterable[ProductRecord], index: str = DEFAULT_PRODUCT_INDEX
+    client: OpenSearchClient,
+    records: Iterable[ProductRecord],
+    index: str = DEFAULT_PRODUCT_INDEX,
+    *,
+    embed: DocumentEmbedder | None = None,
 ) -> LoadEvidence:
-    """Upsert products by ``product_id`` in batches; re-running with the same records changes nothing."""
+    """Upsert products by ``product_id`` in batches; re-running with the same records changes nothing.
+
+    With ``embed`` each product also gets a vector, so the index must have been created with an ``EmbeddingSpec``
+    for the same model. An embedding failure raises before that batch is written.
+    """
     ensure_product_index(client, index)
     received = accepted = 0
     failed: list[str] = []
-    batch: list[tuple[str, dict[str, object]]] = []
+    batch: list[ProductRecord] = []
 
     def flush() -> None:
         nonlocal accepted
         if not batch:
             return
-        for (document_id, _), status in zip(batch, client.bulk(index, batch)):
+        documents: list[tuple[str, dict[str, object]]] = [(r.product_id, r.model_dump(mode="json")) for r in batch]
+        if embed is not None:
+            vectors = embed([product_document_text(r) for r in batch])
+            for (_, document), vector in zip(documents, vectors, strict=True):
+                if vector is not None:
+                    document["embedding"] = list(vector)
+        for (document_id, _), status in zip(documents, client.bulk(index, documents)):
             if status in (200, 201):
                 accepted += 1
             else:
@@ -104,7 +163,7 @@ def load_products(
 
     for record in records:
         received += 1
-        batch.append((record.product_id, record.model_dump(mode="json")))
+        batch.append(record)
         if len(batch) >= BATCH_SIZE:
             flush()
     flush()
@@ -152,15 +211,70 @@ class ProductPage:
     total: int
     hits: tuple[ProductHit, ...]
     match: str = "all"  # "all": every word matched; "any": nothing matched them all, so any single word counts
+    retrieval: str = "lexical"  # "hybrid": keyword and vector results fused
 
 
 MAX_WINDOW = 1000  # deepest result position a caller can page to; keeps from+size far below OpenSearch's limit
 SNIPPET_CHARS = 240
+HYBRID_DEPTH = 100  # results each side contributes to fusion, as in scripts/fusion_weight_benchmark.py
+RRF_K = 60
+# Lucene reports cosine similarity as (1 + cosine) / 2; below this (cosine 0.25) a vector match is treated as noise,
+# the same cut-off experience search uses (app/routes/search.py).
+MIN_VECTOR_SCORE = 0.625
+_DISPLAY_FIELDS = ["title", "brand", "color", "bullets", "description"]
 
 
 def _snippet(source: dict[str, object]) -> str:
     text = str(source.get("bullets") or source.get("description") or "").strip()
     return text if len(text) <= SNIPPET_CHARS else text[: SNIPPET_CHARS - 1].rstrip() + "…"
+
+
+def _hit(hit: dict[str, Any], score: float) -> ProductHit:
+    source = hit.get("_source", {})
+    return ProductHit(
+        product_id=str(hit["_id"]),
+        title=str(source.get("title", "")),
+        brand=str(source.get("brand", "")),
+        color=str(source.get("color", "")),
+        snippet=_snippet(source),
+        score=score,
+    )
+
+
+def _locale_filter(query: dict[str, object], locale: str | None) -> dict[str, object]:
+    return {"bool": {"must": [query], "filter": [{"term": {"locale": locale}}]}} if locale else query
+
+
+def _lexical(
+    client: OpenSearchClient, text: str, *, offset: int, size: int, locale: str | None, index: str
+) -> tuple[int, list[dict[str, Any]], str]:
+    """Every word must match; widen to any word only when no product has them all. Returns total, hits, match.
+
+    ``total`` counts all pages, so an out-of-range page of a strict result still counts as a strict match and does
+    not widen.
+    """
+
+    def run(operator: str) -> tuple[int, list[dict[str, Any]]]:
+        match = {
+            "multi_match": {"query": text, "fields": list(SEARCH_FIELDS), "type": "best_fields", "operator": operator}
+        }
+        body: dict[str, object] = {
+            "from": offset,
+            "size": size,
+            "track_total_hits": True,
+            "_source": _DISPLAY_FIELDS,
+            "query": _locale_filter(match, locale),
+            "sort": ["_score", {"product_id": "asc"}],
+        }
+        result = client.search(index, body).get("hits", {})
+        total = result.get("total", 0)
+        return int(total.get("value", 0) if isinstance(total, dict) else total), list(result.get("hits", []))
+
+    total, hits = run("and")
+    if total > 0 or len(text.split()) < 2:
+        return total, hits, "all"
+    total, hits = run("or")
+    return total, hits, "any"
 
 
 def search_page(
@@ -177,41 +291,57 @@ def search_page(
     offset = (page - 1) * page_size
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=())
+    total, hits, match = _lexical(client, text, offset=offset, size=page_size, locale=locale, index=index)
+    return ProductPage(
+        total=total, hits=tuple(_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits), match=match
+    )
 
-    def run(operator: str) -> ProductPage:
-        match = {
-            "multi_match": {"query": text, "fields": list(SEARCH_FIELDS), "type": "best_fields", "operator": operator}
-        }
-        body: dict[str, object] = {
-            "from": offset,
-            "size": page_size,
-            "track_total_hits": True,
-            "_source": ["title", "brand", "color", "bullets", "description"],
-            "query": {"bool": {"must": [match], "filter": [{"term": {"locale": locale}}]}} if locale else match,
-            "sort": ["_score", {"product_id": "asc"}],
-        }
-        result = client.search(index, body).get("hits", {})
-        total = result.get("total", 0)
-        total = int(total.get("value", 0) if isinstance(total, dict) else total)
-        hits = tuple(
-            ProductHit(
-                product_id=str(hit["_id"]),
-                title=str(hit.get("_source", {}).get("title", "")),
-                brand=str(hit.get("_source", {}).get("brand", "")),
-                color=str(hit.get("_source", {}).get("color", "")),
-                snippet=_snippet(hit.get("_source", {})),
-                score=float(hit.get("_score") or 0.0),
-            )
-            for hit in result.get("hits", [])
-        )
-        return ProductPage(total=total, hits=hits, match="all" if operator == "and" else "any")
 
-    strict = run("and")
-    # Widen only when no product has every word. ``total`` counts all pages, so an out-of-range page of a
-    # strict result still counts as a strict match and does not widen.
-    if strict.total > 0 or len(text.split()) < 2:
-        return strict
-    return run("or")
+def hybrid_search_page(
+    client: OpenSearchClient,
+    query: str,
+    vector: Sequence[float],
+    *,
+    vector_weight: float,
+    page: int = 1,
+    page_size: int = 10,
+    locale: str | None = None,
+    index: str = DEFAULT_PRODUCT_INDEX,
+) -> ProductPage:
+    """Keyword and vector results fused by weighted reciprocal rank fusion, then paged.
+
+    Each side contributes its top ``HYBRID_DEPTH``, so ``total`` counts the fused list (at most twice that) and pages
+    past it are empty. A product found only by the vector side still ranks: that is how a query finds products that
+    share its meaning but not its words. The score is the fused score, not a BM25 score.
+    """
+    text = query.strip()
+    offset = (page - 1) * page_size
+    if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
+        return ProductPage(total=0, hits=(), retrieval="hybrid")
+    _, lexical, match = _lexical(client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index)
+    knn: dict[str, object] = {"vector": list(vector), "k": HYBRID_DEPTH}
+    if locale:
+        # Filtering inside the ANN request keeps the neighbours in the locale rather than trimming them afterwards.
+        knn["filter"] = {"term": {"locale": locale}}
+    body = {"size": HYBRID_DEPTH, "_source": _DISPLAY_FIELDS, "query": {"knn": {"embedding": knn}}}
+    dense = [
+        hit for hit in client.search(index, body).get("hits", {}).get("hits", [])
+        if float(hit.get("_score") or 0.0) >= MIN_VECTOR_SCORE
+    ]
+    scores: dict[str, float] = {}
+    sources: dict[str, dict[str, Any]] = {}
+    for weight, hits in ((1.0, lexical), (vector_weight, dense)):
+        for rank, hit in enumerate(hits, start=1):
+            product_id = str(hit["_id"])
+            scores[product_id] = scores.get(product_id, 0.0) + weight / (RRF_K + rank)
+            sources.setdefault(product_id, hit)
+    fused = sorted(scores, key=lambda product_id: (-scores[product_id], product_id))
+    return ProductPage(
+        total=len(fused),
+        hits=tuple(_hit(sources[pid], round(scores[pid], 8)) for pid in fused[offset : offset + page_size]),
+        match=match,
+        retrieval="hybrid",
+    )
 
 
 def read_subset_records(subset_dir: Path) -> tuple[list[ProductRecord], int]:

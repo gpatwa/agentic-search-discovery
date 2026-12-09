@@ -44,6 +44,10 @@ class HashingEmbedder:
         bucket = int.from_bytes(digest[:6], "big") % self.dimensions
         vector[bucket] += weight if digest[6] & 1 else -weight
 
+    def embed_documents(self, texts: list[str] | tuple[str, ...]) -> list[tuple[float, ...] | None]:
+        """None for a text with no word characters, which this embedder cannot place."""
+        return [self.embed(text) if _TOKEN.search(text) else None for text in texts]
+
     def embed_document(self, title: str, description: str, tags: tuple[str, ...]) -> tuple[float, ...]:
         """Embed catalog fields with the title counted twice, mirroring the lexical title weight."""
         return self.embed(" ".join((title, title, description, *tags)))

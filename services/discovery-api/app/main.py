@@ -63,6 +63,7 @@ def create_app() -> FastAPI:
         )
         products.service = products.OpenSearchProductService(client)
         catalog.client = client
+        catalog.embedder = embedder if settings.features.hybrid else None
         search.service = OpenSearchSearchService(
             OpenSearchRetriever(client),
             documents,
@@ -79,6 +80,7 @@ def create_app() -> FastAPI:
     else:
         products.service = products.UnconfiguredProductService()
         catalog.client = None
+        catalog.embedder = None
         search.service = search.LocalSearchService(
             documents, users, embedder=embedder, features=settings.features, intent_adapter=intent_observer,
             vector_weight=settings.hybrid_vector_weight,
@@ -87,6 +89,8 @@ def create_app() -> FastAPI:
     home.service = home.LocalHomeService(experiences, users)
     catalog.store = SqliteAccountStore(settings.accounts_db_path) if settings.accounts_db_path else None
     catalog.signup_enabled = settings.signup_enabled
+    catalog.vector_weight = settings.hybrid_vector_weight
+    catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
 
     application = FastAPI(title="Compass Discovery API", version="0.1.0")
     application.state.intent_observer = intent_observer

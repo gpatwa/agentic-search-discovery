@@ -137,3 +137,12 @@ def test_environment_variables_configure_the_provider() -> None:
     embedder = create_embedder(settings)
     assert embedder.model_version == "local-other-model-d768"
     assert settings.embedding_query_prefix == ""
+
+
+def test_embed_documents_batches_with_the_document_prefix_and_skips_the_query_cache() -> None:
+    fake = Fake()
+    embedder = _embedder(fake, document_prefix="doc: ", cache_size=4)
+    vectors = embedder.embed_documents([f"product {i}" for i in range(40)])
+    assert len(vectors) == 40
+    assert [len(json.loads(r.content)["input"]) for r in fake.requests] == [16, 16, 8]
+    assert all(t.startswith("doc: ") for r in fake.requests for t in json.loads(r.content)["input"])

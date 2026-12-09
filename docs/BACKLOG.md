@@ -12,8 +12,8 @@ remove it when the pull request that delivers it merges.
     issue `dsk_` keys only to a signed-in user.
   - Rate limiting from a library such as `slowapi` for FastAPI, or at the edge (Azure API Management, or a Front Door
     WAF rule).
-- **Hybrid search for customer catalogues:** `/v1/catalog/search` is lexical (BM25) only. Wire in the embedding model
-  and weighted RRF fusion, as product search does.
+- **Re-index a catalogue:** rebuild an account's index with vectors for the current model, for indexes created
+  before a model was configured or after the model changes. Until then they stay keyword-only.
 - **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation
   of the `AccountStore` protocol.
 - **Account deletion:** remove an account, its keys and its product index.

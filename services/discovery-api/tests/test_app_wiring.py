@@ -78,10 +78,12 @@ def test_demo_catalog_is_deterministic_fictional_and_skips_unindexable_records()
 
 def test_app_starts_with_a_local_embedding_model_and_keeps_its_fallback_lexical(monkeypatch) -> None:
     """Regression: the 768-dimension model was handed to the 384-dimension in-memory fallback and startup failed."""
-    from app.routes import home, products, search
+    from app.routes import catalog, home, products, search
 
     for module in (home, products, search):  # create_app replaces these; put them back after the test
         monkeypatch.setattr(module, "service", module.service)
+    for name in ("store", "client", "signup_enabled", "embedder", "vector_weight", "cjk_vector_weight"):
+        monkeypatch.setattr(catalog, name, getattr(catalog, name))
     for name, value in {
         "DISCOVERY_NO_MODEL": "false",
         "DISCOVERY_SEARCH_BACKEND": "opensearch",
@@ -96,6 +98,11 @@ def test_app_starts_with_a_local_embedding_model_and_keeps_its_fallback_lexical(
     assert search.service._embedder is None
     assert search.service._remote_embedder.dimensions == 768
     assert search.service._features.hybrid is True
+    assert catalog.embedder is not None and catalog.embedder.dimensions == 768  # customer catalogues are hybrid too
+
+    monkeypatch.setenv("DISCOVERY_FEATURE_HYBRID", "false")
+    create_app()
+    assert catalog.embedder is None
 
 
 def test_catalogue_api_is_mounted_but_off_without_a_database(monkeypatch, tmp_path) -> None:
@@ -103,7 +110,7 @@ def test_catalogue_api_is_mounted_but_off_without_a_database(monkeypatch, tmp_pa
 
     for module in (search, products, home):
         monkeypatch.setattr(module, "service", module.service)
-    for name in ("store", "client", "signup_enabled"):
+    for name in ("store", "client", "signup_enabled", "embedder", "vector_weight", "cjk_vector_weight"):
         monkeypatch.setattr(catalog, name, getattr(catalog, name))
     monkeypatch.delenv("DISCOVERY_ACCOUNTS_DB", raising=False)
     client = TestClient(create_app())
