@@ -207,8 +207,57 @@ events (such as clicks) can refer to it.
   later. Field names follow OpenSearch User Behavior Insights where they overlap (`query_id`, `user_query`,
   `query_response_hit_ids`) so the log can be exported in that shape.
 
-The zero-result list is the input for the next steps: synonyms, and offline LLM rewrites used only when a query finds
-nothing.
+`GET /v1/analytics/summary` also reports `rescued_searches`: first-page searches answered by an approved rewrite (see
+below). A rescued search is logged with its final counts, so it leaves the zero-result list; the log keeps the rewrite
+in `rewritten_query`.
+
+The zero-result list is the input for synonyms and for the rewrites below.
+
+## Zero-result rewrites
+
+For a query that finds nothing, an approved rewrite is searched instead. **No model runs at query time.** The flow:
+
+1. Shoppers search; queries that found nothing are in the search log.
+2. An offline job asks a model for alternative wordings of those queries, checks each against the account's catalogue
+   (it must return at least one product) and stores the survivors as `suggested`.
+3. A person reviews them and approves or rejects each one. Only `approved` rewrites ever affect search.
+4. When a search returns no matches and its query has an approved rewrite, the same search runs again with the rewrite
+   (same filters, locale and paging, with the account's synonyms and rules for the rewrite text). The response carries
+   `rewritten_query`, and results are for that text. The rewrite is tried once; if it finds nothing either, the original
+   empty answer is returned. A query that finds results is never rewritten, and `/v1/merchandising/preview` applies
+   rewrites only in its `with_merchandising` half.
+
+Rewrites are matched on the normalised query (see Search analytics). Several approved rewrites for one query: the one
+that returned the most products when checked wins, then the newest. An account holds up to 2000.
+
+Routes (`X-API-Key`):
+
+- `GET /v1/merchandising/rewrites?status=suggested|approved|rejected`: `{"rewrites": [...]}` with the query, rewrite,
+  `status`, `source` (`manual` or `llm:<provider>`), `products_found` and up to 3 `sample_product_ids`.
+- `POST /v1/merchandising/rewrites` with `{"query", "rewrite"}`: adds one by hand. It is searched against the catalogue
+  first (422 if it finds nothing), then stored as `approved` with source `manual`. 409 for a duplicate or past the limit.
+- `POST /v1/merchandising/rewrites/{id}/approve` and `/reject`: 404 if the rewrite is not the account's. A rejected
+  rewrite is kept, so the job does not suggest that query again.
+- `DELETE /v1/merchandising/rewrites/{id}`: 204, or 404.
+
+The suggestion job is a command, not a route; nothing over HTTP can start a model call. Run it from the service
+directory with the same environment as the API (`DISCOVERY_ACCOUNTS_DB`, OpenSearch and embedding settings):
+
+```bash
+# No model: the scripted provider proposes the texts you give it, to try the flow end to end.
+PYTHONPATH=. python3 -m app.merchandising.suggest --account-id ACCOUNT --provider scripted --scripted-rewrite sofa
+
+# Live models send query text to the provider and need --confirm-live.
+PYTHONPATH=. python3 -m app.merchandising.suggest --account-id ACCOUNT --provider claude_cli --model haiku --confirm-live
+PYTHONPATH=. python3 -m app.merchandising.suggest --account-id ACCOUNT --provider azure_openai_chat --confirm-live
+```
+
+`--days` (default 30) and `--limit` (default 50) pick the zero-result queries; `--max-per-query` (default 3) caps the
+candidates tried for each. Queries that already have a rewrite in any status, and queries that now find products, are
+skipped. A model failure for one query is counted and skipped without stopping the run, and the query text is not
+printed with it. The job prints a JSON report: `queries_seen`, `skipped_existing`, `skipped_now_found`,
+`provider_failures`, `candidates`, `suggested` and `search_failures`. `azure_openai_chat` uses the existing
+`DISCOVERY_INTENT_PROVIDER=azure_openai_chat` settings.
 
 ## Isolation and keys
 

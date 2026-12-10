@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS query_log (
     retrieval TEXT NOT NULL,
     match TEXT NOT NULL,
     query_response_hit_ids TEXT NOT NULL,
-    latency_ms REAL NOT NULL
+    latency_ms REAL NOT NULL,
+    rewritten_query TEXT
 );
 CREATE INDEX IF NOT EXISTS query_log_account_time ON query_log(account_id, timestamp);
 """
@@ -68,6 +69,7 @@ class SearchEvent:
     hit_ids: tuple[str, ...] = ()
     query_id: str = field(default_factory=new_query_id)
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    rewritten_query: str | None = None  # the approved rewrite that was searched instead, when the query found nothing
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,7 @@ class Summary:
     keyword_only_searches: int  # searches that ran without the model (none configured, old index, or model down)
     latency_p50_ms: float | None
     latency_p95_ms: float | None
+    rescued_searches: int = 0  # searches answered by an approved rewrite after the query itself found nothing
 
     @property
     def zero_result_rate(self) -> float:
@@ -112,6 +115,9 @@ class SqliteQueryLog:
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode = WAL")  # searches write while reports read
         self._db.executescript(_SCHEMA)
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(query_log)")}
+        if "rewritten_query" not in columns:  # a log created before rewrites existed
+            self._db.execute("ALTER TABLE query_log ADD COLUMN rewritten_query TEXT")
         self._lock = threading.Lock()
         self._retention = timedelta(days=retention_days)
         self._writes = 0
@@ -123,11 +129,11 @@ class SqliteQueryLog:
     def record(self, event: SearchEvent) -> None:
         with self._lock:
             self._db.execute(
-                "INSERT INTO query_log VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO query_log VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     event.query_id, event.account_id, _iso(event.timestamp), normalize_query(event.user_query),
                     event.locale, event.page, event.total_matches, event.result_count, event.retrieval, event.match,
-                    json.dumps(list(event.hit_ids[:MAX_HIT_IDS])), round(event.latency_ms, 2),
+                    json.dumps(list(event.hit_ids[:MAX_HIT_IDS])), round(event.latency_ms, 2), event.rewritten_query,
                 ),
             )
             self._writes += 1
@@ -139,16 +145,16 @@ class SqliteQueryLog:
         where = "account_id = ? AND timestamp >= ? AND page = 1"
         args = (account_id, _iso(since))
         with self._lock:
-            searches, unique, zero, keyword = self._db.execute(
+            searches, unique, zero, keyword, rescued = self._db.execute(
                 f"SELECT COUNT(*), COUNT(DISTINCT user_query), COALESCE(SUM(total_matches = 0), 0), "
-                f"COALESCE(SUM(retrieval = 'lexical'), 0) FROM query_log WHERE {where}",
+                f"COALESCE(SUM(retrieval = 'lexical'), 0), COALESCE(SUM(rewritten_query IS NOT NULL), 0) FROM query_log WHERE {where}",
                 args,
             ).fetchone()
             p50 = self._percentile(where, args, searches, 0.50)
             p95 = self._percentile(where, args, searches, 0.95)
         return Summary(
             searches=searches, unique_queries=unique, zero_result_searches=zero, keyword_only_searches=keyword,
-            latency_p50_ms=p50, latency_p95_ms=p95,
+            latency_p50_ms=p50, latency_p95_ms=p95, rescued_searches=rescued,
         )
 
     def _percentile(self, where: str, args: tuple[str, str], count: int, q: float) -> float | None:

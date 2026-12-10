@@ -126,6 +126,11 @@ class ProductSearchResponse(BaseModel):
     query_id: str | None = Field(default=None, description="Set when the search was logged for analytics.")
     applied_rules: tuple[str, ...] = Field(default=(), description="IDs of merchandising rules that matched.")
     expanded_queries: tuple[str, ...] = Field(default=(), description="Synonym rewrites searched with the query.")
+    rewritten_query: str | None = Field(
+        default=None,
+        description="Set when the query found nothing and a person-approved rewrite was searched instead; "
+        "the results are for this text.",
+    )
     error: ProductSearchError | None = None
 
 
