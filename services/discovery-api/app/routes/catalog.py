@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,6 +42,7 @@ from app.accounts import (
     RebuildStore,
     new_holder,
 )
+from app.accounts.deletion import AccountBusy, delete_account
 from app.accounts.store import product_index_for
 from app.analytics import QueryCount, QueryLog, SearchEvent
 from app.embedding.azure_openai import EmbeddingError
@@ -80,6 +81,7 @@ client: OpenSearchClient | None = None
 signup_mode: str = "off"  # off, open or verified (see docs/CATALOG_API.md)
 signup_verifier: SignupIdentityVerifier | None = None
 query_log: QueryLog | None = None
+accounts_db_path: str | None = None  # the SQLite file account deletion purges rows from
 rebuilds: RebuildStore | None = None  # rebuild jobs and the account lease; set with the runner
 rebuild_runner: RebuildRunner | None = None
 merchandising: MerchandisingStore | None = None
@@ -315,6 +317,52 @@ def create_key(request: Request, account: Account = Depends(require_account)) ->
     return KeyResponse(account_id=account.account_id, name=account.name, api_key=created.api_key, key_hint=created.key_hint)
 
 
+class DeleteAccountRequest(_Model):
+    confirm: str
+
+
+class DeleteAccountResponse(_Model):
+    account_id: str
+    deleted_indexes: int
+    deleted_rows: dict[str, int]
+
+
+@router.delete("/v1/account", response_model=DeleteAccountResponse)
+def delete_account_route(
+    body: DeleteAccountRequest | None = Body(default=None), account: Account = Depends(require_account)
+) -> DeleteAccountResponse | JSONResponse:
+    """Permanently delete the account: its products, rules, synonyms, rewrites, query log, keys and the account itself.
+    The body must repeat the account ID. Not undoable."""
+    if body is None or body.confirm != account.account_id:
+        raise HTTPException(status_code=422, detail="confirm must equal the account ID")
+    if rebuilds is None or accounts_db_path is None:
+        raise HTTPException(status_code=503, detail="Account deletion is not configured.")
+    try:
+        with _account_locks[account.account_id]:
+            report = delete_account(
+                account.account_id, db_path=accounts_db_path, client=_client(), leases=rebuilds,
+                lease_seconds=WRITE_LEASE_SECONDS,
+            )
+    except AccountBusy as busy:
+        headers = {"Retry-After": "5"}
+        if busy.job is not None:
+            headers["X-Rebuild-Job"] = busy.job.job_id
+        raise HTTPException(
+            status_code=409, detail="The account is busy (a rebuild, write or deletion is running); retry.",
+            headers=headers,
+        ) from None
+    except OpenSearchError as exc:
+        raise _unavailable(exc) from None
+    index = account.product_index
+    _index_specs.pop(index, None)
+    _attribute_types.pop(index, None)
+    _cached_swap.pop(index, None)
+    _account_locks.pop(account.account_id, None)
+    return DeleteAccountResponse(
+        account_id=report.account_id, deleted_indexes=len(report.indexes), deleted_rows=report.rows
+    )
+
+
 @router.delete("/v1/account/keys/{key_hint}", status_code=204)
 def revoke_key(key_hint: str, account: Account = Depends(require_account)) -> Response:
     if not _store().revoke_key(account.account_id, key_hint):
@@ -325,7 +373,7 @@ def revoke_key(key_hint: str, account: Account = Depends(require_account)) -> Re
 def run_rebuild(job: RebuildJob, progress: Progress) -> RebuildResult | None:
     """The work of a rebuild job, run by ``RebuildRunner`` with the account lease held. Errors fail the job."""
     wanted = _spec(job.vector_profile)  # type: ignore[arg-type]
-    if wanted is None:
+    if wanted is None or _store().get(job.account_id) is None:  # no model, or the account was deleted meanwhile
         return None
     index = product_index_for(job.account_id)
     try:
@@ -360,6 +408,8 @@ def _start_rebuild(account: Account, response: Response) -> ReindexResponse | JS
         job = _runner().submit(account.account_id, account.vector_profile)
     except RebuildActive as active:
         return _rebuild_conflict(active.job)
+    except LookupError:  # deleted since this request authenticated
+        raise HTTPException(status_code=401, detail="A valid X-API-Key header is required.") from None
     response.status_code = 202
     return ReindexResponse(vector_profile=account.vector_profile, job=_job_response(job))
 
@@ -465,6 +515,9 @@ def _write_lease(account_id: str) -> Iterator[None]:
         time.sleep(WRITE_POLL_SECONDS)
         waited += WRITE_POLL_SECONDS
     try:
+        # The wait may have spanned a deletion of this account: writing now would recreate its index.
+        if _store().get(account_id) is None:
+            raise HTTPException(status_code=401, detail="A valid X-API-Key header is required.")
         yield
     finally:
         leases.release(account_id, holder)

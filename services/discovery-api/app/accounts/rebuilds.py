@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
-LeasePurpose = Literal["rebuild", "write"]
+LeasePurpose = Literal["rebuild", "write", "delete"]
 
 KEEP_JOBS_PER_ACCOUNT = 50
 INTERRUPTED = "interrupted"
@@ -184,7 +184,8 @@ class SqliteRebuildStore:
                 (account_id, account_id, KEEP_JOBS_PER_ACCOUNT),
             )
         created = self.get(account_id, job_id)
-        assert created is not None
+        if created is None:  # the insert was dropped: the account was deleted (see accounts.deletion)
+            raise LookupError(f"account {account_id} no longer exists")
         return created
 
     def get(self, account_id: str, job_id: str) -> RebuildJob | None:

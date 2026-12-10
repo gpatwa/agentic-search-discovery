@@ -28,6 +28,7 @@ are planned next and are not built yet.
 |---|---|
 | `POST /v1/accounts` `{"name", "vector_profile"?}` | Creates an account and returns its first API key. The key is shown once. `vector_profile` defaults to `accurate` |
 | `GET /v1/account` | Account name, ID and product count, the index state, and `rebuild_in_progress` |
+| `DELETE /v1/account` `{"confirm": "<account_id>"}` | Permanently deletes the account and its data (see Deleting an account) |
 | `POST /v1/account/keys` | Adds a key (for rotation) |
 | `DELETE /v1/account/keys/{key_hint}` | Revokes the key whose last six characters are `key_hint` |
 | `PUT /v1/catalog/products` `{"products": [...]}` | Adds or replaces up to 1000 products by `product_id` |
@@ -343,6 +344,42 @@ printed with it. The job prints a JSON report: `queries_seen`, `skipped_existing
 `provider_failures`, `candidates`, `suggested` and `search_failures`. `azure_openai_chat` uses the existing
 `DISCOVERY_INTENT_PROVIDER=azure_openai_chat` settings.
 
+## Deleting an account
+
+`DELETE /v1/account` with body `{"confirm": "<account_id>"}` deletes the account for good. A missing body or a wrong ID
+is 422 and nothing is touched. Success is 200 with `account_id`, `deleted_indexes` and `deleted_rows` (rows per table).
+Afterwards every key answers 401 and the sign-in that owned the account can sign up again.
+
+**Removed:** the account's OpenSearch index (the alias target, an old plain index of the same name, and any orphaned
+`<alias>-<20 digits>` index left by a killed rebuild), and every SQLite row with that `account_id`: the account, keys,
+rebuild jobs and lease, merchandising rules, synonyms, rewrites and the search log. The table list is read from the
+database, so tables added later are covered. Indexes are deleted by exact name, never by wildcard.
+
+**Order, and why a retry is safe:** the account lease is taken first (purpose `delete`), then the indexes are deleted,
+then the rows are purged in one transaction. If OpenSearch fails the answer is 503 and nothing in SQLite has changed, so
+the key still works and the same request can be repeated. An index that is already gone is not an error.
+
+**409** (with `Retry-After: 5`) when a rebuild is queued or running (the job is in `X-Rebuild-Job`) or another load, delete or
+deletion holds the account. Loads and deletes that arrive during a deletion also get 409.
+
+**Requests in flight.** A request that authenticated just before the deletion cannot leave data behind: a load or
+delete that waited for the lease re-checks the account and answers 401 rather than recreate the index, and SQLite
+triggers on every account table (except `accounts`, `api_keys`, which has a foreign key, and `account_leases`) drop any
+insert for an account that no longer exists, such as a search being logged or a rule being saved.
+
+**Operator command**, for an account whose key is lost, or to sweep leftovers (repeating it is safe; an unknown ID
+still removes orphaned indexes and stray rows and reports `account_row_found: false`):
+
+```bash
+python -m app.accounts.delete --account-id acct-... --confirm
+```
+
+It reads the same `DISCOVERY_*` settings as the API and prints a JSON report. Exit 0 on success, 2 when refused (no
+`--confirm`, missing settings) or the account is busy, 1 on any other failure.
+
+**Not removed:** OpenSearch query-insights `top_queries-*` indexes, if that plugin is on (cluster-wide; they expire on
+their own schedule), server logs, and backups or snapshots of the cluster or the SQLite file.
+
 ## Isolation and keys
 
 - The account comes from the key, never from the request body; extra body fields are rejected.
@@ -389,4 +426,4 @@ These are tracked in [BACKLOG.md](BACKLOG.md).
 - No identity provider is connected yet, and there is no sign-up page. Per-key search limits and quotas do not exist.
 - Rebuild jobs and the account lease work across processes on one host only (they share the SQLite file). Several hosts
   need the Postgres store the `AccountStore` and `RebuildStore` protocols allow. A job cannot be cancelled.
-- No account deletion and no per-account quotas.
+- No per-account quotas.

@@ -80,6 +80,19 @@ class OpenSearchClient:
             raise OpenSearchError(f"get alias failed (HTTP {response.status_code})")
         return sorted(response.json())
 
+    def indices_matching(self, pattern: str) -> list[str]:
+        """Names of every index (open or closed) matching a wildcard ``pattern``; empty if none. Callers must filter
+        the result by exact name before acting on it."""
+        response = self._request(
+            "GET", f"/_cat/indices/{quote(pattern, safe='*')}",
+            params={"format": "json", "h": "index", "expand_wildcards": "all"},
+        )
+        if response.status_code == 404:
+            return []
+        if response.status_code != 200:
+            raise OpenSearchError(f"list indexes failed (HTTP {response.status_code})")
+        return sorted(str(row["index"]) for row in response.json() if "index" in row)
+
     def update_aliases(self, actions: list[Mapping[str, Any]]) -> None:
         """Apply alias actions atomically."""
         response = self._request("POST", "/_aliases", json={"actions": actions})
