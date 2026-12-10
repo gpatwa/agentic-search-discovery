@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
-from app.accounts import SqliteAccountStore
+from app.accounts import SqliteAccountStore, SqliteRebuildStore
 from app.analytics import SqliteQueryLog
 from app.config import settings_from_env
 from app.demo_data import load_demo_catalog
@@ -26,6 +26,7 @@ from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
 from app.routes import catalog, home, interactions, merchandising, products, search
+from app.routes.rebuild_runner import RebuildRunner
 from app.security import TokenVerifier, rate_limit
 from app.security.signup_identity import SignupIdentityVerifier
 
@@ -114,11 +115,25 @@ def create_app() -> FastAPI:
         if settings.accounts_db_path and settings.query_log_enabled
         else None
     )
+    if settings.accounts_db_path:
+        catalog.rebuilds = SqliteRebuildStore(settings.accounts_db_path)
+        # A job whose process died (no heartbeat for three lease periods) can never finish: fail it so the account can retry.
+        catalog.rebuilds.fail_stale(3 * settings.rebuild_lease_seconds)
+        catalog.rebuild_runner = RebuildRunner(
+            catalog.rebuilds, catalog.run_rebuild, lease_seconds=settings.rebuild_lease_seconds,
+            workers=settings.rebuild_workers,
+        )
+    else:
+        catalog.rebuilds = None
+        catalog.rebuild_runner = None
     catalog.vector_weight = settings.hybrid_vector_weight
     catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
 
     application = FastAPI(title="Compass Discovery API", version="0.1.0")
     application.state.intent_observer = intent_observer
+    if catalog.rebuild_runner is not None:
+        # Do not wait for a running rebuild: its job is failed by the stale sweep at the next start.
+        application.add_event_handler("shutdown", catalog.rebuild_runner.shutdown)
     rate_limit.install(application)
     application.state.auth_verifier = (
         TokenVerifier(

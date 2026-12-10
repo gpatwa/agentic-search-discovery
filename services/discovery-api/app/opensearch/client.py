@@ -17,8 +17,6 @@ class OpenSearchUnavailable(OpenSearchError):
     """The cluster could not be reached or answered with a server error; callers may degrade."""
 
 
-REINDEX_TIMEOUT_SECONDS = 600.0  # a copy inside the cluster can take far longer than a search
-
 
 class OpenSearchClient:
     def __init__(
@@ -88,18 +86,26 @@ class OpenSearchClient:
         if response.status_code != 200:
             raise OpenSearchError(f"alias update failed (HTTP {response.status_code})")
 
-    def reindex(self, source: Mapping[str, Any], dest: str) -> int:
-        """Copy documents inside the cluster; returns how many were written. Fails if any document failed."""
+    def start_reindex(self, source: Mapping[str, Any], dest: str) -> str:
+        """Start a copy inside the cluster and return its task ID without waiting for it. Poll ``task_status``."""
         response = self._request(
-            "POST", "/_reindex", params={"refresh": "true"}, json={"source": source, "dest": {"index": dest}},
-            timeout=REINDEX_TIMEOUT_SECONDS,
+            "POST", "/_reindex", params={"wait_for_completion": "false"},
+            json={"source": source, "dest": {"index": dest}},
         )
         if response.status_code != 200:
-            raise OpenSearchError(f"reindex failed (HTTP {response.status_code})")
-        body = response.json()
-        if body.get("failures"):
-            raise OpenSearchError(f"reindex had {len(body['failures'])} failures")
-        return int(body.get("created", 0)) + int(body.get("updated", 0))
+            raise OpenSearchError(f"reindex failed to start (HTTP {response.status_code})")
+        task = response.json().get("task")
+        if not isinstance(task, str) or not task:
+            raise OpenSearchError("reindex did not return a task")
+        return task
+
+    def task_status(self, task_id: str) -> dict[str, Any]:
+        """The task API's answer: ``completed``, ``task.status`` (total, created, updated) and, once done, ``response``
+        (with ``failures``) or ``error``."""
+        response = self._request("GET", f"/_tasks/{quote(task_id, safe=':')}")
+        if response.status_code != 200:
+            raise OpenSearchError(f"task status failed (HTTP {response.status_code})")
+        return dict(response.json())
 
     def delete_index(self, index: str) -> None:
         response = self._request("DELETE", f"/{index}")

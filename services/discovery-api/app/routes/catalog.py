@@ -12,8 +12,10 @@ lexical until it is re-indexed, because vectors from different models are not co
 
 Each account picks a vector profile (``accurate``, ``compact`` or ``exact``; see ``app.opensearch.products``). The
 account's index name is an alias over a dated concrete index, so changing the profile or the model rebuilds the index
-in the background of the alias and swaps it atomically. Loads, deletes and rebuilds for one account are serialised in
-this process; this matches the single-process SQLite store.
+behind the alias and swaps it atomically. The rebuild is a background job (``app.routes.rebuild_runner``): the request
+answers 202 with the job, search keeps working, and loads and deletes for that account answer 409 until it ends.
+Loads, deletes and rebuilds for one account are ordered in this process by a lock and across processes on one host by
+a lease in the accounts database (``app.accounts.rebuilds``).
 """
 
 from __future__ import annotations
@@ -22,14 +24,25 @@ import logging
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.accounts import Account, AccountExists, AccountStore
+from app.accounts import (
+    Account,
+    AccountExists,
+    AccountStore,
+    RebuildActive,
+    RebuildJob,
+    RebuildStore,
+    new_holder,
+)
+from app.accounts.store import product_index_for
 from app.analytics import QueryCount, QueryLog, SearchEvent
 from app.embedding.azure_openai import EmbeddingError
 from app.ingest import ProductRecord
@@ -48,6 +61,7 @@ from app.opensearch.products import (
     rebuild_product_index,
 )
 from app.routes.products import OpenSearchProductService, ProductSearchRequest, ProductSearchResponse
+from app.routes.rebuild_runner import Progress, RebuildResult, RebuildRunner
 from app.security import rate_limit
 from app.security.auth import AuthError
 from app.security.signup_identity import SignupIdentityVerifier
@@ -55,6 +69,10 @@ from app.security.signup_identity import SignupIdentityVerifier
 logger = logging.getLogger(__name__)
 
 MAX_PRODUCTS_PER_REQUEST = 1000
+WRITE_LEASE_SECONDS = 60.0  # one load or delete; longer than a 1000-product embedding batch should take
+WRITE_WAIT_SECONDS = 5.0  # how long a write waits for another process's write before answering 409
+WRITE_POLL_SECONDS = 0.05
+REBUILD_POLL_SECONDS = 1.0  # how often a rebuild asks the cluster how far its copy has got
 
 # Set by ``create_app``; None means the catalogue API is not configured.
 store: AccountStore | None = None
@@ -62,13 +80,17 @@ client: OpenSearchClient | None = None
 signup_mode: str = "off"  # off, open or verified (see docs/CATALOG_API.md)
 signup_verifier: SignupIdentityVerifier | None = None
 query_log: QueryLog | None = None
+rebuilds: RebuildStore | None = None  # rebuild jobs and the account lease; set with the runner
+rebuild_runner: RebuildRunner | None = None
 merchandising: MerchandisingStore | None = None
 embedder = None  # set when hybrid search is on; must offer embed, embed_documents, model_version and dimensions
 vector_weight: float = 3.0
 cjk_vector_weight: float = 2.0
-# What each account's index holds (model and profile, or None for no vectors). Changes only when this process
-# rebuilds the index, which updates the entry.
+# What each account's index holds (model and profile, or None for no vectors). A rebuild changes it; the process that
+# ran the rebuild drops the entry, and every other process notices through ``_fresh`` (the rebuild store).
 _index_specs: dict[str, EmbeddingSpec | None] = {}
+# When each index's cached entries were taken, as the rebuild store's ``last_swap`` value at the time.
+_cached_swap: dict[str, float] = {}
 # The mapped type of each attribute key in an account's index, for facets. A load can add keys, so every load and
 # rebuild drops the entry.
 _attribute_types: dict[str, dict[str, str]] = {}
@@ -104,6 +126,7 @@ class AccountResponse(_Model):
     reindex_needed: bool = Field(
         description="True when the index does not match the account's profile or the configured model."
     )
+    rebuild_in_progress: bool = Field(default=False, description="True while a rebuild job is queued or running.")
 
 
 class ProductBatch(_Model):
@@ -121,12 +144,35 @@ class VectorProfileRequest(_Model):
     vector_profile: VectorProfile
 
 
+class RebuildJobResponse(_Model):
+    job_id: str
+    status: Literal["queued", "running", "succeeded", "failed"]
+    vector_profile: VectorProfile
+    documents_total: int | None = Field(description="Products to copy; null until the job has counted them.")
+    documents_done: int
+    reused_vectors: bool | None = Field(
+        description="Once done: True if vectors were copied; False if products were embedded again."
+    )
+    error: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
 class ReindexResponse(_Model):
     vector_profile: VectorProfile
-    reindexed: bool = Field(description="False when there was nothing to rebuild (no products, or no model).")
-    documents: int = 0
-    reused_vectors: bool = Field(
-        default=False, description="True if vectors were copied; False if products were embedded again."
+    job: RebuildJobResponse | None = Field(description="The rebuild job, or null when there was nothing to rebuild.")
+
+
+class RebuildListResponse(_Model):
+    jobs: tuple[RebuildJobResponse, ...]
+
+
+def _job_response(job: RebuildJob) -> RebuildJobResponse:
+    return RebuildJobResponse(
+        job_id=job.job_id, status=job.status, vector_profile=job.vector_profile,  # type: ignore[arg-type]
+        documents_total=job.documents_total, documents_done=job.documents_done, reused_vectors=job.reused_vectors,
+        error=job.error, created_at=job.created_at, started_at=job.started_at, finished_at=job.finished_at,
     )
 
 
@@ -158,8 +204,21 @@ def _spec(profile: VectorProfile) -> EmbeddingSpec | None:
     return None if embedder is None else EmbeddingSpec(embedder.model_version, embedder.dimensions, profile)
 
 
+def _fresh(index: str) -> None:
+    """Drop this process's cached facts about ``index`` if a rebuild finished since they were read, possibly in
+    another API process. One local SQLite read; no OpenSearch call."""
+    if rebuilds is None:
+        return
+    swapped = rebuilds.last_swap(index.removeprefix(product_index_for("")))
+    if _cached_swap.get(index) != swapped:
+        _index_specs.pop(index, None)
+        _attribute_types.pop(index, None)
+        _cached_swap[index] = swapped
+
+
 def _index_spec(opensearch: OpenSearchClient, index: str) -> EmbeddingSpec | None:
     """What the existing ``index`` holds vectors for, or None."""
+    _fresh(index)
     if index not in _index_specs:
         _index_specs[index] = index_embedding(opensearch, index)
     return _index_specs[index]
@@ -168,6 +227,7 @@ def _index_spec(opensearch: OpenSearchClient, index: str) -> EmbeddingSpec | Non
 def _facet_types(opensearch: OpenSearchClient, index: str, keys: Sequence[str]) -> dict[str, str]:
     """The attribute types of ``index``, kept until the next load or rebuild. A requested key the cache lacks triggers
     one re-read, since another worker process may have loaded products that added it."""
+    _fresh(index)
     cached = _attribute_types.get(index)
     if cached is None or any(key != "brand" and key not in cached for key in keys):
         cached = _attribute_types[index] = attribute_types(opensearch, index)
@@ -236,6 +296,7 @@ def get_account(account: Account = Depends(require_account)) -> AccountResponse:
         search="hybrid" if _usable(spec) else "lexical",
         index_vector_profile=spec.profile if spec else None,
         reindex_needed=exists and wanted is not None and spec != wanted,
+        rebuild_in_progress=rebuilds is not None and rebuilds.active(account.account_id) is not None,
     )
 
 
@@ -261,60 +322,159 @@ def revoke_key(key_hint: str, account: Account = Depends(require_account)) -> Re
     return Response(status_code=204)
 
 
-def _rebuild(account: Account) -> ReindexResponse:
-    """Rebuild the account's index for its profile and the configured model. Caller holds the account lock."""
-    wanted = _spec(account.vector_profile)
+def run_rebuild(job: RebuildJob, progress: Progress) -> RebuildResult | None:
+    """The work of a rebuild job, run by ``RebuildRunner`` with the account lease held. Errors fail the job."""
+    wanted = _spec(job.vector_profile)  # type: ignore[arg-type]
     if wanted is None:
-        return ReindexResponse(vector_profile=account.vector_profile, reindexed=False)
-    opensearch = _client()
+        return None
+    index = product_index_for(job.account_id)
     try:
-        result = rebuild_product_index(
-            opensearch, account.product_index, wanted, embed=embedder.embed_documents,  # type: ignore[union-attr]
+        return rebuild_product_index(
+            _client(), index, wanted, embed=embedder.embed_documents, progress=progress,  # type: ignore[union-attr]
+            poll_seconds=REBUILD_POLL_SECONDS,
         )
-    except (OpenSearchError, EmbeddingError) as exc:
-        raise _unavailable(exc) from None
     finally:
-        _index_specs.pop(account.product_index, None)
-        _attribute_types.pop(account.product_index, None)
-    if result is None:
-        return ReindexResponse(vector_profile=account.vector_profile, reindexed=False)
-    return ReindexResponse(
-        vector_profile=account.vector_profile, reindexed=True, documents=result.documents,
-        reused_vectors=result.reused_vectors,
+        _index_specs.pop(index, None)
+        _attribute_types.pop(index, None)
+
+
+def _runner() -> RebuildRunner:
+    if rebuild_runner is None or rebuilds is None:
+        raise HTTPException(status_code=503, detail="Background rebuilds are not configured.")
+    return rebuild_runner
+
+
+def _rebuild_conflict(job: RebuildJob) -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": "A rebuild is already in progress for this account.",
+            "job": _job_response(job).model_dump(mode="json"),
+        },
     )
 
 
-@router.put("/v1/account/vector-profile", response_model=ReindexResponse)
-def set_vector_profile(request: VectorProfileRequest, account: Account = Depends(require_account)) -> ReindexResponse:
-    """Change how the account's vectors are indexed, and rebuild its index to match. Search keeps working on the old
-    index until the new one is complete. Vectors are copied, not recomputed, when the model is unchanged."""
-    with _account_locks[account.account_id]:
-        updated = _store().set_vector_profile(account.account_id, request.vector_profile)
-        assert updated is not None
-        try:
-            spec = _index_spec(_client(), updated.product_index) if _client().index_exists(updated.product_index) else None
-        except OpenSearchError as exc:
-            raise _unavailable(exc) from None
-        if spec is not None and spec == _spec(updated.vector_profile):
-            return ReindexResponse(vector_profile=updated.vector_profile, reindexed=False)
-        return _rebuild(updated)
+def _start_rebuild(account: Account, response: Response) -> ReindexResponse | JSONResponse:
+    """Queue a rebuild for the account's profile: 202 with the job, or 409 with the job that is already active."""
+    try:
+        job = _runner().submit(account.account_id, account.vector_profile)
+    except RebuildActive as active:
+        return _rebuild_conflict(active.job)
+    response.status_code = 202
+    return ReindexResponse(vector_profile=account.vector_profile, job=_job_response(job))
 
 
-@router.post("/v1/catalog/reindex", response_model=ReindexResponse)
-def reindex_catalog(account: Account = Depends(require_account)) -> ReindexResponse:
-    """Rebuild the account's index for its profile and the configured model, for example after the model changed or
-    for an index created before a model was configured."""
+def _nothing_to_rebuild(account: Account, response: Response) -> ReindexResponse:
+    response.status_code = 200
+    return ReindexResponse(vector_profile=account.vector_profile, job=None)
+
+
+@router.put(
+    "/v1/account/vector-profile", response_model=ReindexResponse, status_code=202,
+    responses={200: {"model": ReindexResponse}, 409: {"description": "A rebuild is already in progress."}},
+)
+def set_vector_profile(
+    request: VectorProfileRequest, response: Response, account: Account = Depends(require_account)
+) -> ReindexResponse | JSONResponse:
+    """Change how the account's vectors are indexed, and start a background rebuild to match (202 with the job).
+    Search keeps working on the old index until the new one is complete. Vectors are copied, not recomputed, when the
+    model is unchanged. Answers 200 with no job when the index already matches, and 409, changing nothing, while a
+    rebuild is running."""
+    _runner()
+    active = rebuilds.active(account.account_id)  # type: ignore[union-attr]
+    if active is not None:
+        return _rebuild_conflict(active)
+    updated = _store().set_vector_profile(account.account_id, request.vector_profile)
+    assert updated is not None
+    try:
+        exists = _client().index_exists(updated.product_index)
+        spec = _index_spec(_client(), updated.product_index) if exists else None
+    except OpenSearchError as exc:
+        raise _unavailable(exc) from None
+    wanted = _spec(updated.vector_profile)
+    if not exists or wanted is None or spec == wanted:
+        return _nothing_to_rebuild(updated, response)
+    return _start_rebuild(updated, response)
+
+
+@router.post(
+    "/v1/catalog/reindex", response_model=ReindexResponse, status_code=202,
+    responses={200: {"model": ReindexResponse}, 409: {"description": "No model, or a rebuild is in progress."}},
+)
+def reindex_catalog(response: Response, account: Account = Depends(require_account)) -> ReindexResponse | JSONResponse:
+    """Start a background rebuild of the account's index for its profile and the configured model, for example after
+    the model changed or for an index created before a model was configured. 202 with the job; 200 with no job when
+    there is no index."""
     if embedder is None:
         raise HTTPException(status_code=409, detail="No embedding model is configured, so there is nothing to build.")
-    with _account_locks[account.account_id]:
-        return _rebuild(account)
+    _runner()
+    try:
+        exists = _client().index_exists(account.product_index)
+    except OpenSearchError as exc:
+        raise _unavailable(exc) from None
+    if not exists:
+        return _nothing_to_rebuild(account, response)
+    return _start_rebuild(account, response)
+
+
+@router.get("/v1/catalog/rebuilds", response_model=RebuildListResponse)
+def list_rebuilds(
+    limit: int = Query(default=10, ge=1, le=50), account: Account = Depends(require_account)
+) -> RebuildListResponse:
+    """The account's rebuild jobs, latest first (the last 50 are kept)."""
+    _runner()
+    return RebuildListResponse(
+        jobs=tuple(_job_response(job) for job in rebuilds.list(account.account_id, limit))  # type: ignore[union-attr]
+    )
+
+
+@router.get("/v1/catalog/rebuilds/{job_id}", response_model=RebuildJobResponse)
+def get_rebuild(job_id: str, account: Account = Depends(require_account)) -> RebuildJobResponse:
+    _runner()
+    job = rebuilds.get(account.account_id, job_id)  # type: ignore[union-attr]
+    if job is None:
+        raise HTTPException(status_code=404, detail="No rebuild with that ID.")
+    return _job_response(job)
+
+
+@contextmanager
+def _write_lease(account_id: str) -> Iterator[None]:
+    """Hold the account's cross-process lease for a load or delete. A rebuild holding it means 409 at once; another
+    process's write is waited for a few seconds first. The caller already holds this process's account lock."""
+    leases = rebuilds
+    if leases is None:
+        yield
+        return
+    holder = new_holder()
+    waited = 0.0
+    while not leases.acquire(account_id, holder, "write", WRITE_LEASE_SECONDS):
+        if leases.holder_purpose(account_id) == "rebuild":
+            headers = {"Retry-After": "5"}
+            job = leases.active(account_id)
+            if job is not None:
+                headers["X-Rebuild-Job"] = job.job_id
+            raise HTTPException(
+                status_code=409, detail="A rebuild is in progress for this account; retry after it finishes.",
+                headers=headers,
+            )
+        if waited >= WRITE_WAIT_SECONDS:
+            raise HTTPException(
+                status_code=409, detail="Another write to this account is in progress; retry.",
+                headers={"Retry-After": "1"},
+            )
+        time.sleep(WRITE_POLL_SECONDS)
+        waited += WRITE_POLL_SECONDS
+    try:
+        yield
+    finally:
+        leases.release(account_id, holder)
 
 
 @router.put("/v1/catalog/products", response_model=LoadResponse)
 def load_catalog_products(batch: ProductBatch, account: Account = Depends(require_account)) -> LoadResponse:
     """Add or replace products by ``product_id`` (up to 1000 per request). Re-sending a product updates it."""
     opensearch = _client()
-    with _account_locks[account.account_id]:
+    with _account_locks[account.account_id], _write_lease(account.account_id):
         try:
             if not opensearch.index_exists(account.product_index):
                 create_aliased_index(opensearch, account.product_index, _spec(account.vector_profile))
@@ -337,7 +497,7 @@ def load_catalog_products(batch: ProductBatch, account: Account = Depends(requir
 
 @router.delete("/v1/catalog/products/{product_id}", status_code=204)
 def delete_catalog_product(product_id: str, account: Account = Depends(require_account)) -> Response:
-    with _account_locks[account.account_id]:
+    with _account_locks[account.account_id], _write_lease(account.account_id):
         try:
             opensearch = _client()
             found = opensearch.index_exists(account.product_index) and opensearch.delete_document(

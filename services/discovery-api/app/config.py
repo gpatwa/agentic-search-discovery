@@ -82,6 +82,10 @@ class DiscoverySettings(BaseModel):
     # Catalogue searches are logged per account for search analytics (docs/CATALOG_API.md). Only with an accounts DB.
     query_log_enabled: bool = True
     query_log_retention_days: int = Field(default=90, ge=1, le=365)  # owner decision, 2026-12-09
+    # Index rebuilds run in the background (docs/CATALOG_API.md): worker threads per process, and how long an account's
+    # rebuild lease lasts without renewal (a rebuild renews it every third of this).
+    rebuild_workers: int = Field(default=1, ge=1, le=8)
+    rebuild_lease_seconds: int = Field(default=60, ge=15, le=3600)
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
     local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
     local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)
@@ -284,6 +288,8 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "RATE_LIMIT_STORAGE_URI": "rate_limit_storage_uri",
         "QUERY_LOG_ENABLED": "query_log_enabled",
         "QUERY_LOG_RETENTION_DAYS": "query_log_retention_days",
+        "REBUILD_WORKERS": "rebuild_workers",
+        "REBUILD_LEASE_SECONDS": "rebuild_lease_seconds",
         "SEARCH_BACKEND": "search_backend",
         "OPENSEARCH_URL": "opensearch_url",
         "OPENSEARCH_USERNAME": "opensearch_username",
@@ -321,7 +327,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
     }
     int_fields = {
         "port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts",
-        "query_log_retention_days",
+        "query_log_retention_days", "rebuild_workers", "rebuild_lease_seconds",
     }
     float_fields = {"request_timeout_seconds", "hybrid_vector_weight", "hybrid_vector_weight_cjk"}
     for suffix, field_name in names.items():

@@ -19,19 +19,23 @@ are planned next and are not built yet.
 | `DISCOVERY_SEARCH_BACKEND` | `memory` | Must be `opensearch`; otherwise the catalogue routes answer 503 |
 | `DISCOVERY_QUERY_LOG_ENABLED` | `true` | Logs catalogue searches for search analytics (below) |
 | `DISCOVERY_QUERY_LOG_RETENTION_DAYS` | `90` | Log records older than this are deleted (1 to 365) |
+| `DISCOVERY_REBUILD_WORKERS` | `1` | Background rebuild threads per API process (1 to 8) |
+| `DISCOVERY_REBUILD_LEASE_SECONDS` | `60` | How long a rebuild's hold on its account lasts without renewal (15 to 3600). A running rebuild renews it every third of this |
 
 ## Routes (under `/api/discovery`)
 
 | Route | What it does |
 |---|---|
 | `POST /v1/accounts` `{"name", "vector_profile"?}` | Creates an account and returns its first API key. The key is shown once. `vector_profile` defaults to `accurate` |
-| `GET /v1/account` | Account name, ID and product count |
+| `GET /v1/account` | Account name, ID and product count, the index state, and `rebuild_in_progress` |
 | `POST /v1/account/keys` | Adds a key (for rotation) |
 | `DELETE /v1/account/keys/{key_hint}` | Revokes the key whose last six characters are `key_hint` |
 | `PUT /v1/catalog/products` `{"products": [...]}` | Adds or replaces up to 1000 products by `product_id` |
 | `DELETE /v1/catalog/products/{product_id}` | Removes one product |
-| `PUT /v1/account/vector-profile` `{"vector_profile"}` | Changes the profile and rebuilds the index to match (below) |
-| `POST /v1/catalog/reindex` | Rebuilds the index for the account's profile and the configured model; 409 without a model |
+| `PUT /v1/account/vector-profile` `{"vector_profile"}` | Changes the profile and starts a background rebuild to match: 202 with the job (below). 200 with `"job": null` when the index already matches or there is no index or model. 409, changing nothing, while a rebuild is active |
+| `POST /v1/catalog/reindex` | Starts a background rebuild for the account's profile and the configured model: 202 with the job, 200 with `"job": null` when there is no index, 409 without a model or while a rebuild is active |
+| `GET /v1/catalog/rebuilds?limit=10` | The account's rebuild jobs, latest first (the last 50 are kept; `limit` 1 to 50) |
+| `GET /v1/catalog/rebuilds/{job_id}` | One job; 404 for an ID that is not this account's |
 | `GET /v1/analytics/summary?days=7` | Searches, distinct queries, zero-result rate, keyword-only searches, p50/p95 latency |
 | `GET /v1/analytics/top-queries?days=7&limit=20` | Most searched queries |
 | `GET /v1/analytics/zero-result-queries?days=7&limit=20` | Queries that found nothing, most frequent first |
@@ -184,15 +188,50 @@ queries embedded by Arctic Embed 2.0 (768 dimensions), each index force-merged t
   here includes the HTTP round trip from Python.
 
 **Changing profile or model.** The account's index name is an alias over a dated index. `PUT /v1/account/vector-profile`
-and `POST /v1/catalog/reindex` build a new index next to the old one, copy the products, check the count, then swap the
-alias atomically and delete the old index. When the model is unchanged the vectors are copied inside the cluster;
-otherwise every product is embedded again (this costs money with Azure OpenAI). Search keeps using the old index until
-the swap; if the rebuild fails, the new index is removed and the old one keeps serving. An index from before aliases
-(a plain index under the account's name) is replaced in the same atomic step. `GET /v1/account` reports
-`index_vector_profile` and `reindex_needed`.
+and `POST /v1/catalog/reindex` start a background job that builds a new index next to the old one, copies the products,
+checks the count, then swaps the alias atomically and deletes the old index. When the model is unchanged the vectors are
+copied inside the cluster (an OpenSearch task, polled for progress); otherwise every product is embedded again (this
+costs money with Azure OpenAI). Search keeps using the old index until the swap; if the rebuild fails, the new index is
+removed and the old one keeps serving. An index from before aliases (a plain index under the account's name) is
+replaced in the same atomic step. `GET /v1/account` reports `index_vector_profile`, `reindex_needed` and
+`rebuild_in_progress`.
 
-The rebuild runs inside the request, and loads and deletes for that account wait for it. That suits catalogues of up to
-tens of thousands of products; larger ones need a background job (see the backlog).
+The request answers 202 with the job:
+
+```json
+{"vector_profile": "exact", "job": {"job_id": "rb-3f9a1c0b7d2e", "status": "queued", "vector_profile": "exact",
+ "documents_total": null, "documents_done": 0, "reused_vectors": null, "error": null,
+ "created_at": "...", "started_at": null, "finished_at": null}}
+```
+
+Poll `GET /v1/catalog/rebuilds/{job_id}`. `status` is `queued`, `running`, `succeeded` or `failed`. While running,
+`documents_done` of `documents_total` advances (per batch when products are embedded again, per poll of the cluster task
+when vectors are copied). When done, `reused_vectors` says which path ran; on failure `error` holds the exception type
+and a short message (at most 300 characters). An account has at most one queued or running job; a second request gets
+409 with the active job in the body. A profile change is refused with 409 before it is stored while a rebuild is active,
+so retry it after the job ends. A failed job leaves the old index serving and `reindex_needed` true; retry with
+`POST /v1/catalog/reindex`.
+
+**Loads and deletes during a rebuild.** Copying does not carry over writes made to the old index meanwhile, so the
+account is held for the whole job: `PUT /v1/catalog/products` and `DELETE /v1/catalog/products/{product_id}` answer 409
+with `Retry-After: 5` and `X-Rebuild-Job: <job_id>`. Search is not affected. The hold is a lease row in the accounts
+database (`account_leases`), so it works across API processes that share the SQLite file on one host. A load or delete
+takes the same lease for its own duration (60 s at most, released when it ends); a rebuild that finds one in flight
+waits up to 30 s for it, and a write that finds another process's write waits up to 5 s, then answers 409 with
+`Retry-After: 1`. A running rebuild renews its lease and the job's heartbeat every third of
+`DISCOVERY_REBUILD_LEASE_SECONDS`; if it ever loses the lease it stops and the job fails. A rebuild that cannot get the
+lease within 30 s fails with `account busy`.
+
+**Restarts.** Jobs live in the accounts database (`rebuild_jobs`) and run in threads of the API process, so stopping the
+process stops the job. A job counts as dead when it is running with no heartbeat, or queued, for three lease periods;
+it is then failed with error `interrupted`. Every API process does this for all accounts when it starts, and for one
+account before each new rebuild of it, so a dead job holds the account for three lease periods at most (writes are
+free again once its lease expires, after one). An interrupted rebuild may leave a dated index
+(`<account index>-<timestamp>`) that nothing points at; delete it by hand.
+
+**Several processes.** Each API process caches what an account's index holds (model, profile, attribute types). Before
+using the cache it compares the time of the account's last successful rebuild, read from the accounts database, so a
+rebuild run by one process reaches the others on their next request.
 
 ## Merchandising
 
@@ -348,6 +387,6 @@ account ID, so all of an account's keys share one count and a new key does not s
 These are tracked in [BACKLOG.md](BACKLOG.md).
 
 - No identity provider is connected yet, and there is no sign-up page. Per-key search limits and quotas do not exist.
-- Rebuilds run inside the request and lock the account only within one API process.
-- SQLite suits one API process. Several processes or hosts need the Postgres store the `AccountStore` protocol allows.
+- Rebuild jobs and the account lease work across processes on one host only (they share the SQLite file). Several hosts
+  need the Postgres store the `AccountStore` and `RebuildStore` protocols allow. A job cannot be cancelled.
 - No account deletion and no per-account quotas.
