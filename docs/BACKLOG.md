@@ -20,14 +20,19 @@ remove it when the pull request that delivers it merges.
 - **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation
   of the `AccountStore` protocol.
 - **Account deletion:** remove an account, its keys, its product index and its search log.
-- **Custom product attributes:** boosts can match only `product_id`, `brand`, `color` and `locale`. Category, price,
-  stock or margin need customer-defined attributes in the product schema (or LLM extraction at load time).
+- **Attribute facets:** counts per attribute value and price range (aggregations) with a search, so a storefront can
+  show "Sofas (12)" next to the filters. Attributes can be filtered and boosted today but not counted.
+- **Keyword search over attribute values:** attributes are filter-only; they are not in the searched fields or the
+  embedded text, so "Sofas" in a category does not help a query find a product.
+- **Changing an attribute's type:** the first value seen fixes a key's type, and conflicting products are rejected at
+  load. Changing it (text to number, say) needs a rebuild that rewrites the stored values; there is no route for that.
 - **LLM rewrites for zero-result queries:** built offline from the search log's zero-result list, kept only if they
   return products from the account's catalogue, approved by a person, and used only when the original query finds
   nothing. Measure the share of zero-result searches rescued. Blanket expansion stays off (it lowered hybrid nDCG@10 by
   0.046 on WANDS).
-- **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters. Needs
-  the custom attributes above.
+- **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters.
+  The filters themselves exist now (`filters` on search); what is left is the model step that proposes them from the
+  query and the check that keeps its output inside the account's attribute keys and values.
 - **Click and conversion events:** an endpoint for `query_id` plus clicked product, so analytics can report
   click-through and low-engagement queries, not only zero results.
 - **Per-account quotas:** limits on product count, request rate and index size.

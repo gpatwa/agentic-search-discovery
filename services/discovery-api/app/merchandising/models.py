@@ -6,12 +6,14 @@ after the same normalisation the search log uses (NFKC, case-folded, spaces coll
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.analytics import normalize_query
+from app.ingest.models import ATTRIBUTE_KEY_PATTERN
 
 MAX_PIN_POSITION = 100  # the reranked window is the top 100, so a deeper pin could never be seen
 
@@ -46,12 +48,26 @@ class Pin(_Model):
     position: int = Field(ge=1, le=MAX_PIN_POSITION, description="1 is the first result.")
 
 
-class Boost(_Model):
-    """Multiply the score of products whose ``field`` is one of ``values``. A factor below 1 buries them."""
+BOOST_FIELDS = ("product_id", "brand", "color", "locale")
+_ATTRIBUTE_FIELD = re.compile(r"^attributes\.(" + ATTRIBUTE_KEY_PATTERN[1:-1] + ")$")
 
-    field: Literal["product_id", "brand", "color", "locale"]
+
+class Boost(_Model):
+    """Multiply the score of products whose ``field`` is one of ``values``. A factor below 1 buries them.
+
+    ``field`` is ``product_id``, ``brand``, ``color``, ``locale``, or ``attributes.<key>`` for a product attribute.
+    """
+
+    field: str
     values: tuple[str, ...] = Field(min_length=1, max_length=50)
     factor: float = Field(gt=0.0, le=100.0, allow_inf_nan=False)
+
+    @field_validator("field")
+    @classmethod
+    def _known_field(cls, value: str) -> str:
+        if value not in BOOST_FIELDS and not _ATTRIBUTE_FIELD.match(value):
+            raise ValueError(f"field must be one of {', '.join(BOOST_FIELDS)} or attributes.<key>")
+        return value
 
     @field_validator("values")
     @classmethod

@@ -82,15 +82,27 @@ def matching_rules(rules: Iterable[Rule], query: str, now: datetime) -> list[Rul
     return matched[:MAX_MATCHING_RULES]
 
 
-def _field(hit: ProductHit, name: str) -> str:
-    return hit.product_id if name == "product_id" else normalize_query(str(getattr(hit, name)))
+def _field(hit: ProductHit, name: str) -> set[str]:
+    """The comparable values of a boost field. An attribute can hold text, a boolean or a list of text; numbers do
+    not match (a boost compares words, not magnitudes)."""
+    if name == "product_id":
+        return {hit.product_id}
+    if name.startswith("attributes."):
+        stored = hit.attributes.get(name.removeprefix("attributes."))
+        items = stored if isinstance(stored, list) else [stored]
+        return {
+            normalize_query("true" if item else "false") if isinstance(item, bool) else normalize_query(item)
+            for item in items
+            if isinstance(item, (str, bool))
+        }
+    return {normalize_query(str(getattr(hit, name)))}
 
 
 def _factor(hit: ProductHit, boosts: Sequence[Boost]) -> float:
     factor = 1.0
     for boost in boosts:
-        wanted = boost.values if boost.field == "product_id" else tuple(normalize_query(v) for v in boost.values)
-        if _field(hit, boost.field) in wanted:
+        wanted = set(boost.values) if boost.field == "product_id" else {normalize_query(v) for v in boost.values}
+        if _field(hit, boost.field) & wanted:
             factor *= boost.factor
     return factor
 

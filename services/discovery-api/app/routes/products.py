@@ -11,12 +11,14 @@ token is required like every other route; the request body carries no identity.
 from __future__ import annotations
 
 import logging
-from typing import Literal, Protocol
+from collections.abc import Mapping
+from typing import Annotated, Literal, Protocol, Union
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.embedding.azure_openai import EmbeddingError
+from app.ingest.models import ATTRIBUTE_KEY_PATTERN, MAX_ATTRIBUTE_TEXT, AttributeValue
 from app.opensearch.client import OpenSearchClient, OpenSearchError
 from app.opensearch.products import (
     DEFAULT_PRODUCT_INDEX,
@@ -36,6 +38,32 @@ logger = logging.getLogger(__name__)
 _VERSION = "product-search-v1"
 _MAX_QUERY = 256
 _MAX_PAGE_SIZE = 50
+MAX_FILTERS = 10
+MAX_FILTER_VALUES = 50
+
+FilterText = Annotated[str, StringConstraints(min_length=1, max_length=MAX_ATTRIBUTE_TEXT)]
+FilterKey = Annotated[str, StringConstraints(pattern=ATTRIBUTE_KEY_PATTERN)]
+
+
+class RangeFilter(BaseModel):
+    """A numeric range on an attribute; give at least one bound."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    gte: float | None = Field(default=None, allow_inf_nan=False)
+    gt: float | None = Field(default=None, allow_inf_nan=False)
+    lte: float | None = Field(default=None, allow_inf_nan=False)
+    lt: float | None = Field(default=None, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _has_a_bound(self) -> "RangeFilter":
+        if all(bound is None for bound in (self.gte, self.gt, self.lte, self.lt)):
+            raise ValueError("a range needs at least one of gte, gt, lte, lt")
+        return self
+
+
+# A string or list of strings matches ignoring case, a bool matches exactly, a range bounds a number.
+Filter = Union[FilterText, bool, Annotated[list[FilterText], Field(min_length=1, max_length=MAX_FILTER_VALUES)], RangeFilter]  # noqa: UP007
 
 
 class ProductSearchRequest(BaseModel):
@@ -45,6 +73,24 @@ class ProductSearchRequest(BaseModel):
     locale: str | None = Field(default=None, min_length=2, max_length=16, pattern=r"^[A-Za-z0-9_-]+$")
     page: int = Field(default=1, ge=1, le=MAX_WINDOW)
     page_size: int = Field(default=10, ge=1, le=_MAX_PAGE_SIZE)
+    filters: dict[FilterKey, Filter] = Field(
+        default_factory=dict,
+        description="Product attribute filters; every one must hold. Keys are attribute names.",
+    )
+
+    @field_validator("filters")
+    @classmethod
+    def _few_filters(cls, value: dict[str, Filter]) -> dict[str, Filter]:
+        if len(value) > MAX_FILTERS:
+            raise ValueError(f"at most {MAX_FILTERS} filters")
+        return value
+
+    def filter_map(self) -> dict[str, object]:
+        """The filters as plain values, for the index query."""
+        return {
+            key: value.model_dump(exclude_none=True) if isinstance(value, RangeFilter) else value
+            for key, value in self.filters.items()
+        }
 
 
 class ProductResult(BaseModel):
@@ -57,6 +103,7 @@ class ProductResult(BaseModel):
     snippet: str
     rank: int = Field(ge=1)
     score: float
+    attributes: dict[str, AttributeValue] = Field(default_factory=dict)
 
 
 class ProductSearchError(BaseModel):
@@ -139,6 +186,7 @@ class OpenSearchProductService:
                     index=self._index,
                     variants=self._variants,
                     rerank=self._rerank,
+                    filters=request.filter_map(),
                 )
             else:
                 found = hybrid_search_page(
@@ -153,6 +201,7 @@ class OpenSearchProductService:
                     page_size=request.page_size,
                     locale=request.locale,
                     index=self._index,
+                    filters=request.filter_map(),
                 )
         except OpenSearchError as exc:
             logger.warning("product search failed: %s", exc)
@@ -166,6 +215,7 @@ class OpenSearchProductService:
                     brand=hit.brand,
                     color=hit.color,
                     snippet=hit.snippet,
+                    attributes=_attributes(hit.attributes),
                     rank=start + i,
                     # Fused scores are small (1/61 at most per side), so they keep more places.
                     score=round(hit.score, 8 if found.retrieval == "hybrid" else 4),
@@ -178,6 +228,14 @@ class OpenSearchProductService:
             match=found.match,
             retrieval="hybrid" if found.retrieval == "hybrid" else "lexical",
         )
+
+
+def _attributes(stored: Mapping[str, object]) -> dict[str, AttributeValue]:
+    """The stored attributes (``_source`` keeps the values as they were sent), dropping anything of an unexpected type."""
+    return {
+        key: value for key, value in stored.items()
+        if isinstance(value, (str, int, float, bool)) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
+    }  # type: ignore[misc]
 
 
 class UnconfiguredProductService:

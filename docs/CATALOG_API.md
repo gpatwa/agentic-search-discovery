@@ -35,7 +35,51 @@ are planned next and are not built yet.
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
 
 Every route except sign-up needs an `X-API-Key` header. A product has `product_id`, `locale` and `title` (required),
-and `description`, `bullets`, `brand` and `color` (optional).
+and `description`, `bullets`, `brand`, `color` and `attributes` (optional; see below).
+
+## Attributes and filters
+
+A product can carry customer-defined `attributes` (category, price, stock, size, margin, whatever the catalogue needs).
+They are returned with each search result, can narrow a search with `filters`, and can be matched by merchandising
+boosts. They are not searched as text and are not part of what is embedded.
+
+```json
+{"product_id": "SKU-42", "locale": "us", "title": "Grey three-seat sofa", "brand": "Acme",
+ "attributes": {"category": "Sofas", "price": 499.0, "in_stock": true, "stock": 3, "sizes": ["L", "XL"]}}
+```
+
+```json
+{"query": "sofa", "locale": "us", "filters": {
+  "category": ["Sofas", "Loveseats"], "in_stock": true, "price": {"gte": 100, "lt": 600}}}
+```
+
+**Attributes.** At most 50 per product. A key is lowercase letters, digits and underscores, starting with a letter, up
+to 40 characters (`^[a-z][a-z0-9_]{0,39}$`). A value is one of: text (1 to 255 characters after trimming), a number
+(finite; whole numbers and decimals alike), a boolean, or a list of 1 to 20 texts (each 1 to 255 characters). Nested
+objects and lists of anything but text are rejected with a 422.
+
+**Typing rule.** The index types each key by the first value it sees: text (and lists of text) as keyword, numbers as
+double, booleans as boolean. A later product whose value for that key has another type (`"price": "12"` and then
+`"price": 12.0`) is rejected by the index for that product only: its `product_id` appears in `failed` in the load
+response, and the rest of the batch is accepted. Changing a key's type needs a rebuild of the index (see the backlog).
+An index created before attributes existed gets the mapping added on the next load; no re-index is needed.
+
+**Filters.** `filters` on a search request holds at most 10 entries, keyed by attribute name; every filter must hold.
+A filter is one of:
+
+| Filter | Matches products whose attribute |
+|---|---|
+| `"Sofas"` (text) | equals the text, ignoring case |
+| `["Sofas", "Loveseats"]` (1 to 50 texts) | equals any of them, ignoring case; a list-valued attribute matches if any entry does |
+| `true` / `false` | equals the boolean |
+| `{"gte": 100, "lt": 600}` | is a number within the range; bounds are `gte`, `gt`, `lte`, `lt` (at least one, numbers only) |
+
+Filters apply together with `locale`, to keyword and vector results alike, and to pinned products (a pinned product
+that fails a filter is not shown). Filtering on an attribute that no product has matches nothing. Text matching is
+case-insensitive at query time (the index has no normalizer, which an existing index cannot add), so `"sofas"` finds
+`"Sofas"`. `total_matches` counts only products that pass.
+
+**Boosting.** A merchandising boost can use `attributes.<key>` as its `field`; see Merchandising below.
 
 ## Hybrid search
 
@@ -134,8 +178,10 @@ or any rewrite counts. Synonyms widen the keyword side only; the model side embe
 - **Condition:** `is` (the whole query), `contains` (whole words, or characters for Japanese and Chinese) or `always`.
   Optional `starts_at` and `ends_at` (with a time zone) and `enabled`.
 - **Order of actions**, on the top 100 results after keyword and vector fusion: hide, then multiply scores by every
-  matching boost (`factor` below 1 buries) and re-sort, then pin. Boosts can match `product_id`, `brand`, `color` or
-  `locale`.
+  matching boost (`factor` below 1 buries) and re-sort, then pin. Boosts can match `product_id`, `brand`, `color`,
+  `locale` or `attributes.<key>` (for example `{"field": "attributes.category", "values": ["Sofas"], "factor": 2}`). An
+  attribute boost compares text, case-insensitively, and booleans as `"true"` or `"false"`; a list matches if any entry
+  does; numbers are not compared (filter on them instead).
 - **Several rules:** up to 10 matching rules apply, highest `priority` first; the higher-priority rule wins a contested
   pin position. A pinned product that search did not find is fetched by ID and placed anyway; one that does not exist,
   or is in another locale than the request, is skipped.

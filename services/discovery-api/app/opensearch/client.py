@@ -112,6 +112,12 @@ class OpenSearchClient:
             raise OpenSearchError(f"get mapping failed (HTTP {response.status_code})")
         return dict(response.json())
 
+    def put_mapping(self, index: str, body: Mapping[str, Any]) -> None:
+        """Add fields (and dynamic templates) to an existing index's mapping."""
+        response = self._request("PUT", f"/{index}/_mapping", json=body)
+        if response.status_code != 200:
+            raise OpenSearchError(f"put mapping failed (HTTP {response.status_code})")
+
     def bulk(self, index: str, documents: list[tuple[str, Mapping[str, Any]]]) -> list[int]:
         """Upsert documents by ID; returns one HTTP-style status per document, in order."""
         lines: list[str] = []

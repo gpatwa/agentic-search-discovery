@@ -39,6 +39,7 @@ from app.opensearch.products import (
     EmbeddingSpec,
     VectorProfile,
     create_aliased_index,
+    ensure_attributes_mapping,
     fetch_products,
     index_embedding,
     load_products,
@@ -270,6 +271,8 @@ def load_catalog_products(batch: ProductBatch, account: Account = Depends(requir
             if not opensearch.index_exists(account.product_index):
                 create_aliased_index(opensearch, account.product_index, _spec(account.vector_profile))
                 _index_specs.pop(account.product_index, None)
+            else:
+                ensure_attributes_mapping(opensearch, account.product_index)  # an index from before attributes
             vectors = _usable(_index_spec(opensearch, account.product_index))
             evidence = load_products(
                 opensearch, batch.products, account.product_index,
@@ -321,7 +324,9 @@ def run_search(account: Account, request: ProductSearchRequest, *, merchandise: 
         )
 
     def fetch(product_ids: list[str]):  # type: ignore[no-untyped-def]
-        return fetch_products(opensearch, account.product_index, product_ids, request.locale)
+        return fetch_products(
+            opensearch, account.product_index, product_ids, request.locale, request.filter_map()
+        )
 
     usable = _usable(spec)
     response = OpenSearchProductService(
