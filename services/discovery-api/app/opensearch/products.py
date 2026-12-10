@@ -23,6 +23,7 @@ Run: ``python -m app.opensearch.products load --subset DIR [--index NAME]`` with
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -394,11 +395,33 @@ Rerank = Callable[[list[ProductHit]], list[ProductHit]]
 
 
 @dataclass(frozen=True)
+class FacetValue:
+    value: str | bool
+    count: int
+
+
+@dataclass(frozen=True)
+class Facet:
+    """Counts for one attribute (or ``brand``) over the products ``total`` counts.
+
+    ``values`` holds the commonest values of a text or boolean field; a numeric field is a ``range`` with its
+    ``min``, ``max`` and the number of products that have a value.
+    """
+
+    type: Literal["values", "range"] = "values"
+    values: tuple[FacetValue, ...] = ()
+    min: float | None = None
+    max: float | None = None
+    count: int = 0
+
+
+@dataclass(frozen=True)
 class ProductPage:
     total: int
     hits: tuple[ProductHit, ...]
     match: str = "all"  # "all": every word matched; "any": nothing matched them all, so any single word counts
     retrieval: str = "lexical"  # "hybrid": keyword and vector results fused
+    facets: Mapping[str, Facet] = field(default_factory=dict)
 
 
 MAX_WINDOW = 1000  # deepest result position a caller can page to; keeps from+size far below OpenSearch's limit
@@ -458,6 +481,121 @@ def attribute_filters(filters: Mapping[str, object] | None) -> list[dict[str, ob
     return clauses
 
 
+# Facets -----------------------------------------------------------------------------------------------------------
+
+# What a facet key is, by index mapping: attribute keys map to their type; ``brand`` is the brand field; None means
+# no product has that key, so it has no values.
+FacetKind = Literal["keyword", "boolean", "double", "brand"]
+FACET_BRAND = "brand"
+_FACET_TYPES = ("keyword", "boolean", "double")
+
+
+def attribute_types(client: OpenSearchClient, index: str) -> dict[str, str]:
+    """The mapped type of each attribute key the index has seen (``keyword``, ``boolean`` or ``double``)."""
+    mappings = next(iter(client.get_mapping(index).values()), {}).get("mappings", {})
+    properties = mappings.get("properties", {}).get("attributes", {}).get("properties", {})
+    return {
+        key: spec["type"] for key, spec in properties.items()
+        if isinstance(spec, dict) and spec.get("type") in _FACET_TYPES
+    }
+
+
+def facet_kinds(keys: Sequence[str], types: Mapping[str, str]) -> dict[str, str | None]:
+    """The kind of each requested facet key, given the index's attribute types."""
+    return {key: FACET_BRAND if key == FACET_BRAND else types.get(key) for key in keys}
+
+
+def _facet_field(key: str) -> str:
+    return "brand.raw" if key == FACET_BRAND else f"attributes.{key}"
+
+
+def _agg_name(key: str) -> str:
+    return f"facet_{key}"
+
+
+def facet_aggregations(kinds: Mapping[str, str | None], size: int) -> dict[str, object]:
+    """OpenSearch ``aggs`` for the facets: ``terms`` for text and booleans, ``stats`` for numbers. Unknown keys get none.
+
+    Brand asks for one more value, because products without a brand are indexed as an empty string, which is dropped.
+    """
+    aggs: dict[str, object] = {}
+    for key, kind in kinds.items():
+        if kind in ("keyword", "boolean", "brand"):
+            aggs[_agg_name(key)] = {"terms": {
+                "field": _facet_field(key), "size": size + (1 if kind == "brand" else 0),
+                "order": [{"_count": "desc"}, {"_key": "asc"}],
+            }}
+        elif kind == "double":
+            aggs[_agg_name(key)] = {"stats": {"field": _facet_field(key)}}
+    return aggs
+
+
+def _ordered(counts: Mapping[str | bool, int], size: int) -> tuple[FacetValue, ...]:
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return tuple(FacetValue(value=value, count=count) for value, count in ranked[:size])
+
+
+def facets_from_aggregations(
+    aggregations: Mapping[str, Any], kinds: Mapping[str, str | None], size: int
+) -> dict[str, Facet]:
+    """The facets in an OpenSearch response's ``aggregations``, in the order the keys were asked for."""
+    facets: dict[str, Facet] = {}
+    for key, kind in kinds.items():
+        result = aggregations.get(_agg_name(key))
+        if kind == "double":
+            count = int(result.get("count", 0)) if isinstance(result, Mapping) else 0
+            low, high = (result.get("min"), result.get("max")) if count else (None, None)  # type: ignore[union-attr]
+            facets[key] = (
+                Facet(type="range", min=float(low), max=float(high), count=count)
+                if low is not None and high is not None else Facet(type="range")
+            )
+            continue
+        counts: dict[str | bool, int] = {}
+        buckets = result.get("buckets", []) if kind is not None and isinstance(result, Mapping) else []
+        for bucket in buckets:
+            if kind == "boolean":
+                raw = bucket.get("key_as_string", bucket.get("key"))
+                value: str | bool = raw in (True, 1, "true", "1")
+            else:
+                value = str(bucket.get("key", ""))
+                if not value:
+                    continue
+            counts[value] = counts.get(value, 0) + int(bucket.get("doc_count", 0))
+        facets[key] = Facet(values=_ordered(counts, size))
+    return facets
+
+
+def facets_from_hits(hits: Sequence[ProductHit], kinds: Mapping[str, str | None], size: int) -> dict[str, Facet]:
+    """The same facets computed here, for results ranked in Python (hybrid fusion, merchandising rules).
+
+    Text is grouped as stored (case-sensitive), as the ``terms`` aggregation does; a list counts each distinct value
+    once per product; a value of a type other than the mapped one is ignored.
+    """
+    facets: dict[str, Facet] = {}
+    for key, kind in kinds.items():
+        if kind is None:
+            facets[key] = Facet()
+            continue
+        stored = [hit.brand if kind == "brand" else hit.attributes.get(key) for hit in hits]
+        if kind == "double":
+            numbers = [
+                float(v) for v in stored
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            ]
+            facets[key] = (
+                Facet(type="range", min=min(numbers), max=max(numbers), count=len(numbers))
+                if numbers else Facet(type="range")
+            )
+            continue
+        counts: dict[str | bool, int] = {}
+        for value in stored:
+            items = value if isinstance(value, list) else [value]
+            for item in {i for i in items if (isinstance(i, bool) if kind == "boolean" else isinstance(i, str) and i)}:
+                counts[item] = counts.get(item, 0) + 1
+        facets[key] = Facet(values=_ordered(counts, size))
+    return facets
+
+
 def _filter_clauses(locale: str | None, filters: Mapping[str, object] | None) -> list[dict[str, object]]:
     return ([{"term": {"locale": locale}}] if locale else []) + attribute_filters(filters)
 
@@ -477,12 +615,13 @@ def _lexical(
     index: str,
     variants: Sequence[str] = (),
     filters: Mapping[str, object] | None = None,
-) -> tuple[int, list[dict[str, Any]], str]:
+    aggs: Mapping[str, object] | None = None,
+) -> tuple[int, list[dict[str, Any]], str, dict[str, Any]]:
     """Every word must match; widen to any word only when no product has them all. Returns total, hits, match.
 
     ``variants`` are synonym rewrites of the query: a product matching the query or any variant counts, with the same
     word rule applied to each. ``total`` counts all pages, so an out-of-range page of a strict result still counts as
-    a strict match and does not widen.
+    a strict match and does not widen. ``aggs`` are returned (as ``aggregations``) from the run that produced the hits.
     """
 
     def clause(query: str, operator: str) -> dict[str, object]:
@@ -490,7 +629,7 @@ def _lexical(
             "multi_match": {"query": query, "fields": list(SEARCH_FIELDS), "type": "best_fields", "operator": operator}
         }
 
-    def run(operator: str) -> tuple[int, list[dict[str, Any]]]:
+    def run(operator: str) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
         alternatives = [clause(q, operator) for q in (text, *variants[:MAX_VARIANTS])]
         match = alternatives[0] if len(alternatives) == 1 else {
             "bool": {"should": alternatives, "minimum_should_match": 1}
@@ -503,15 +642,22 @@ def _lexical(
             "query": _filtered(match, locale, filters),
             "sort": ["_score", {"product_id": "asc"}],
         }
-        result = client.search(index, body).get("hits", {})
+        if aggs:
+            body["aggs"] = dict(aggs)
+        response = client.search(index, body)
+        result = response.get("hits", {})
         total = result.get("total", 0)
-        return int(total.get("value", 0) if isinstance(total, dict) else total), list(result.get("hits", []))
+        return (
+            int(total.get("value", 0) if isinstance(total, dict) else total),
+            list(result.get("hits", [])),
+            dict(response.get("aggregations") or {}),
+        )
 
-    total, hits = run("and")
+    total, hits, found = run("and")
     if total > 0 or len(text.split()) < 2:
-        return total, hits, "all"
-    total, hits = run("or")
-    return total, hits, "any"
+        return total, hits, "all", found
+    total, hits, found = run("or")
+    return total, hits, "any", found
 
 
 def search_page(
@@ -525,29 +671,38 @@ def search_page(
     variants: Sequence[str] = (),
     rerank: Rerank | None = None,
     filters: Mapping[str, object] | None = None,
+    facets: Mapping[str, str | None] | None = None,
+    facet_size: int = 10,
 ) -> ProductPage:
     """One page of ranked products with display fields. Raises ``OpenSearchError`` if the cluster fails.
 
     Without ``rerank`` OpenSearch pages the results and ``total`` counts every match. With it, the top
     ``HYBRID_DEPTH`` are reranked and paged here, as hybrid search does, and ``total`` counts that list.
+
+    ``facets`` maps each requested key to its kind (see ``facet_kinds``). They count the set ``total`` counts:
+    OpenSearch aggregations over every match, or this list when it is ranked here.
     """
     text = query.strip()
     offset = (page - 1) * page_size
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=())
     if rerank is None:
-        total, hits, match = _lexical(
+        total, hits, match, aggregations = _lexical(
             client, text, offset=offset, size=page_size, locale=locale, index=index, variants=variants,
-            filters=filters,
+            filters=filters, aggs=facet_aggregations(facets, facet_size) if facets else None,
         )
         return ProductPage(
-            total=total, hits=tuple(_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits), match=match
+            total=total, hits=tuple(_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits), match=match,
+            facets=facets_from_aggregations(aggregations, facets, facet_size) if facets else {},
         )
-    _, hits, match = _lexical(
+    _, hits, match, _ = _lexical(
         client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters
     )
     ranked = rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits])
-    return ProductPage(total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match)
+    return ProductPage(
+        total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match,
+        facets=facets_from_hits(ranked, facets, facet_size) if facets else {},
+    )
 
 
 def fetch_products(
@@ -609,6 +764,8 @@ def hybrid_search_page(
     variants: Sequence[str] = (),
     rerank: Rerank | None = None,
     filters: Mapping[str, object] | None = None,
+    facets: Mapping[str, str | None] | None = None,
+    facet_size: int = 10,
 ) -> ProductPage:
     """Keyword and vector results fused by weighted reciprocal rank fusion, optionally reranked, then paged.
 
@@ -617,12 +774,14 @@ def hybrid_search_page(
     Each side contributes its top ``HYBRID_DEPTH``, so ``total`` counts the fused list (at most twice that) and pages
     past it are empty. A product found only by the vector side still ranks: that is how a query finds products that
     share its meaning but not its words. The score is the fused score, not a BM25 score.
+
+    Facets are counted here over the fused (and reranked) list, before paging: the set ``total`` counts.
     """
     text = query.strip()
     offset = (page - 1) * page_size
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=(), retrieval="hybrid")
-    _, lexical, match = _lexical(
+    _, lexical, match, _ = _lexical(
         client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters
     )
     body = {
@@ -646,7 +805,8 @@ def hybrid_search_page(
     if rerank is not None:
         ranked = rerank(ranked)
     return ProductPage(
-        total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match, retrieval="hybrid"
+        total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match, retrieval="hybrid",
+        facets=facets_from_hits(ranked, facets, facet_size) if facets else {},
     )
 
 

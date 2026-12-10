@@ -22,6 +22,7 @@ import logging
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -38,6 +39,7 @@ from app.opensearch.products import (
     DEFAULT_VECTOR_PROFILE,
     EmbeddingSpec,
     VectorProfile,
+    attribute_types,
     create_aliased_index,
     ensure_attributes_mapping,
     fetch_products,
@@ -63,6 +65,9 @@ cjk_vector_weight: float = 2.0
 # What each account's index holds (model and profile, or None for no vectors). Changes only when this process
 # rebuilds the index, which updates the entry.
 _index_specs: dict[str, EmbeddingSpec | None] = {}
+# The mapped type of each attribute key in an account's index, for facets. A load can add keys, so every load and
+# rebuild drops the entry.
+_attribute_types: dict[str, dict[str, str]] = {}
 _account_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
 router = APIRouter(tags=["catalog"])
@@ -156,6 +161,15 @@ def _index_spec(opensearch: OpenSearchClient, index: str) -> EmbeddingSpec | Non
     return _index_specs[index]
 
 
+def _facet_types(opensearch: OpenSearchClient, index: str, keys: Sequence[str]) -> dict[str, str]:
+    """The attribute types of ``index``, kept until the next load or rebuild. A requested key the cache lacks triggers
+    one re-read, since another worker process may have loaded products that added it."""
+    cached = _attribute_types.get(index)
+    if cached is None or any(key != "brand" and key not in cached for key in keys):
+        cached = _attribute_types[index] = attribute_types(opensearch, index)
+    return cached
+
+
 def _usable(spec: EmbeddingSpec | None) -> bool:
     """True if the index's vectors come from the configured model, so queries can be compared with them."""
     wanted = _spec(DEFAULT_VECTOR_PROFILE)
@@ -228,6 +242,7 @@ def _rebuild(account: Account) -> ReindexResponse:
         raise _unavailable(exc) from None
     finally:
         _index_specs.pop(account.product_index, None)
+        _attribute_types.pop(account.product_index, None)
     if result is None:
         return ReindexResponse(vector_profile=account.vector_profile, reindexed=False)
     return ReindexResponse(
@@ -280,6 +295,8 @@ def load_catalog_products(batch: ProductBatch, account: Account = Depends(requir
             )
         except (OpenSearchError, EmbeddingError) as exc:
             raise _unavailable(exc) from None
+        finally:
+            _attribute_types.pop(account.product_index, None)  # the load may have added attribute keys
     return LoadResponse(
         received=evidence.received, accepted=evidence.accepted, failed=evidence.failed, vectors=vectors
     )
@@ -330,6 +347,7 @@ def _search_once(account: Account, request: ProductSearchRequest, *, merchandise
         if not opensearch.index_exists(account.product_index):
             return ProductSearchResponse(page=request.page, page_size=request.page_size)
         spec = _index_spec(opensearch, account.product_index)
+        types = _facet_types(opensearch, account.product_index, request.facets) if request.facets else {}
     except OpenSearchError as exc:
         raise _unavailable(exc) from None
     variants: tuple[str, ...] = ()
@@ -354,6 +372,7 @@ def _search_once(account: Account, request: ProductSearchRequest, *, merchandise
         cjk_vector_weight=cjk_vector_weight,
         vector_profile=spec.profile if usable and spec else DEFAULT_VECTOR_PROFILE,
         variants=variants,
+        attribute_types=types,
         rerank=(lambda hits: apply_rules(hits, rules, fetch)) if rules else None,
     ).search(request)
     if response.error is not None:

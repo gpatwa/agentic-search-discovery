@@ -24,9 +24,11 @@ from app.opensearch.products import (
     DEFAULT_PRODUCT_INDEX,
     DEFAULT_VECTOR_PROFILE,
     MAX_WINDOW,
+    Facet,
     ProductPage,
     Rerank,
     VectorProfile,
+    facet_kinds,
     hybrid_search_page,
     search_page,
 )
@@ -40,9 +42,13 @@ _MAX_QUERY = 256
 _MAX_PAGE_SIZE = 50
 MAX_FILTERS = 10
 MAX_FILTER_VALUES = 50
+MAX_FACETS = 10
+MAX_FACET_SIZE = 50
 
 FilterText = Annotated[str, StringConstraints(min_length=1, max_length=MAX_ATTRIBUTE_TEXT)]
 FilterKey = Annotated[str, StringConstraints(pattern=ATTRIBUTE_KEY_PATTERN)]
+# An attribute key, or the reserved name "brand" (which matches the key pattern, so one pattern covers both).
+FacetKey = Annotated[str, StringConstraints(pattern=ATTRIBUTE_KEY_PATTERN)]
 
 
 class RangeFilter(BaseModel):
@@ -78,6 +84,20 @@ class ProductSearchRequest(BaseModel):
         description="Product attribute filters; every one must hold. Keys are attribute names.",
     )
 
+    facets: list[FacetKey] = Field(
+        default_factory=list,
+        max_length=MAX_FACETS,
+        description="Attribute keys (or 'brand') to count over the matching products. Unique.",
+    )
+    facet_size: int = Field(default=10, ge=1, le=MAX_FACET_SIZE, description="Most values returned per text facet.")
+
+    @field_validator("facets")
+    @classmethod
+    def _unique_facets(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("facets must be unique")
+        return value
+
     @field_validator("filters")
     @classmethod
     def _few_filters(cls, value: dict[str, Filter]) -> dict[str, Filter]:
@@ -106,6 +126,32 @@ class ProductResult(BaseModel):
     attributes: dict[str, AttributeValue] = Field(default_factory=dict)
 
 
+class FacetValueResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    value: str | bool
+    count: int = Field(ge=0)
+
+
+class FacetResult(BaseModel):
+    """``values`` for text, boolean and brand facets; ``min``, ``max`` and ``count`` for numeric ones."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    type: Literal["values", "range"]
+    values: list[FacetValueResult] = Field(default_factory=list)
+    min: float | None = None
+    max: float | None = None
+    count: int = Field(default=0, ge=0, description="Products with a value, for a range facet.")
+
+
+def _facet_result(facet: Facet) -> FacetResult:
+    return FacetResult(
+        type=facet.type, values=[FacetValueResult(value=v.value, count=v.count) for v in facet.values],
+        min=facet.min, max=facet.max, count=facet.count,
+    )
+
+
 class ProductSearchError(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -130,6 +176,10 @@ class ProductSearchResponse(BaseModel):
         default=None,
         description="Set when the query found nothing and a person-approved rewrite was searched instead; "
         "the results are for this text.",
+    )
+    facets: dict[str, FacetResult] = Field(
+        default_factory=dict,
+        description="Counts per requested key, over the products total_matches counts. Empty unless requested.",
     )
     error: ProductSearchError | None = None
 
@@ -156,7 +206,9 @@ class OpenSearchProductService:
         vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE,
         variants: tuple[str, ...] = (),
         rerank: Rerank | None = None,
+        attribute_types: Mapping[str, str] | None = None,
     ) -> None:
+        self._attribute_types = attribute_types or {}
         self._variants = variants
         self._rerank = rerank
         self._client = client
@@ -179,6 +231,7 @@ class OpenSearchProductService:
         if not request.query.strip():
             return _error(request, "invalid_query", "Enter something to search for.")
         vector = self._query_vector(request.query)
+        kinds = facet_kinds(request.facets, self._attribute_types)
         try:
             found: ProductPage
             if vector is None:
@@ -192,6 +245,8 @@ class OpenSearchProductService:
                     variants=self._variants,
                     rerank=self._rerank,
                     filters=request.filter_map(),
+                    facets=kinds,
+                    facet_size=request.facet_size,
                 )
             else:
                 found = hybrid_search_page(
@@ -207,6 +262,8 @@ class OpenSearchProductService:
                     locale=request.locale,
                     index=self._index,
                     filters=request.filter_map(),
+                    facets=kinds,
+                    facet_size=request.facet_size,
                 )
         except OpenSearchError as exc:
             logger.warning("product search failed: %s", exc)
@@ -232,6 +289,7 @@ class OpenSearchProductService:
             page_size=request.page_size,
             match=found.match,
             retrieval="hybrid" if found.retrieval == "hybrid" else "lexical",
+            facets={key: _facet_result(facet) for key, facet in found.facets.items()},
         )
 
 

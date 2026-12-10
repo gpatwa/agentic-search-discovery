@@ -20,8 +20,10 @@ remove it when the pull request that delivers it merges.
 - **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation
   of the `AccountStore` protocol.
 - **Account deletion:** remove an account, its keys, its product index and its search log.
-- **Attribute facets:** counts per attribute value and price range (aggregations) with a search, so a storefront can
-  show "Sofas (12)" next to the filters. Attributes can be filtered and boosted today but not counted.
+- **Facets, follow-ups:** facet counts exist (see CATALOG_API.md). Left: disjunctive facets (counts for the other
+  values of a key being filtered, so selecting "Sofas" still shows "Tables (3)"); numeric range buckets and
+  histograms (today a number gives only min, max and count); case-insensitive grouping (needs a keyword normalizer,
+  so a rebuild); and facets over all matches for hybrid search, not just the top 100.
 - **Keyword search over attribute values:** attributes are filter-only; they are not in the searched fields or the
   embedded text, so "Sofas" in a category does not help a query find a product.
 - **Changing an attribute's type:** the first value seen fixes a key's type, and conflicting products are rejected at

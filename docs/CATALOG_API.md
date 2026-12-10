@@ -81,6 +81,45 @@ case-insensitive at query time (the index has no normalizer, which an existing i
 
 **Boosting.** A merchandising boost can use `attributes.<key>` as its `field`; see Merchandising below.
 
+## Facets
+
+Add `facets` to a search to get counts for a search page ("Category: Sofas (12), Tables (3)", "In stock", "Price").
+`facets` holds at most 10 unique keys, each an attribute key or the reserved name `brand`; `facet_size` (1 to 50,
+default 10) caps the values returned per text facet.
+
+```json
+{"query": "sofa", "facets": ["category", "in_stock", "price", "brand"], "facet_size": 5}
+```
+
+```json
+{
+  "total_matches": 15,
+  "facets": {
+    "category": {"type": "values", "values": [{"value": "Sofas", "count": 12}, {"value": "Tables", "count": 3}]},
+    "in_stock": {"type": "values", "values": [{"value": true, "count": 10}, {"value": false, "count": 5}]},
+    "price": {"type": "range", "min": 99.0, "max": 1299.0, "count": 15},
+    "brand": {"type": "values", "values": [{"value": "Acme", "count": 9}, {"value": "Zed", "count": 6}]}
+  }
+}
+```
+
+- Text, boolean and `brand` facets are `type: "values"`, ordered by count (highest first) then value. A numeric
+  attribute is `type: "range"` with its `min`, `max` and `count` (products that have a value). A key no product has
+  returns `{"type": "values", "values": []}`. `facets` is `{}` unless requested.
+- **Facets count exactly the set `total_matches` counts.** For a plain keyword search that is every match: the counts
+  come from OpenSearch aggregations on the same query (same filters, locale, synonyms, and the same all-words or
+  any-word match that produced the results). When hybrid search or merchandising rules rank the results here,
+  `total_matches` is the ranked list (at most 100), and the facets are counted over that list after hide, boost and
+  pin, before paging. So a hybrid facet can count fewer products than the catalogue holds, and a hidden product is not
+  counted. When a zero-result rewrite answers, the facets are the rewrite's. The merchandising preview counts each
+  side on its own results.
+- Values are grouped as stored, so case matters: "Sofas" and "sofas" are two values (filters, by contrast, ignore
+  case). A list-valued attribute counts each distinct value once per product. Products without a brand are not counted
+  under `brand`.
+- Filters narrow facets in the ordinary way: with `filters: {"category": "Sofas"}` the `category` facet shows only
+  Sofas. "Disjunctive" facets (counts for the other values of a key that is being filtered) are not done.
+- Each key's type comes from the index mapping, read once per account and refreshed after every load or rebuild.
+
 ## Hybrid search
 
 With an embedding model configured (`DISCOVERY_EMBEDDING_PROVIDER=local` or `azure_openai`), hybrid search is on by
