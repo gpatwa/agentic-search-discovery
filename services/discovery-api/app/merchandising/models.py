@@ -148,3 +148,39 @@ class SynonymBody(_Model):
 class SynonymSet(SynonymBody):
     synonym_id: str
     created_at: datetime
+
+
+RewriteStatus = Literal["suggested", "approved", "rejected"]
+MAX_SAMPLE_PRODUCTS = 3
+
+
+class RewriteBody(_Model):
+    """A query that finds nothing, and different wording to search instead. Both are normalised like the search log."""
+
+    query: str = Field(min_length=1, max_length=256)
+    rewrite: str = Field(min_length=1, max_length=120)
+
+    @field_validator("query", "rewrite", mode="before")
+    @classmethod
+    def _normalise(cls, value: object) -> object:
+        return normalize_query(value) if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _differs(self) -> RewriteBody:
+        if not self.query or not self.rewrite:
+            raise ValueError("query and rewrite must not be blank")
+        if self.query == self.rewrite:
+            raise ValueError("the rewrite must differ from the query")
+        return self
+
+
+class QueryRewrite(RewriteBody):
+    """A rewrite is used in search only once a person has approved it, and only when the query finds nothing."""
+
+    rewrite_id: str
+    status: RewriteStatus
+    source: str = Field(description="Who proposed it: 'manual', or 'llm:<provider>' from the offline suggestion job.")
+    products_found: int = Field(ge=0, description="How many products the rewrite returned when it was checked.")
+    sample_product_ids: tuple[str, ...] = Field(default=(), max_length=MAX_SAMPLE_PRODUCTS)
+    created_at: datetime
+    updated_at: datetime

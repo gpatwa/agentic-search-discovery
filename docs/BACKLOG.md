@@ -26,10 +26,10 @@ remove it when the pull request that delivers it merges.
   embedded text, so "Sofas" in a category does not help a query find a product.
 - **Changing an attribute's type:** the first value seen fixes a key's type, and conflicting products are rejected at
   load. Changing it (text to number, say) needs a rebuild that rewrites the stored values; there is no route for that.
-- **LLM rewrites for zero-result queries:** built offline from the search log's zero-result list, kept only if they
-  return products from the account's catalogue, approved by a person, and used only when the original query finds
-  nothing. Measure the share of zero-result searches rescued. Blanket expansion stays off (it lowered hybrid nDCG@10 by
-  0.046 on WANDS).
+- **Zero-result rewrites, follow-ups:** the offline suggestion job, review routes and the once-only fallback exist (see
+  CATALOG_API.md). Left: measure the rescued share on real traffic (`rescued_searches` against zero-result searches)
+  and whether rescued searches get clicks; scheduled suggestion runs per account; a UI for review. Blanket expansion
+  stays off (it lowered hybrid nDCG@10 by 0.046 on WANDS).
 - **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters.
   The filters themselves exist now (`filters` on search); what is left is the model step that proposes them from the
   query and the check that keeps its output inside the account's attribute keys and values.

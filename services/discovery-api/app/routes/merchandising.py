@@ -1,16 +1,29 @@
 """Merchandising routes for the self-serve catalogue API: rules (pin, boost, bury, hide), synonyms and a preview.
 
 Authenticated by ``X-API-Key`` like the rest of the catalogue API; an account sees and changes only its own rules and
-synonyms. Changes apply to the next search, with no re-index. Nothing here calls a model.
+synonyms. Changes apply to the next search, with no re-index. Nothing here calls a model: query rewrites are proposed
+offline (``python -m app.merchandising.suggest``) and used in search only after a person approves them here.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict
 
 from app.accounts import Account
-from app.merchandising import LimitReached, MerchandisingStore, Rule, RuleBody, SynonymBody, SynonymSet
+from app.merchandising import (
+    DuplicateRewrite,
+    LimitReached,
+    MerchandisingStore,
+    QueryRewrite,
+    RewriteBody,
+    Rule,
+    RuleBody,
+    SynonymBody,
+    SynonymSet,
+)
 from app.routes import catalog
 from app.routes.catalog import require_account
 from app.routes.products import ProductSearchRequest, ProductSearchResponse
@@ -28,6 +41,10 @@ class RuleList(_Model):
 
 class SynonymList(_Model):
     synonyms: tuple[SynonymSet, ...]
+
+
+class RewriteList(_Model):
+    rewrites: tuple[QueryRewrite, ...]
 
 
 class PreviewResponse(_Model):
@@ -100,6 +117,55 @@ def create_synonyms(body: SynonymBody, account: Account = Depends(require_accoun
 def delete_synonyms(synonym_id: str, account: Account = Depends(require_account)) -> Response:
     if not _store().delete_synonyms(account.account_id, synonym_id):
         raise _not_found("synonym set")
+    return Response(status_code=204)
+
+
+@router.get("/v1/merchandising/rewrites", response_model=RewriteList)
+def list_rewrites(
+    status: Literal["suggested", "approved", "rejected"] | None = Query(default=None),
+    account: Account = Depends(require_account),
+) -> RewriteList:
+    return RewriteList(rewrites=tuple(_store().list_rewrites(account.account_id, status)))
+
+
+@router.post("/v1/merchandising/rewrites", response_model=QueryRewrite, status_code=201)
+def create_rewrite(body: RewriteBody, account: Account = Depends(require_account)) -> QueryRewrite:
+    """Add a rewrite by hand. A person typed it, so it is approved at once; it must find at least one product."""
+    store = _store()
+    found = catalog.run_search(account, ProductSearchRequest(query=body.rewrite, page_size=3), merchandise=False)
+    if found.error is not None:
+        raise HTTPException(status_code=503, detail="The catalogue is unavailable right now.")
+    if found.total_matches == 0:
+        raise HTTPException(status_code=422, detail="That rewrite finds no products in this catalogue.")
+    try:
+        return store.add_rewrite(
+            account.account_id, body, status="approved", source="manual", products_found=found.total_matches,
+            sample_product_ids=tuple(result.product_id for result in found.results[:3]),
+        )
+    except (DuplicateRewrite, LimitReached) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.post("/v1/merchandising/rewrites/{rewrite_id}/approve", response_model=QueryRewrite)
+def approve_rewrite(rewrite_id: str, account: Account = Depends(require_account)) -> QueryRewrite:
+    rewrite = _store().set_rewrite_status(account.account_id, rewrite_id, "approved")
+    if rewrite is None:
+        raise _not_found("rewrite")
+    return rewrite
+
+
+@router.post("/v1/merchandising/rewrites/{rewrite_id}/reject", response_model=QueryRewrite)
+def reject_rewrite(rewrite_id: str, account: Account = Depends(require_account)) -> QueryRewrite:
+    rewrite = _store().set_rewrite_status(account.account_id, rewrite_id, "rejected")
+    if rewrite is None:
+        raise _not_found("rewrite")
+    return rewrite
+
+
+@router.delete("/v1/merchandising/rewrites/{rewrite_id}", status_code=204)
+def delete_rewrite(rewrite_id: str, account: Account = Depends(require_account)) -> Response:
+    if not _store().delete_rewrite(account.account_id, rewrite_id):
+        raise _not_found("rewrite")
     return Response(status_code=204)
 
 

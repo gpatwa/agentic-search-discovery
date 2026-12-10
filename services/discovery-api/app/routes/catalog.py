@@ -307,7 +307,24 @@ def search_catalog(request: ProductSearchRequest, account: Account = Depends(req
 
 
 def run_search(account: Account, request: ProductSearchRequest, *, merchandise: bool = True) -> ProductSearchResponse:
-    """Search the account's catalogue, with its synonyms and rules unless ``merchandise`` is False."""
+    """Search the account's catalogue, with its synonyms and rules unless ``merchandise`` is False.
+
+    When the query finds nothing and the account has an approved rewrite for it, the rewrite is searched instead
+    (same filters, locale and paging), once. No model runs here: rewrites are proposed offline and approved by a person.
+    """
+    response = _search_once(account, request, merchandise=merchandise)
+    if not merchandise or merchandising is None or response.error is not None or response.total_matches != 0:
+        return response
+    rewrite = merchandising.approved_rewrite(account.account_id, request.query)
+    if rewrite is None:
+        return response
+    rescued = _search_once(account, request.model_copy(update={"query": rewrite.rewrite}), merchandise=True)
+    if rescued.error is not None or rescued.total_matches == 0:
+        return response
+    return rescued.model_copy(update={"rewritten_query": rewrite.rewrite})
+
+
+def _search_once(account: Account, request: ProductSearchRequest, *, merchandise: bool) -> ProductSearchResponse:
     opensearch = _client()
     try:
         if not opensearch.index_exists(account.product_index):
@@ -362,6 +379,7 @@ def _logged(
         retrieval=response.retrieval,
         match=response.match,
         hit_ids=tuple(result.product_id for result in response.results),
+        rewritten_query=response.rewritten_query,
         latency_ms=(time.perf_counter() - started) * 1000,
     )
     try:
@@ -394,6 +412,9 @@ class SummaryResponse(_Model):
     keyword_only_searches: int = Field(description="Searches that ran without the model.")
     latency_p50_ms: float | None
     latency_p95_ms: float | None
+    rescued_searches: int = Field(
+        default=0, description="Searches that found nothing and were answered by an approved rewrite."
+    )
 
 
 def _log() -> QueryLog:
@@ -427,7 +448,7 @@ def analytics_summary(days: int = _DAYS, account: Account = Depends(require_acco
         days=days, searches=summary.searches, unique_queries=summary.unique_queries,
         zero_result_searches=summary.zero_result_searches, zero_result_rate=summary.zero_result_rate,
         keyword_only_searches=summary.keyword_only_searches, latency_p50_ms=summary.latency_p50_ms,
-        latency_p95_ms=summary.latency_p95_ms,
+        latency_p95_ms=summary.latency_p95_ms, rescued_searches=summary.rescued_searches,
     )
 
 
