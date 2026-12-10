@@ -106,7 +106,15 @@ class FakeCluster:
             return httpx.Response(200, json={"created": len(source), "failures": []})
         if parts[-1] == "_mapping":
             concrete = self.resolve(parts[0])
-            return httpx.Response(200, json={concrete: {"mappings": self.mappings[concrete]}})
+            mappings = dict(self.mappings[concrete])
+            fixed = self.attribute_types.get(concrete)
+            if fixed and "attributes" in mappings.get("properties", {}):  # dynamic mapping adds a property per key
+                properties = dict(mappings["properties"])
+                properties["attributes"] = {
+                    **properties["attributes"], "properties": {key: {"type": kind} for key, kind in fixed.items()}
+                }
+                mappings["properties"] = properties
+            return httpx.Response(200, json={concrete: {"mappings": mappings}})
         if request.method == "DELETE":
             if len(parts) == 1:
                 self.indexes.pop(parts[0], None)
@@ -219,14 +227,54 @@ class FakeCluster:
             hits = [{"_id": pid, "_score": 1.0, "_source": docs[pid]} for pid in inner["ids"]["values"] if pid in docs]
             return httpx.Response(200, json={"hits": {"total": {"value": len(hits)}, "hits": hits}})
         clauses = [c["multi_match"] for c in inner["bool"]["should"]] if "bool" in inner else [inner["multi_match"]]
-        alternatives = [set(clause["query"].lower().split()) for clause in clauses]  # query plus synonym rewrites
+        alternatives = [(set(c["query"].lower().split()), c.get("operator")) for c in clauses]  # query plus rewrites
         scored = sorted(
-            ((max(len(words & set(d["title"].lower().split())) for words in alternatives), pid)
-             for pid, d in docs.items()),
+            ((max(
+                len(words & set(d["title"].lower().split()))
+                if operator != "and" or words <= set(d["title"].lower().split()) else 0
+                for words, operator in alternatives
+            ), pid) for pid, d in docs.items()),
             key=lambda item: (-item[0], item[1]),
         )
         hits = [{"_id": pid, "_score": float(s), "_source": docs[pid]} for s, pid in scored if s > 0]
-        return httpx.Response(200, json={"hits": {"total": {"value": len(hits)}, "hits": hits[: body["size"]]}})
+        found: dict = {"hits": {"total": {"value": len(hits)}, "hits": hits[body.get("from", 0) :][: body["size"]]}}
+        if "aggs" in body:  # aggregations run over every match, not just the page
+            found["aggregations"] = {
+                name: cls._aggregate(spec, [docs[hit["_id"]] for hit in hits]) for name, spec in body["aggs"].items()
+            }
+        return httpx.Response(200, json=found)
+
+    @staticmethod
+    def _aggregate(spec: dict, matched: list[dict]) -> dict:
+        """``terms`` (size, count-then-key order) and ``stats`` over the matched documents, as OpenSearch reports them."""
+        (kind, args), = spec.items()
+        path = args["field"]
+        values: list[list] = []
+        for doc in matched:
+            if path == "brand.raw":
+                raw = doc.get("brand", "")
+            else:
+                raw = doc.get("attributes", {}).get(path.removeprefix("attributes."))
+            if raw is not None:
+                values.append(raw if isinstance(raw, list) else [raw])
+        if kind == "stats":
+            numbers = [v for vs in values for v in vs if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            return {
+                "count": len(numbers), "min": min(numbers) if numbers else None,
+                "max": max(numbers) if numbers else None,
+            }
+        assert kind == "terms" and args["order"] == [{"_count": "desc"}, {"_key": "asc"}], spec
+        counts: dict = {}
+        for vs in values:
+            for key in {(int(v) if isinstance(v, bool) else v) for v in vs}:  # a boolean's key is 1 or 0
+                counts[key] = counts.get(key, 0) + 1
+        buckets = []
+        for key, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[: args["size"]]:
+            bucket = {"key": key, "doc_count": count}
+            if path != "brand.raw" and any(isinstance(v, bool) for vs in values for v in vs):
+                bucket["key_as_string"] = "true" if key else "false"
+            buckets.append(bucket)
+        return {"buckets": buckets}
 
 
 @pytest.fixture
@@ -237,6 +285,7 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "signup_enabled", True)
     monkeypatch.setattr(catalog, "embedder", None)
     monkeypatch.setattr(catalog, "_index_specs", {})
+    monkeypatch.setattr(catalog, "_attribute_types", {})
     monkeypatch.setattr(catalog, "query_log", None)
     monkeypatch.setattr(catalog, "merchandising", SqliteMerchandisingStore(tmp_path / "accounts.db"))
     return fake

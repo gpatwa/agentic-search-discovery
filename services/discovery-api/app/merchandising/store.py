@@ -119,7 +119,7 @@ class SqliteMerchandisingStore:
         with self._lock:
             rows = self._db.execute(
                 "SELECT rule_id, body, created_at, updated_at FROM merch_rules WHERE account_id = ? "
-                "ORDER BY created_at, rule_id",
+                "ORDER BY created_at, rowid",
                 (account_id,),
             ).fetchall()
         return [_rule(*row) for row in rows]
@@ -164,7 +164,7 @@ class SqliteMerchandisingStore:
     def list_synonyms(self, account_id: str) -> list[SynonymSet]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT synonym_id, body, created_at FROM synonym_sets WHERE account_id = ? ORDER BY created_at, synonym_id",
+                "SELECT synonym_id, body, created_at FROM synonym_sets WHERE account_id = ? ORDER BY created_at, rowid",
                 (account_id,),
             ).fetchall()
         return [_synonyms(*row) for row in rows]
@@ -196,7 +196,7 @@ class SqliteMerchandisingStore:
         with self._lock:
             rows = self._db.execute(
                 f"SELECT {_REWRITE_COLUMNS} FROM query_rewrites WHERE account_id = ? {where} "
-                "ORDER BY created_at, rewrite_id",
+                "ORDER BY created_at, rowid",
                 args,
             ).fetchall()
         return [_rewrite(*row) for row in rows]

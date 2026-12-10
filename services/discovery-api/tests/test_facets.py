@@ -1,0 +1,385 @@
+"""Facet counts on catalogue search: request validation, OpenSearch aggregations for plain keyword search, Python
+counting for results ranked here (hybrid fusion, merchandising rules), the rewrite fallback and the type cache.
+Routes run against the fake cluster from test_catalog_api, which answers ``terms`` and ``stats`` aggregations."""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from tests.test_catalog_api import FakeEmbedder, _product, _sign_up, cluster, model  # noqa: F401 - fixtures
+
+from app.opensearch.client import OpenSearchClient
+from app.opensearch.products import (
+    Facet,
+    FacetValue,
+    ProductHit,
+    attribute_types,
+    facet_aggregations,
+    facet_kinds,
+    facets_from_aggregations,
+    facets_from_hits,
+)
+from app.routes import catalog, merchandising
+from app.routes.products import ProductSearchRequest
+
+
+@pytest.fixture
+def api() -> TestClient:
+    app = FastAPI()
+    app.include_router(catalog.router)
+    app.include_router(merchandising.router)
+    return TestClient(app)
+
+
+def _p(pid: str, title: str, brand: str = "", locale: str = "us", **attributes):  # type: ignore[no-untyped-def]
+    return {"product_id": pid, "locale": locale, "title": title, "brand": brand, "attributes": attributes}
+
+
+def _load(api: TestClient, key: dict, *products: dict) -> None:
+    response = api.put("/v1/catalog/products", headers=key, json={"products": list(products)})
+    assert response.status_code == 200 and response.json()["failed"] == [], response.text
+
+
+def _search(api: TestClient, key: dict, query: str = "sofa", **extra) -> dict:  # type: ignore[no-untyped-def]
+    response = api.post("/v1/catalog/search", headers=key, json={"query": query, **extra})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _values(facet: dict) -> list[tuple]:
+    return [(v["value"], v["count"]) for v in facet["values"]]
+
+
+def _catalogue(api: TestClient) -> dict:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    _load(
+        api, key,
+        _p("P1", "grey sofa", "Acme", category="Sofas", in_stock=True, price=499, tags=["a", "b"]),
+        _p("P2", "blue sofa", "Acme", category="Sofas", in_stock=False, price=1299.5, tags=["a"]),
+        _p("P3", "green sofa", "Zed", category="Sofas", in_stock=True, price=99, tags=["b"]),
+        _p("P4", "sofa table", "Zed", category="Tables", in_stock=True),
+        _p("P5", "sofa mat", "", category="sofas"),
+        _p("P6", "office chair", "Acme", category="Chairs", in_stock=True, price=10),
+    )
+    return key
+
+
+# Request validation -----------------------------------------------------------------------------------------------
+
+def _request(**extra):  # type: ignore[no-untyped-def]
+    return ProductSearchRequest.model_validate({"query": "sofa", **extra})
+
+
+def test_facet_request_defaults_and_valid_keys() -> None:
+    assert _request().facets == [] and _request().facet_size == 10
+    request = _request(facets=["brand", "category", "price"], facet_size=50)
+    assert request.facets == ["brand", "category", "price"] and request.facet_size == 50
+    assert _request(facets=[f"k{i}" for i in range(10)]).facets
+
+
+@pytest.mark.parametrize("extra", [
+    {"facets": [f"k{i}" for i in range(11)]},
+    {"facets": ["a", "a"]},
+    {"facets": ["Bad-Key"]},
+    {"facets": [""]},
+    {"facets": ["1st"]},
+    {"facets": [3]},
+    {"facets": "brand"},
+    {"facet_size": 0},
+    {"facet_size": 51},
+    {"facet_size": "10"},
+])
+def test_facet_request_rejections(extra) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(ValidationError):
+        _request(**extra)
+
+
+def test_a_bad_facet_is_a_422_over_http(cluster, api) -> None:  # noqa: F811
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    response = api.post("/v1/catalog/search", headers=key, json={"query": "sofa", "facets": ["a", "a"]})
+    assert response.status_code == 422
+
+
+# Plain keyword search: aggregations -------------------------------------------------------------------------------
+
+def test_no_facets_requested_means_none_and_no_aggs_are_sent(cluster, api, monkeypatch) -> None:  # noqa: F811
+    key = _catalogue(api)
+    bodies: list[dict] = []
+    original = cluster.__call__
+
+    def spy(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/_search"):
+            bodies.append(json.loads(request.content))
+        return original(request)
+
+    monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    found = _search(api, key)
+    assert found["facets"] == {} and found["total_matches"] == 5
+    assert bodies and all("aggs" not in body for body in bodies)
+
+
+def test_text_boolean_numeric_and_brand_facets(cluster, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    found = _search(api, key, facets=["category", "in_stock", "price", "brand"])
+    assert list(found["facets"]) == ["category", "in_stock", "price", "brand"]
+    assert found["total_matches"] == 5
+    # Case-sensitive grouping, like the terms aggregation: "sofas" is its own value.
+    assert found["facets"]["category"] == {
+        "type": "values", "values": [
+            {"value": "Sofas", "count": 3}, {"value": "Tables", "count": 1}, {"value": "sofas", "count": 1},
+        ], "min": None, "max": None, "count": 0,
+    }
+    assert _values(found["facets"]["in_stock"]) == [(True, 3), (False, 1)]
+    assert all(isinstance(v["value"], bool) for v in found["facets"]["in_stock"]["values"])
+    assert found["facets"]["price"] == {"type": "range", "values": [], "min": 99.0, "max": 1299.5, "count": 3}
+    assert _values(found["facets"]["brand"]) == [("Acme", 2), ("Zed", 2)]  # the product without a brand is not a value
+
+
+def test_the_facets_count_all_matches_not_just_the_page(cluster, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    found = _search(api, key, facets=["category"], page_size=1)
+    assert len(found["results"]) == 1 and sum(v["count"] for v in found["facets"]["category"]["values"]) == 5
+
+
+def test_list_attributes_count_each_product_once_per_value(cluster, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    assert _values(_search(api, key, facets=["tags"])["facets"]["tags"]) == [("a", 2), ("b", 2)]
+
+
+def test_unknown_key_is_empty_and_sends_no_aggregation(cluster, api, monkeypatch) -> None:  # noqa: F811
+    key = _catalogue(api)
+    bodies: list[dict] = []
+    original = cluster.__call__
+
+    def spy(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/_search"):
+            bodies.append(json.loads(request.content))
+        return original(request)
+
+    monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    found = _search(api, key, facets=["nothing", "category"])
+    assert found["facets"]["nothing"] == {"type": "values", "values": [], "min": None, "max": None, "count": 0}
+    assert _values(found["facets"]["category"])[0] == ("Sofas", 3)
+    assert set(bodies[0]["aggs"]) == {"facet_category"}
+
+
+def test_facet_size_caps_values_and_ties_break_by_value(cluster, api) -> None:  # noqa: F811
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    _load(api, key, *[_p(f"P{i}", "sofa", color=c) for i, c in enumerate("dbacbd", start=1)])
+    full = _values(_search(api, key, facets=["color"])["facets"]["color"])
+    assert full == [("b", 2), ("d", 2), ("a", 1), ("c", 1)]  # count desc, then value asc
+    assert _values(_search(api, key, facets=["color"], facet_size=3)["facets"]["color"]) == full[:3]
+    assert _values(_search(api, key, facets=["color"], facet_size=1)["facets"]["color"]) == [("b", 2)]
+
+
+def test_aggregations_come_from_the_widened_run(cluster, api, monkeypatch) -> None:  # noqa: F811
+    key = _catalogue(api)
+    seen: list[tuple[str, dict]] = []
+    original = cluster.__call__
+
+    def spy(request: httpx.Request) -> httpx.Response:
+        response = original(request)
+        if request.url.path.endswith("/_search"):
+            body = json.loads(request.content)
+            seen.append((body["query"]["multi_match"]["operator"], response.json()))
+        return response
+
+    monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    found = _search(api, key, "grey chair", facets=["category"])  # no product has both words: widen to any word
+    assert found["match"] == "any" and found["total_matches"] == 2
+    assert [operator for operator, _ in seen] == ["and", "or"]
+    assert "aggregations" in seen[0][1] and seen[0][1]["hits"]["total"]["value"] == 0
+    assert _values(found["facets"]["category"]) == [("Chairs", 1), ("Sofas", 1)]
+
+
+def test_filters_narrow_the_facets(cluster, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    found = _search(api, key, facets=["category", "brand", "in_stock"], filters={"category": "Sofas", "in_stock": True})
+    assert found["total_matches"] == 2
+    assert _values(found["facets"]["category"]) == [("Sofas", 2)]  # ignoring case, the filter also matches "sofas"
+    assert _values(found["facets"]["brand"]) == [("Acme", 1), ("Zed", 1)]
+    assert _values(found["facets"]["in_stock"]) == [(True, 2)]
+    assert _values(_search(api, key, facets=["category"], locale="de")["facets"]["category"]) == []
+
+
+# Results ranked here: Python counting ------------------------------------------------------------------------------
+
+def test_hybrid_facets_are_counted_in_python_with_the_same_shapes(cluster, model, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    found = _search(api, key, facets=["category", "in_stock", "price", "brand", "tags", "nothing"])
+    assert found["retrieval"] == "hybrid"
+    facets = found["facets"]
+    total = found["total_matches"]
+    assert total >= 5
+    # Every keyword match is in the fused list, so the shapes and the counts for those products agree with the
+    # aggregations; the vector side may add products, so compare against what came back.
+    assert facets["nothing"] == {"type": "values", "values": [], "min": None, "max": None, "count": 0}
+    assert facets["price"]["type"] == "range" and facets["price"]["count"] >= 3
+    assert facets["price"]["min"] <= 99.0 and facets["price"]["max"] >= 1299.5
+    for name in ("category", "in_stock", "brand", "tags"):
+        assert facets[name]["type"] == "values" and facets[name]["min"] is None and facets[name]["count"] == 0
+        counts = [v["count"] for v in facets[name]["values"]]
+        assert counts == sorted(counts, reverse=True) and all(c <= total for c in counts)
+    assert all(isinstance(v["value"], bool) for v in facets["in_stock"]["values"])
+    assert dict(_values(facets["category"]))["Sofas"] >= 3
+
+
+def test_rules_rerank_counts_the_ranked_list_hidden_out_pinned_in(cluster, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    before = _search(api, key, facets=["category", "brand"])
+    assert _values(before["facets"]["category"])[0] == ("Sofas", 3)
+    rule = api.post("/v1/merchandising/rules", headers=key, json={
+        "name": "hide and pin", "condition": {"match": "always"}, "hide": ["P1", "P2"],
+        "pins": [{"product_id": "P6", "position": 1}],
+    })
+    assert rule.status_code == 201, rule.text
+    found = _search(api, key, facets=["category", "brand"], page_size=1)  # counted before paging
+    assert found["total_matches"] == 4 and found["applied_rules"]
+    assert [r["product_id"] for r in found["results"]] == ["P6"]
+    assert _values(found["facets"]["category"]) == [
+        ("Chairs", 1), ("Sofas", 1), ("Tables", 1), ("sofas", 1),
+    ]  # P1 and P2 are gone, the pinned chair is counted
+    assert dict(_values(found["facets"]["brand"])) == {"Acme": 1, "Zed": 2}
+    # The preview's two sides each count their own results.
+    preview = api.post("/v1/merchandising/preview", headers=key, json={"query": "sofa", "facets": ["category"]}).json()
+    assert dict(_values(preview["with_merchandising"]["facets"]["category"])) == {
+        "Chairs": 1, "Sofas": 1, "Tables": 1, "sofas": 1,
+    }
+    assert dict(_values(preview["without_merchandising"]["facets"]["category"])) == {
+        "Sofas": 3, "Tables": 1, "sofas": 1,
+    }
+
+
+def test_a_rewrite_that_answers_returns_its_own_facets(cluster, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    created = api.post("/v1/merchandising/rewrites", headers=key, json={"query": "couch", "rewrite": "chair"})
+    assert created.status_code == 201, created.text
+    found = _search(api, key, "couch", facets=["category"])
+    assert found["rewritten_query"] == "chair" and found["total_matches"] == 1
+    assert _values(found["facets"]["category"]) == [("Chairs", 1)]
+    nothing = _search(api, key, "zeppelin", facets=["category"])
+    assert nothing["total_matches"] == 0 and nothing["facets"]["category"]["values"] == []
+
+
+# The attribute type cache --------------------------------------------------------------------------------------------
+
+def test_the_type_cache_is_dropped_by_a_load_that_adds_a_key(cluster, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    assert _search(api, key, facets=["warranty"])["facets"]["warranty"]["values"] == []
+    assert catalog._attribute_types  # read once and kept
+    _load(api, key, _p("P7", "sofa bed", warranty=2, material="oak"))
+    found = _search(api, key, facets=["warranty", "material"])
+    assert found["facets"]["warranty"] == {"type": "range", "values": [], "min": 2.0, "max": 2.0, "count": 1}
+    assert _values(found["facets"]["material"]) == [("oak", 1)]
+
+
+def test_the_types_are_read_once_per_index_until_a_load(cluster, api, monkeypatch) -> None:  # noqa: F811
+    key = _catalogue(api)
+    reads: list[str] = []
+    real = catalog.attribute_types
+    monkeypatch.setattr(catalog, "attribute_types", lambda c, i: reads.append(i) or real(c, i))
+    for _ in range(3):
+        _search(api, key, facets=["category"])
+    assert len(reads) == 1
+    _search(api, key)  # no facets: the mapping is not read at all
+    _load(api, key, _p("P8", "sofa", extra=1))
+    _search(api, key, facets=["category"])
+    assert len(reads) == 2
+
+
+# Pure functions ---------------------------------------------------------------------------------------------------
+
+def _hit(pid: str, brand: str = "", **attributes) -> ProductHit:  # type: ignore[no-untyped-def]
+    return ProductHit(product_id=pid, title=pid, brand=brand, color="", snippet="", score=1.0, attributes=attributes)
+
+
+def test_attribute_types_reads_the_mapping(cluster, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    index = next(iter(cluster.indexes))
+    assert attribute_types(catalog._client(), index) == {
+        "category": "keyword", "in_stock": "boolean", "price": "double", "tags": "keyword",
+    }
+    assert key  # the account owns the index above
+
+
+def test_facet_kinds_and_aggregation_bodies() -> None:
+    kinds = facet_kinds(["brand", "category", "in_stock", "price", "gone"], {
+        "category": "keyword", "in_stock": "boolean", "price": "double",
+    })
+    assert kinds == {"brand": "brand", "category": "keyword", "in_stock": "boolean", "price": "double", "gone": None}
+    order = [{"_count": "desc"}, {"_key": "asc"}]
+    assert facet_aggregations(kinds, 5) == {
+        "facet_brand": {"terms": {"field": "brand.raw", "size": 6, "order": order}},
+        "facet_category": {"terms": {"field": "attributes.category", "size": 5, "order": order}},
+        "facet_in_stock": {"terms": {"field": "attributes.in_stock", "size": 5, "order": order}},
+        "facet_price": {"stats": {"field": "attributes.price"}},
+    }
+    assert facet_aggregations({}, 5) == {}
+
+
+def test_parsing_an_aggregation_response() -> None:
+    kinds = {"brand": "brand", "category": "keyword", "in_stock": "boolean", "price": "double", "gone": None, "bare": "double"}
+    parsed = facets_from_aggregations({
+        "facet_brand": {"buckets": [{"key": "", "doc_count": 9}, {"key": "Zed", "doc_count": 2}, {"key": "Acme", "doc_count": 2}]},
+        "facet_category": {"buckets": [{"key": "b", "doc_count": 1}, {"key": "a", "doc_count": 1}, {"key": "c", "doc_count": 4}]},
+        "facet_in_stock": {"buckets": [
+            {"key": 0, "key_as_string": "false", "doc_count": 1}, {"key": 1, "key_as_string": "true", "doc_count": 3},
+        ]},
+        "facet_price": {"count": 2, "min": 1.0, "max": 4.0, "avg": 2.5, "sum": 5.0},
+        "facet_bare": {"count": 0, "min": None, "max": None, "avg": None, "sum": 0.0},
+    }, kinds, 2)
+    assert list(parsed) == list(kinds)
+    assert parsed["brand"].values == (FacetValue("Acme", 2), FacetValue("Zed", 2))
+    assert parsed["category"].values == (FacetValue("c", 4), FacetValue("a", 1))  # capped at 2, ties by value
+    assert parsed["in_stock"].values == (FacetValue(True, 3), FacetValue(False, 1))
+    assert parsed["price"] == Facet(type="range", min=1.0, max=4.0, count=2)
+    assert parsed["bare"] == Facet(type="range")
+    assert parsed["gone"] == Facet()
+    assert facets_from_aggregations({}, {"category": "keyword"}, 5) == {"category": Facet()}
+
+
+def test_counting_over_hits() -> None:
+    hits = [
+        _hit("1", "Acme", category="Sofas", in_stock=True, price=10, tags=["a", "b"]),
+        _hit("2", "Acme", category="sofas", in_stock=False, price=2.5, tags=["a"]),
+        _hit("3", "", category="Sofas", in_stock=True, price="cheap", tags="a"),  # wrong types are ignored
+        _hit("4", "Zed", in_stock="yes", price=True),
+    ]
+    kinds = {"brand": "brand", "category": "keyword", "in_stock": "boolean", "price": "double", "tags": "keyword", "x": None}
+    result = facets_from_hits(hits, kinds, 10)
+    assert result["brand"].values == (FacetValue("Acme", 2), FacetValue("Zed", 1))
+    assert result["category"].values == (FacetValue("Sofas", 2), FacetValue("sofas", 1))
+    assert result["in_stock"].values == (FacetValue(True, 2), FacetValue(False, 1))
+    assert result["price"] == Facet(type="range", min=2.5, max=10.0, count=2)  # a bool is not a number
+    assert result["tags"].values == (FacetValue("a", 3), FacetValue("b", 1))
+    assert result["x"] == Facet()
+    assert facets_from_hits(hits, {"category": "keyword"}, 1)["category"].values == (FacetValue("Sofas", 2),)
+    assert facets_from_hits([], {"price": "double", "category": "keyword"}, 5) == {
+        "price": Facet(type="range"), "category": Facet(),
+    }
+    assert facets_from_hits(hits, {}, 5) == {}
+
+
+def test_a_key_added_by_another_process_is_found(cluster, api) -> None:  # noqa: F811
+    key = _catalogue_for_new_key(api)
+    catalog._attribute_types.clear()
+    assert _facet_search(api, key, ["category"])["facets"]["category"]["values"] != []
+    catalog._attribute_types[next(iter(catalog._attribute_types))] = {}  # as if cached before another worker's load
+    assert _facet_search(api, key, ["category"])["facets"]["category"]["values"] != []
+
+
+def _catalogue_for_new_key(api) -> dict:  # type: ignore[no-untyped-def]
+    account = _sign_up(api, "Worker")
+    headers = {"X-API-Key": account["api_key"]}
+    api.put("/v1/catalog/products", headers=headers, json={"products": [
+        {**_product("W1", "grey sofa"), "attributes": {"category": "Sofas"}}]})
+    return headers
+
+
+def _facet_search(api, headers, facets):  # type: ignore[no-untyped-def]
+    return api.post("/v1/catalog/search", headers=headers, json={"query": "sofa", "facets": facets}).json()
