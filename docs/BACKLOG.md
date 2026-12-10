@@ -41,6 +41,37 @@ remove it when the pull request that delivers it merges.
   click-through and low-engagement queries, not only zero results.
 - **Per-account quotas:** limits on product count, request rate and index size.
 
+## Search engines: Meilisearch support (agreed 2026-12-10)
+
+Meilisearch would run as a second engine behind the same API, not as a fork: the layer above the engine (accounts,
+merchandising, rewrites, analytics, evaluation) stays this repository's. Do the items in this order; each later one
+depends on the earlier ones.
+
+- **Engine interface for the catalogue API (prerequisite):** the catalogue path calls OpenSearch code directly
+  (`app/routes/catalog.py`, `app/accounts/deletion.py`, `app/accounts/store.py`, `app/merchandising/engine.py` import
+  `app/opensearch/products.py` and `client.py`). Extract one protocol for what they use: create, load and delete
+  products; search with filters, facets and boosts; vector search; dated indexes with an alias swap for rebuilds;
+  listing and removing an account's indexes. OpenSearch becomes the first implementation, with no change in behaviour
+  (the existing tests and a live check must pass unchanged).
+- **Meilisearch benchmark (decision gate):** before any adapter, run WANDS and ESCI (en, es, ja) on Meilisearch
+  Community Edition in Docker: keyword only, and hybrid with the same Arctic Embed vectors supplied by us. Compare
+  nDCG@10 with the current BM25 and weighted-RRF numbers in `docs/research/retrieval-benchmarks.md`, and check
+  Japanese with its built-in tokenizer. Needs the owner's go-ahead for the image pull; the owner decides go or no-go
+  from the result.
+- **Meilisearch adapter (Community Edition only):** implement the engine protocol on Meilisearch, behind a setting
+  such as `DISCOVERY_SEARCH_ENGINE=opensearch|meilisearch`. Map: products and attributes to documents and filterable
+  attributes; facets; synonyms; vectors as user-provided embeddings; rebuilds to a new index plus an index swap;
+  account deletion to deleting the account's indexes. Known differences to settle in the design, checked against the
+  docs at the time: Meilisearch blends keyword and vector results with its own ratio rather than our weighted RRF, so
+  either accept its blend or fuse in our layer; merchandising rules and approved rewrites stay in our layer for both
+  engines. Same tests, run against both engines, plus a live check.
+- **Licence boundary:** use only the MIT-licensed Community Edition. The Enterprise Edition is under BUSL-1.1 and
+  needs a commercial agreement for production; sharding (one index across machines) is Enterprise-only. So each index
+  runs on one machine. Any use of Enterprise binaries needs the owner's explicit approval (licensing gate).
+- **Ideas to borrow, engine-independent:** typo tolerance; prefix search as you type (ties in with autocomplete);
+  browser-safe limited keys in the style of Meilisearch tenant tokens (this is phase 2 of click and conversion events,
+  and also covers search from a browser); an InstantSearch-compatible response so existing front-end widgets work.
+
 ## Infrastructure
 
 - **Pilot search VM on OpenSearch 3.10.1:** local development moved to 3.10.1 on 2026-12-09, but
