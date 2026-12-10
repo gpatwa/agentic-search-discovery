@@ -41,6 +41,55 @@ class Identity:
     subject: str  # the token's object id, kept for audit
 
 
+class JwksCache:
+    """Fetch and cache an issuer's RSA signing keys (TTL, rate-limited forced refresh, keeps keys if a fetch fails)."""
+
+    def __init__(
+        self,
+        jwks_url: str,
+        *,
+        ttl_seconds: float = 3600.0,
+        timeout: float = 5.0,
+        transport: httpx.BaseTransport | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._jwks_url = jwks_url
+        self._ttl = ttl_seconds
+        self._clock = clock
+        self._http = httpx.Client(timeout=timeout, transport=transport)
+        self._lock = threading.Lock()
+        self._keys: dict[str, dict[str, Any]] = {}
+        self._fetched_at = -1e18
+
+    def _refresh(self, *, force: bool) -> None:
+        now = self._clock()
+        with self._lock:
+            age = now - self._fetched_at
+            if not force and age < self._ttl and self._keys:
+                return
+            if force and age < JWKS_MIN_REFRESH_SECONDS:
+                return  # an unknown kid must not let a caller make us refetch on every request
+            try:
+                response = self._http.get(self._jwks_url)
+                response.raise_for_status()
+                keys = {k["kid"]: k for k in response.json()["keys"] if k.get("kty") == "RSA" and "kid" in k}
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                logger.warning("jwks fetch failed: %s", type(exc).__name__)
+                if not self._keys:
+                    raise AuthError(503, "signing keys unavailable") from exc
+                return  # keep serving with the cached keys
+            self._keys, self._fetched_at = keys, now
+
+    def key_for(self, kid: str) -> dict[str, Any]:
+        self._refresh(force=False)
+        if kid not in self._keys:
+            self._refresh(force=True)
+        key = self._keys.get(kid)
+        if key is None:
+            raise AuthError(401, "unknown signing key")
+        return key
+
+
 class TokenVerifier:
     def __init__(
         self,
@@ -68,40 +117,9 @@ class TokenVerifier:
         self._issuer = issuer or f"https://login.microsoftonline.com/{entra_tenant_id}/v2.0"
         self._jwks_url = jwks_url or f"https://login.microsoftonline.com/{entra_tenant_id}/discovery/v2.0/keys"
         self._leeway = leeway_seconds
-        self._ttl = jwks_ttl_seconds
-        self._clock = clock
-        self._http = httpx.Client(timeout=timeout, transport=transport)
-        self._lock = threading.Lock()
-        self._keys: dict[str, dict[str, Any]] = {}
-        self._fetched_at = -1e18
-
-    def _refresh(self, *, force: bool) -> None:
-        now = self._clock()
-        with self._lock:
-            age = now - self._fetched_at
-            if not force and age < self._ttl and self._keys:
-                return
-            if force and age < JWKS_MIN_REFRESH_SECONDS:
-                return  # an unknown kid must not let a caller make us refetch on every request
-            try:
-                response = self._http.get(self._jwks_url)
-                response.raise_for_status()
-                keys = {k["kid"]: k for k in response.json()["keys"] if k.get("kty") == "RSA" and "kid" in k}
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-                logger.warning("jwks fetch failed: %s", type(exc).__name__)
-                if not self._keys:
-                    raise AuthError(503, "signing keys unavailable") from exc
-                return  # keep serving with the cached keys
-            self._keys, self._fetched_at = keys, now
-
-    def _key_for(self, kid: str) -> dict[str, Any]:
-        self._refresh(force=False)
-        if kid not in self._keys:
-            self._refresh(force=True)
-        key = self._keys.get(kid)
-        if key is None:
-            raise AuthError(401, "unknown signing key")
-        return key
+        self._jwks = JwksCache(
+            self._jwks_url, ttl_seconds=jwks_ttl_seconds, timeout=timeout, transport=transport, clock=clock
+        )
 
     def verify(self, token: str) -> Identity:
         try:
@@ -113,7 +131,7 @@ class TokenVerifier:
         kid = header.get("kid")
         if not isinstance(kid, str) or not kid:
             raise AuthError(401, "no key id")
-        key = self._key_for(kid)
+        key = self._jwks.key_for(kid)
         try:
             claims = jwt.decode(
                 token,

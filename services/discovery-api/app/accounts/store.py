@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     account_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    vector_profile TEXT NOT NULL DEFAULT 'accurate'
+    vector_profile TEXT NOT NULL DEFAULT 'accurate',
+    owner_subject TEXT
 );
 CREATE TABLE IF NOT EXISTS api_keys (
     key_hash TEXT PRIMARY KEY,
@@ -44,6 +45,10 @@ CREATE TABLE IF NOT EXISTS api_keys (
 );
 CREATE INDEX IF NOT EXISTS api_keys_account ON api_keys(account_id);
 """
+
+
+class AccountExists(ValueError):
+    """The sign-in that owns this account already has one."""
 
 
 @dataclass(frozen=True)
@@ -74,7 +79,9 @@ def hash_key(api_key: str) -> str:
 
 
 class AccountStore(Protocol):
-    def create_account(self, name: str, vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE) -> NewKey: ...
+    def create_account(
+        self, name: str, vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE, owner_subject: str | None = None
+    ) -> NewKey: ...
 
     def authenticate(self, api_key: str) -> Account | None: ...
 
@@ -95,12 +102,19 @@ class SqliteAccountStore:
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(accounts)")}
         if "vector_profile" not in columns:  # a database created before vector profiles existed
             self._db.execute("ALTER TABLE accounts ADD COLUMN vector_profile TEXT NOT NULL DEFAULT 'accurate'")
+        if "owner_subject" not in columns:  # a database created before sign-up protection existed
+            self._db.execute("ALTER TABLE accounts ADD COLUMN owner_subject TEXT")
+        self._db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS accounts_owner ON accounts(owner_subject) WHERE owner_subject IS NOT NULL"
+        )
         self._lock = threading.Lock()
 
     def close(self) -> None:
         self._db.close()
 
-    def create_account(self, name: str, vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE) -> NewKey:
+    def create_account(
+        self, name: str, vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE, owner_subject: str | None = None
+    ) -> NewKey:
         clean = " ".join(name.split())
         if not 1 <= len(clean) <= 120:
             raise ValueError("account name must be 1 to 120 characters")
@@ -109,10 +123,15 @@ class SqliteAccountStore:
             account_id=f"acct-{secrets.token_hex(8)}", name=clean, created_at=_now(), vector_profile=vector_profile
         )
         with self._lock:
-            self._db.execute(
-                "INSERT INTO accounts (account_id, name, created_at, vector_profile) VALUES (?, ?, ?, ?)",
-                (account.account_id, account.name, account.created_at.isoformat(), account.vector_profile),
-            )
+            try:
+                self._db.execute(
+                    "INSERT INTO accounts (account_id, name, created_at, vector_profile, owner_subject) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (account.account_id, account.name, account.created_at.isoformat(), account.vector_profile,
+                     owner_subject),
+                )
+            except sqlite3.IntegrityError:
+                raise AccountExists("an account already exists for this owner") from None
         return self.create_key(account.account_id)
 
     def create_key(self, account_id: str) -> NewKey:

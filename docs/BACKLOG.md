@@ -5,13 +5,12 @@ remove it when the pull request that delivers it merges.
 
 ## Self-serve catalogue API (follow-ups to [CATALOG_API.md](CATALOG_API.md))
 
-- **Sign-up protection:** rate limiting, abuse controls and email verification on `POST /v1/accounts`. Until then,
-  keep `DISCOVERY_SIGNUP_ENABLED` off anywhere public. Use an existing framework rather than building these:
-  - Sign-up, email verification and bot or brute-force protection from an identity provider: Microsoft Entra External
-    ID (the API already validates Entra tokens for staff), or self-hosted Keycloak or Ory Kratos. The API would then
-    issue `dsk_` keys only to a signed-in user.
-  - Rate limiting from a library such as `slowapi` for FastAPI, or at the edge (Azure API Management, or a Front Door
-    WAF rule).
+- **Sign-up, what is left:** the API verifies sign-in tokens and rate-limits sign-up and key creation (see
+  CATALOG_API.md). Not done:
+  - Connect a real identity provider tenant (Microsoft Entra External ID, or self-hosted Keycloak or Ory Kratos), and
+    build a sign-up page or flow that obtains the token and calls `POST /v1/accounts`.
+  - Edge rate limiting or a WAF in front of the API (Azure API Management or a Front Door rule).
+  - Per-key search rate limits and per-account quotas.
 - **Background rebuilds:** profile changes and re-indexing run inside the request. Large catalogues need a background
   job with progress (`_reindex` with `wait_for_completion=false`, or a worker for re-embedding), and a lock that holds
   across API processes.

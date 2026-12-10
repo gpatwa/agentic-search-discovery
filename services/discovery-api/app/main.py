@@ -26,7 +26,8 @@ from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
 from app.routes import catalog, home, interactions, merchandising, products, search
-from app.security import TokenVerifier
+from app.security import TokenVerifier, rate_limit
+from app.security.signup_identity import SignupIdentityVerifier
 
 API_PREFIX = "/api/discovery"
 
@@ -90,7 +91,23 @@ def create_app() -> FastAPI:
         )
     home.service = home.LocalHomeService(experiences, users)
     catalog.store = SqliteAccountStore(settings.accounts_db_path) if settings.accounts_db_path else None
-    catalog.signup_enabled = settings.signup_enabled
+    catalog.signup_mode = settings.signup_mode
+    catalog.signup_verifier = (
+        SignupIdentityVerifier(
+            settings.signup_oidc_issuer or "",
+            settings.signup_oidc_audience or "",
+            settings.signup_oidc_jwks_url or "",
+            required_scope=settings.signup_oidc_required_scope,
+            require_email_verified=settings.signup_require_email_verified,
+        )
+        if settings.signup_mode == "verified"
+        else None
+    )
+    rate_limit.configure(
+        signup=settings.signup_rate_limit,
+        key_create=settings.key_create_rate_limit,
+        storage_uri=settings.rate_limit_storage_uri,
+    )
     catalog.merchandising = SqliteMerchandisingStore(settings.accounts_db_path) if settings.accounts_db_path else None
     catalog.query_log = (
         SqliteQueryLog(settings.accounts_db_path, retention_days=settings.query_log_retention_days)
@@ -102,6 +119,7 @@ def create_app() -> FastAPI:
 
     application = FastAPI(title="Compass Discovery API", version="0.1.0")
     application.state.intent_observer = intent_observer
+    rate_limit.install(application)
     application.state.auth_verifier = (
         TokenVerifier(
             entra_tenant_id=settings.entra_tenant_id or "",

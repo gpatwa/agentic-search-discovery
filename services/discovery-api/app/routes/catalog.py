@@ -1,9 +1,9 @@
 """Self-serve catalogue API: sign up, load products, search them. Authenticated by API key, not by Entra.
 
 Every route except sign-up needs an ``X-API-Key`` header. The account comes from the key, never from the request
-body, and each account reads and writes only its own product index. Sign-up is off unless
-``DISCOVERY_SIGNUP_ENABLED`` is true, and the whole API is off unless ``DISCOVERY_ACCOUNTS_DB`` points at a database
-file and the search backend is OpenSearch.
+body, and each account reads and writes only its own product index. Sign-up is off unless ``DISCOVERY_SIGNUP_MODE``
+is ``open`` or ``verified``, and the whole API is off unless ``DISCOVERY_ACCOUNTS_DB`` points at a database file and
+the search backend is OpenSearch.
 
 Search is hybrid when an embedding model is configured and hybrid search is on (``DISCOVERY_FEATURE_HYBRID``, which
 defaults on with a model): an account's index is then created with a vector field, each loaded product is embedded,
@@ -26,10 +26,10 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.accounts import Account, AccountStore
+from app.accounts import Account, AccountExists, AccountStore
 from app.analytics import QueryCount, QueryLog, SearchEvent
 from app.embedding.azure_openai import EmbeddingError
 from app.ingest import ProductRecord
@@ -48,6 +48,9 @@ from app.opensearch.products import (
     rebuild_product_index,
 )
 from app.routes.products import OpenSearchProductService, ProductSearchRequest, ProductSearchResponse
+from app.security import rate_limit
+from app.security.auth import AuthError
+from app.security.signup_identity import SignupIdentityVerifier
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +59,8 @@ MAX_PRODUCTS_PER_REQUEST = 1000
 # Set by ``create_app``; None means the catalogue API is not configured.
 store: AccountStore | None = None
 client: OpenSearchClient | None = None
-signup_enabled: bool = False
+signup_mode: str = "off"  # off, open or verified (see docs/CATALOG_API.md)
+signup_verifier: SignupIdentityVerifier | None = None
 query_log: QueryLog | None = None
 merchandising: MerchandisingStore | None = None
 embedder = None  # set when hybrid search is on; must offer embed, embed_documents, model_version and dimensions
@@ -177,19 +181,40 @@ def _usable(spec: EmbeddingSpec | None) -> bool:
 
 
 @router.post("/v1/accounts", response_model=KeyResponse, status_code=201)
-def sign_up(request: SignupRequest) -> KeyResponse:
-    """Create an account and its first API key."""
-    if not signup_enabled:
+@rate_limit.limit(rate_limit.signup_limit_value)
+def sign_up(request: Request, body: SignupRequest) -> KeyResponse:
+    """Create an account and its first API key. Every attempt counts toward the per-IP limit, even a refused one;
+    with sign-up off the 404 counts too."""
+    if signup_mode == "off":
         raise HTTPException(status_code=404, detail="Not found")
+    owner: str | None = None
+    if signup_mode == "verified":
+        owner = _verified_owner(request)
     accounts = _store()
     try:
-        created = accounts.create_account(request.name, request.vector_profile)
+        created = accounts.create_account(body.name, body.vector_profile, owner_subject=owner)
+    except AccountExists:
+        raise HTTPException(status_code=409, detail="an account already exists for this sign-in") from None
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return KeyResponse(
         account_id=created.account.account_id, name=created.account.name, api_key=created.api_key,
         key_hint=created.key_hint,
     )
+
+
+def _verified_owner(request: Request) -> str:
+    refusal = HTTPException(status_code=401, detail="authentication required", headers={"WWW-Authenticate": "Bearer"})
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if signup_verifier is None or scheme.lower() != "bearer" or not token.strip():
+        raise refusal
+    try:
+        return signup_verifier.verify(token.strip()).subject
+    except AuthError as exc:
+        logger.info("sign-up refused: %s", exc.reason)
+        if exc.status == 503:
+            raise HTTPException(status_code=503, detail="authentication unavailable") from None
+        raise refusal from None
 
 
 @router.get("/v1/account", response_model=AccountResponse)
@@ -214,8 +239,16 @@ def get_account(account: Account = Depends(require_account)) -> AccountResponse:
     )
 
 
+def _account_limit_key(request: Request) -> str:
+    """Limiter key for key creation: the account, not the key, so a new key cannot start a fresh count. The route's
+    auth dependency has already accepted the key; the raw key never enters the counter storage."""
+    account = _store().authenticate(request.headers.get("x-api-key", ""))
+    return f"account:{account.account_id}" if account else rate_limit.account_key(request)
+
+
 @router.post("/v1/account/keys", response_model=KeyResponse, status_code=201)
-def create_key(account: Account = Depends(require_account)) -> KeyResponse:
+@rate_limit.limit(rate_limit.key_create_limit_value, key_func=_account_limit_key)
+def create_key(request: Request, account: Account = Depends(require_account)) -> KeyResponse:
     """Add a key, for example before rotating out an old one."""
     created = _store().create_key(account.account_id)
     return KeyResponse(account_id=account.account_id, name=account.name, api_key=created.api_key, key_hint=created.key_hint)

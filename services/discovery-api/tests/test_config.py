@@ -189,9 +189,9 @@ def test_cjk_hybrid_vector_weight_defaults_to_two_and_reads_from_env() -> None:
 
 def test_catalogue_api_is_off_by_default_and_reads_from_env() -> None:
     default = DiscoverySettings()
-    assert (default.accounts_db_path, default.signup_enabled) == (None, False)
-    on = settings_from_env({"DISCOVERY_ACCOUNTS_DB": "/tmp/a.db", "DISCOVERY_SIGNUP_ENABLED": "true"})
-    assert (on.accounts_db_path, on.signup_enabled) == ("/tmp/a.db", True)
+    assert (default.accounts_db_path, default.signup_mode) == (None, "off")
+    on = settings_from_env({"DISCOVERY_ACCOUNTS_DB": "/tmp/a.db", "DISCOVERY_SIGNUP_MODE": "open"})
+    assert (on.accounts_db_path, on.signup_mode) == ("/tmp/a.db", "open")
 
 
 def test_query_log_settings_from_env() -> None:
