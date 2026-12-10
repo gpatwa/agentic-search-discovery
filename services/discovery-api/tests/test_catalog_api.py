@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import json
 import math
+from concurrent.futures import Executor, Future
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.accounts import SqliteAccountStore
+from app.accounts import SqliteAccountStore, SqliteRebuildStore
 from app.analytics import SqliteQueryLog
 from app.embedding.azure_openai import EmbeddingError
 from app.merchandising import SqliteMerchandisingStore
 from app.opensearch.client import OpenSearchClient
 from app.routes import catalog
+from app.routes.rebuild_runner import RebuildRunner
 from app.security import rate_limit
 
 # Words with the same meaning share a dimension, so the fake model finds "couch" for "sofa" with no shared word.
@@ -54,7 +56,11 @@ class FakeCluster:
         self.mappings: dict[str, dict] = {}
         self.aliases: dict[str, str] = {}
         self.fail = False
-        self.fail_reindex = False
+        self.fail_reindex = False  # starting a reindex is refused
+        self.fail_task = False  # a started reindex task ends with a failure
+        self.task_running_polls = 0  # task polls that report "still running" before the task completes
+        self.tasks: dict[str, dict] = {}
+        self.task_polls: dict[str, int] = {}
         self.put_mappings: list[tuple[str, dict]] = []  # PUT /{index}/_mapping calls, as (index, body)
         self.attribute_types: dict[str, dict[str, str]] = {}  # per index: the type each attribute key was fixed to
 
@@ -84,6 +90,17 @@ class FakeCluster:
             for alias in body.get("aliases", {}):
                 self.aliases[alias] = parts[0]
             return httpx.Response(200, json={"acknowledged": True})
+        if parts[0] == "_tasks":
+            task = self.tasks.get(parts[1])
+            if task is None:
+                return httpx.Response(404)
+            polls = self.task_polls[parts[1]] = self.task_polls.get(parts[1], 0) + 1
+            if polls <= self.task_running_polls:
+                half = task["task"]["status"]["total"] // 2
+                return httpx.Response(200, json={
+                    "completed": False, "task": {"status": {**task["task"]["status"], "created": half}},
+                })
+            return httpx.Response(200, json=task)
         if parts[0] == "_alias":
             target = self.aliases.get(parts[1])
             return httpx.Response(200, json={target: {"aliases": {parts[1]: {}}}}) if target else httpx.Response(404)
@@ -104,7 +121,15 @@ class FakeCluster:
             for pid, doc in source.items():
                 dest[pid] = {k: v for k, v in doc.items() if fields is None or k in fields}
                 self._fix_types(body["dest"]["index"], dest[pid])
-            return httpx.Response(200, json={"created": len(source), "failures": []})
+            failures = [{"cause": {"type": "mapper_parsing_exception"}}] if self.fail_task else []
+            if request.url.params.get("wait_for_completion") == "false":
+                task_id = f"node1:{len(self.tasks) + 1}"
+                status = {"total": len(source), "created": len(source), "updated": 0}
+                self.tasks[task_id] = {
+                    "completed": True, "task": {"status": status}, "response": {**status, "failures": failures},
+                }
+                return httpx.Response(200, json={"task": task_id})
+            return httpx.Response(200, json={"created": len(source), "failures": failures})
         if parts[-1] == "_mapping":
             concrete = self.resolve(parts[0])
             mappings = dict(self.mappings[concrete])
@@ -278,6 +303,18 @@ class FakeCluster:
         return {"buckets": buckets}
 
 
+class InlineExecutor(Executor):
+    """Runs each submitted job at once, in the calling thread, so a test sees a finished job."""
+
+    def submit(self, fn, /, *args, **kwargs):  # type: ignore[no-untyped-def]
+        future: Future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except BaseException as exc:  # noqa: BLE001
+            future.set_exception(exc)
+        return future
+
+
 @pytest.fixture
 def cluster(tmp_path, monkeypatch) -> FakeCluster:
     fake = FakeCluster()
@@ -289,6 +326,15 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "_attribute_types", {})
     monkeypatch.setattr(catalog, "query_log", None)
     monkeypatch.setattr(catalog, "merchandising", SqliteMerchandisingStore(tmp_path / "accounts.db"))
+    rebuilds = SqliteRebuildStore(tmp_path / "accounts.db")
+    monkeypatch.setattr(catalog, "rebuilds", rebuilds)
+    monkeypatch.setattr(catalog, "REBUILD_POLL_SECONDS", 0.0)
+    monkeypatch.setattr(catalog, "WRITE_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(catalog, "WRITE_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(
+        catalog, "rebuild_runner",
+        RebuildRunner(rebuilds, catalog.run_rebuild, executor=InlineExecutor(), sleep=lambda _: None),
+    )
     return fake
 
 
@@ -318,6 +364,14 @@ def _sign_up(api: TestClient, name: str) -> dict:
     response = api.post("/v1/accounts", json={"name": name})
     assert response.status_code == 201
     return response.json()
+
+
+def _job(api: TestClient, key: dict, started: httpx.Response) -> dict:
+    """The finished job behind a 202 answer (jobs run inline in tests)."""
+    assert started.status_code == 202, started.text
+    job = api.get(f"/v1/catalog/rebuilds/{started.json()['job']['job_id']}", headers=key).json()
+    assert job["status"] in ("succeeded", "failed"), job
+    return job
 
 
 def _product(pid: str, title: str) -> dict:
@@ -486,8 +540,12 @@ def test_changing_the_profile_rebuilds_behind_the_alias_and_reuses_vectors(clust
     (old,) = cluster.indexes
     embedded = model.documents_embedded
 
-    changed = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "exact"}).json()
-    assert changed == {"vector_profile": "exact", "reindexed": True, "documents": 3, "reused_vectors": True}
+    started = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "exact"})
+    assert started.json()["vector_profile"] == "exact"
+    job = _job(api, key, started)
+    assert (job["status"], job["documents_total"], job["documents_done"], job["reused_vectors"]) == (
+        "succeeded", 3, 3, True
+    )
     assert model.documents_embedded == embedded  # copied inside the cluster, not embedded again
     (new,) = cluster.indexes
     assert new != old and cluster.resolve(f"discovery-products-v2-{account['account_id']}") == new
@@ -496,8 +554,8 @@ def test_changing_the_profile_rebuilds_behind_the_alias_and_reuses_vectors(clust
     assert api.get("/v1/account", headers=key).json()["index_vector_profile"] == "exact"
 
     # Asking for the profile the index already has does nothing.
-    again = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "exact"}).json()
-    assert again["reindexed"] is False and set(cluster.indexes) == {new}
+    again = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "exact"})
+    assert again.status_code == 200 and again.json()["job"] is None and set(cluster.indexes) == {new}
 
 
 def test_reindex_upgrades_an_index_from_before_models_and_aliases(cluster, api, monkeypatch) -> None:
@@ -511,8 +569,8 @@ def test_reindex_upgrades_an_index_from_before_models_and_aliases(cluster, api, 
     monkeypatch.setattr(catalog, "embedder", model)
     assert api.get("/v1/account", headers=key).json()["reindex_needed"] is True
 
-    result = api.post("/v1/catalog/reindex", headers=key).json()
-    assert result == {"vector_profile": "accurate", "reindexed": True, "documents": 1, "reused_vectors": False}
+    job = _job(api, key, api.post("/v1/catalog/reindex", headers=key))
+    assert (job["status"], job["documents_done"], job["reused_vectors"]) == ("succeeded", 1, False)
     assert model.documents_embedded == 1 and alias not in cluster.indexes and alias in cluster.aliases
     assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["retrieval"] == "hybrid"
     assert api.get("/v1/account", headers=key).json()["reindex_needed"] is False
@@ -526,8 +584,8 @@ def test_a_new_model_means_embedding_again(cluster, model, api, monkeypatch) -> 
     monkeypatch.setattr(catalog, "embedder", other)
     assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["retrieval"] == "lexical"
 
-    result = api.post("/v1/catalog/reindex", headers=key).json()
-    assert result["reused_vectors"] is False and other.documents_embedded == 3
+    job = _job(api, key, api.post("/v1/catalog/reindex", headers=key))
+    assert job["reused_vectors"] is False and other.documents_embedded == 3
     assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["retrieval"] == "hybrid"
 
 
@@ -538,7 +596,8 @@ def test_a_failed_rebuild_leaves_the_old_index_serving(cluster, model, api) -> N
     (old,) = cluster.indexes
     cluster.fail_reindex = True
 
-    assert api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "compact"}).status_code == 503
+    job = _job(api, key, api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "compact"}))
+    assert job["status"] == "failed" and "reindex failed to start" in job["error"]
     assert set(cluster.indexes) == {old}  # the half-built index was removed
     assert cluster.resolve(f"discovery-products-v2-{account['account_id']}") == old
     assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["results"][0]["product_id"] == "P1"
@@ -550,8 +609,8 @@ def test_a_failed_rebuild_leaves_the_old_index_serving(cluster, model, api) -> N
 def test_without_a_model_profiles_are_stored_and_reindex_is_refused(cluster, api) -> None:
     key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
     _sofa_catalogue(api, key)
-    changed = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "compact"}).json()
-    assert changed == {"vector_profile": "compact", "reindexed": False, "documents": 0, "reused_vectors": False}
+    changed = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "compact"})
+    assert changed.status_code == 200 and changed.json() == {"vector_profile": "compact", "job": None}
     assert api.post("/v1/catalog/reindex", headers=key).status_code == 409
     state = api.get("/v1/account", headers=key).json()
     assert (state["search"], state["reindex_needed"]) == ("lexical", False)

@@ -11,9 +11,10 @@ remove it when the pull request that delivers it merges.
     build a sign-up page or flow that obtains the token and calls `POST /v1/accounts`.
   - Edge rate limiting or a WAF in front of the API (Azure API Management or a Front Door rule).
   - Per-key search rate limits and per-account quotas.
-- **Background rebuilds:** profile changes and re-indexing run inside the request. Large catalogues need a background
-  job with progress (`_reindex` with `wait_for_completion=false`, or a worker for re-embedding), and a lock that holds
-  across API processes.
+- **Background rebuilds, what remains:** jobs and the account lease live in the accounts SQLite file, so they hold
+  across processes on one host only; several hosts need the Postgres store (`RebuildStore` protocol). A queued or
+  running job cannot be cancelled. A failed or interrupted rebuild can leave an unused dated index behind; nothing
+  deletes it automatically. A failed poll of the OpenSearch task fails the whole job instead of retrying.
 - **Measure `compact` memory:** the k-NN native memory statistic read 0 on OpenSearch 3.10.1, so the memory saving of
   the `compact` profile is unmeasured. See `docs/CATALOG_API.md`.
 - **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation

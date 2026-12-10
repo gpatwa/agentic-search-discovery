@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from tests.test_catalog_api import FakeEmbedder, _sign_up, cluster, model  # noqa: F401 - fixtures
+from tests.test_catalog_api import FakeEmbedder, _job, _sign_up, cluster, model  # noqa: F401 - fixtures
 
 from app.ingest import ProductRecord
 from app.merchandising import Rule, RuleBody, apply_rules
@@ -379,7 +379,8 @@ def test_a_rebuild_keeps_attributes(cluster, model, api) -> None:  # noqa: F811
     key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
     _load(api, key, _p("P1", "grey sofa", category="Sofas", price=3, ok=True), _p("P2", "red running shoes", tags=["a"]))
     # Same model, new profile: copied inside the cluster.
-    assert api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "exact"}).json()["reused_vectors"]
+    started = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "exact"})
+    assert _job(api, key, started)["reused_vectors"] is True
     assert _search(api, key, "sofa", filters={"category": "sofas"})["results"][0]["attributes"] == {
         "category": "Sofas", "price": 3, "ok": True,
     }
@@ -388,7 +389,7 @@ def test_a_rebuild_keeps_attributes(cluster, model, api) -> None:  # noqa: F811
     other.model_version = "fake-model-v2-d8"
     catalog.embedder = other
     try:
-        assert api.post("/v1/catalog/reindex", headers=key).json()["reused_vectors"] is False
+        assert _job(api, key, api.post("/v1/catalog/reindex", headers=key))["reused_vectors"] is False
         found = _search(api, key, "shoes", filters={"tags": "A"})
         assert _ids(found) == ["P2"] and found["results"][0]["attributes"] == {"tags": ["a"]}
         assert _search(api, key, "sofa", filters={"price": {"lte": 3}})["results"][0]["attributes"]["ok"] is True

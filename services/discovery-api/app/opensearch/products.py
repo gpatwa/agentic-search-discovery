@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -223,6 +224,8 @@ def rebuild_product_index(
     embedding: EmbeddingSpec | None,
     *,
     embed: DocumentEmbedder | None = None,
+    progress: Callable[[int, int], None] | None = None,
+    poll_seconds: float = 1.0,
 ) -> Rebuild | None:
     """Copy the products behind ``alias`` into a new index built for ``embedding`` and swap the alias to it.
 
@@ -230,6 +233,9 @@ def rebuild_product_index(
     again with ``embed``. Searches keep working on the old index until the swap, which is atomic. If ``alias`` is a
     plain index from before aliases were used, the swap replaces it. Returns None when there is nothing to rebuild.
     Writes to the old index during the copy are not carried over, so the caller must hold them off.
+
+    ``progress(done, total)`` is called as products are copied: after each batch when embedding again, and every
+    ``poll_seconds`` from the cluster's task when copying inside it. An exception from it aborts the rebuild.
     """
     if not client.index_exists(alias):
         return None
@@ -242,14 +248,17 @@ def rebuild_product_index(
     target = _dated(alias)
     client.create_index(target, product_mapping(embedding))
     try:
+        total = client.count(previous)
+        if progress is not None:
+            progress(0, total)
         if reuse or embedding is None:
             source: dict[str, object] = {"index": previous}
             if embedding is None:
                 source["_source"] = list(PRODUCT_FIELDS)
-            client.reindex(source, target)
+            _copy_in_cluster(client, source, target, total, progress, poll_seconds)
             client.refresh(target)
         else:
-            load_products(client, _scan_records(client, previous), target, embed=embed)
+            load_products(client, _scan_records(client, previous), target, embed=embed, progress=progress, total=total)
         expected, copied = client.count(previous), client.count(target)
         if copied != expected:
             raise OpenSearchError(f"rebuild copied {copied} of {expected} products")
@@ -272,6 +281,34 @@ def rebuild_product_index(
     if targets:
         client.delete_index(previous)  # after the swap: a failure here leaves an unused index, not a broken alias
     return Rebuild(previous_index=previous, index=target, documents=copied, reused_vectors=reuse)
+
+
+def _copy_in_cluster(
+    client: OpenSearchClient,
+    source: dict[str, object],
+    target: str,
+    total: int,
+    progress: Callable[[int, int], None] | None,
+    poll_seconds: float,
+) -> None:
+    """Run a reindex as a cluster task and wait for it, reporting its counts. Raises if any document failed."""
+    task = client.start_reindex(source, target)
+    while True:
+        status = client.task_status(task)
+        counts = status.get("task", {}).get("status", {})
+        if progress is not None:
+            progress(int(counts.get("created", 0)) + int(counts.get("updated", 0)), int(counts.get("total") or total))
+        if status.get("completed"):
+            break
+        if poll_seconds > 0:
+            time.sleep(poll_seconds)
+    error = status.get("error")
+    failures = status.get("response", {}).get("failures")
+    if error:
+        kind = error.get("type") if isinstance(error, dict) else None
+        raise OpenSearchError(f"reindex task failed{f' ({kind})' if isinstance(kind, str) else ''}")
+    if failures:
+        raise OpenSearchError(f"reindex had {len(failures)} failures")
 
 
 def _scan_records(client: OpenSearchClient, index: str, page: int = BATCH_SIZE) -> Iterator[ProductRecord]:
@@ -315,8 +352,13 @@ def load_products(
     index: str = DEFAULT_PRODUCT_INDEX,
     *,
     embed: DocumentEmbedder | None = None,
+    progress: Callable[[int, int], None] | None = None,
+    total: int = 0,
 ) -> LoadEvidence:
     """Upsert products by ``product_id`` in batches; re-running with the same records changes nothing.
+
+    ``progress(done, total)`` is called after each batch with the products written or refused so far and the
+    caller's ``total`` (0 if unknown).
 
     With ``embed`` each product also gets a vector, so the index must have been created with an ``EmbeddingSpec``
     for the same model. An embedding failure raises before that batch is written.
@@ -342,6 +384,8 @@ def load_products(
             else:
                 failed.append(document_id)
         batch.clear()
+        if progress is not None:
+            progress(accepted + len(failed), total)
 
     for record in records:
         received += 1
