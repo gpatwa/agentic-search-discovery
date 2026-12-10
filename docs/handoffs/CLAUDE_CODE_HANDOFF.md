@@ -1,43 +1,60 @@
 # Claude Code Handoff: agentic-search-discovery
 
-Updated: 2026-12-08, after PR #52 and the Japanese weight change. Supersedes the 2026-12-01 note; history is in `git log`.
+Updated: 2026-12-10, after PR #71 (click and conversion events). Supersedes the 2026-12-08 note; history is in
+`git log`.
 
 ## Read first
 
 - `CLAUDE.md`: the rules. It is binding.
+- `docs/CATALOG_API.md`: the self-serve catalogue API, the current track: accounts, keys, loading, search,
+  merchandising, analytics and events.
+- `docs/BACKLOG.md`: accepted future scope, including the Meilisearch plan and the follow-ups to each feature.
 - `docs/DISCOVERY_ARCHITECTURE.md`: the components.
 - `docs/research/retrieval-benchmarks.md`, `embedding-model-options.md` and `relevance-judge-calibration.md`: every
   relevance number and how it was measured.
-- `docs/DISCOVERY_LIVE_MODEL_CHAPTER_PLAN.md`: the intent-layer log.
 - `docs/DISCOVERY_STATUS.md`: older register. Where it disagrees with this file, this file wins.
 
 ## Standing rules from the owner
 
 - **Azure is on hold.** No deploys, cloud changes, Terraform apply or live validation unless the owner asks in the
-  current task.
+  current task. The full-corpus TREC run is deferred too; do not re-offer it. Both wait until local work is done.
 - Local work is fine: Docker, a local OpenSearch, the local embedding model, and Claude CLI runs when the owner asks.
-- LLM query rewrite and expansion are built offline into a snapshot. They are never called live at query time.
+- Models run offline only. LLM query rewrite and expansion are built offline and approved by a person; nothing calls a
+  model at query time. Merchandising rules are deterministic.
+- Downloads, new packages, and anything a person must approve (rewrites, thresholds, security, licensing, go/no-go)
+  need the owner's explicit yes. Never infer it.
+- Plan and review on the strongest model; hand decided, well-specified implementation to a cheaper model. Then review
+  the diff yourself, run the full suite and do a live local check before opening the PR. Recent PRs had real bugs that
+  only the review or the live check caught.
 - Branch from `origin/main` for every change. Merge your own PR once every check is green
   (`gh pr merge <n> --auto --merge`).
+- Never commit `reports/` or `research_notes/` (owner files), Terraform backend or variable files, or plan files.
 - Benchmark datasets (WANDS, ESCI, TREC): the owner decided their terms are not a blocker for internal evaluation. They
-  are never shown to customers and never committed; data stays outside the repository.
+  are never shown to customers and never committed.
+- Docker containers named `hr-stack-*` belong to another project. Stop only what you started.
 - Never claim a test or benchmark passed unless you ran it. Say what you did not run.
 
 ## State
 
-- Local check on 2026-12-08 with the CJK weight change: `pytest` 645 passed, 8 skipped (OpenSearch integration tests
-  without `DISCOVERY_TEST_OPENSEARCH_URL`); `ruff check` clean. Licence is Apache 2.0 (PR #28).
-- Local stack on 2026-12-08: a clean `scripts/local_model.sh` install (new venv, pinned packages, empty Hugging Face
-  cache) served the model at the pinned revision and `check` gave 768 dimensions. Against OpenSearch 2.15 in Docker the 6
-  OpenSearch integration tests passed. The bootstrap indexed 43 items with the model's vectors on analyzer
-  `imd-analyzer-v2`, which splits `推理小説` into `推理`, `理小`, `小説`. Through the API, a Japanese query that matched an
-  added Japanese item on both sources scored 3/61 (vector weight 2), and an English query scored 4/61 (weight 3).
-- OpenSearch 3.10.1 (Lucene 10.6) on 2026-12-09, local Docker: `pytest` with `DISCOVERY_TEST_OPENSEARCH_URL` set gave
-  680 passed, 1 skipped (lightgbm not installed), so all 7 live-cluster tests passed. The bootstrap indexed 43 items with
-  768-dim model vectors; experience search returned lexical plus vector evidence; the catalogue API hybrid scenario gave
-  the same results and scores as on 2.15; the `cjk_bigram` analyzer gives the same pairs. The pilot VM's cloud-init
-  still pins 2.15.0 (Azure on hold; see `docs/BACKLOG.md`).
-- Deployed pilot: last known images `d95a10d` (2026-11-11). Not re-checked, and none of the work since is deployed.
+- `origin/main` after PR #71. Local check at #71: `pytest` 948 passed, 8 skipped; `ruff check` clean. CI green.
+- Catalogue API (the SaaS track), all merged:
+
+| Area | PRs | What exists |
+|---|---|---|
+| Accounts, keys, load, search | #55, #58, #60 | Self-serve accounts and API keys; hybrid search per catalogue; vector profiles |
+| Search analytics | #61, #62 | Query log with UBI field names; summaries; 90-day retention |
+| Merchandising | #63, #64 | Rules (pin, boost, bury, hide), synonyms, attributes, filters, boosts |
+| Zero-result rewrites | #65 | Offline suggestions, human approval, once-only fallback at search time |
+| Facets | #66 | Facet counts over the same set as `total_matches` |
+| Sign-up protection | #67 | `DISCOVERY_SIGNUP_MODE` off/open/verified (OIDC token), slowapi rate limits |
+| Background rebuilds | #68 | 202 jobs, progress, cross-process lease in SQLite |
+| Account deletion | #69 | Confirmed deletion of indexes and every `account_id` table |
+| Click and conversion events | #71 | UBI 1.3.0 events; click-through, conversion, low-engagement queries; UBI export |
+
+- Data store: SQLite now, behind protocols (`AccountStore`, `RebuildStore`, `QueryLog`, `MerchandisingStore`) so
+  Postgres can replace it.
+- Local development uses OpenSearch 3.10.1. The pilot VM's cloud-init still pins 2.15.0 (Azure on hold).
+- Deployed pilot: last known images `d95a10d` (2026-11-11). Not re-checked; none of the work since is deployed.
 
 ## Search defaults (what the code does today)
 
@@ -67,12 +84,27 @@ Updated: 2026-12-08, after PR #52 and the Japanese weight change. Supersedes the
 
 ## Not verified
 
-- Chinese: the CJK weight comes from Japanese data only.
-- Real head, torso and tail by traffic: no query log exists here (pilot telemetry is on Azure).
+- Redis storage for rate limits (counts are per process today; the `redis` package is not in requirements).
+- A real identity-provider tenant for verified sign-up (tested only against a local fake key server).
+- Several hosts: the rebuild lease and jobs cover processes on one host only.
+- Events from shoppers' browsers: every API key is full power, so browser use needs a scoped public key and CORS. This
+  is a security-gated follow-up in the backlog; today events come from the customer's server.
+- Chinese: the CJK vector weight comes from Japanese data only.
+- Real head, torso and tail by traffic: no production traffic exists yet.
 - Anything on Azure.
 
 ## Gotchas
 
+- Catalogue routes sit under `/api/discovery` (for example `/api/discovery/v1/catalog/search`). `/v1/products/search` is
+  the shared demo index.
+- A live catalogue API needs `DISCOVERY_ACCOUNTS_DB`, `DISCOVERY_SEARCH_BACKEND=opensearch` and
+  `DISCOVERY_OPENSEARCH_URL`; for local sign-up add `DISCOVERY_SIGNUP_MODE=open`. Products need `product_id`, `title` and
+  `locale`.
+- Routes in modules with `from __future__ import annotations` must use `rate_limit.limit(...)`, not `limiter.limit`.
+  `tests/conftest.py` resets rate limits before every test.
+- `FakeCluster` in `tests/test_catalog_api.py` emulates aliases, async `_reindex` tasks and `_cat/indices`; use
+  `InlineExecutor` to run rebuild jobs synchronously.
+- zsh: quote URLs containing `?` in curl.
 - `scripts/local_model/server.py` pins the default model to a revision (PR #49). The remote code ships in the model's
   own repository, so the one revision pins both weights and code. Pass `--revision` for another model.
 - The local model server uses port 11435, because Ollama usually owns 11434.
@@ -88,9 +120,9 @@ Updated: 2026-12-08, after PR #52 and the Japanese weight change. Supersedes the
 
 ## Next actions
 
-1. On hold until the owner says Azure is fixed: compare with `text-embedding-3-small`; re-check the live pilot.
-2. Deferred by the owner (2026-12-08): a full-corpus TREC 2023 run. About 5.5 to 10 hours of embedding on a Mac, and the
-   in-memory BM25 will not hold 1.1 million products.
-3. A real head/torso/tail analysis needs a query log.
-4. Accepted future scope, not scheduled: see [BACKLOG.md](../BACKLOG.md). Permission filtering is scoped later as part
-   of security and governance.
+1. The owner picks the next backlog item. Candidates: a scoped public key and CORS (unblocks browser events and
+   browser search; security gate); autocomplete and query suggestions; facet follow-ups; Redis for rate limits; the
+   Postgres store; per-account quotas; filter extraction from natural-language queries; the Meilisearch engine
+   interface and benchmark gate.
+2. On hold until the owner says Azure is fixed: compare with `text-embedding-3-small`; re-check the live pilot.
+3. Deferred by the owner: a full-corpus TREC 2023 run.
