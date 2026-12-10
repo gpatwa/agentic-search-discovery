@@ -16,6 +16,7 @@ from app.embedding.azure_openai import EmbeddingError
 from app.merchandising import SqliteMerchandisingStore
 from app.opensearch.client import OpenSearchClient
 from app.routes import catalog
+from app.security import rate_limit
 
 # Words with the same meaning share a dimension, so the fake model finds "couch" for "sofa" with no shared word.
 _CONCEPTS = {"sofa": 0, "couch": 0, "shoes": 1, "sneakers": 1, "running": 2, "chair": 3, "red": 4, "blue": 5}
@@ -282,7 +283,7 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
     fake = FakeCluster()
     monkeypatch.setattr(catalog, "store", SqliteAccountStore(tmp_path / "accounts.db"))
     monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(fake)))
-    monkeypatch.setattr(catalog, "signup_enabled", True)
+    monkeypatch.setattr(catalog, "signup_mode", "open")
     monkeypatch.setattr(catalog, "embedder", None)
     monkeypatch.setattr(catalog, "_index_specs", {})
     monkeypatch.setattr(catalog, "_attribute_types", {})
@@ -309,6 +310,7 @@ def model(cluster, monkeypatch) -> FakeEmbedder:
 def api() -> TestClient:
     app = FastAPI()
     app.include_router(catalog.router)
+    rate_limit.install(app)
     return TestClient(app)
 
 
@@ -380,7 +382,7 @@ def test_search_before_any_load_is_empty_not_an_error(cluster, api) -> None:
 
 
 def test_sign_up_is_off_unless_enabled(cluster, api, monkeypatch) -> None:
-    monkeypatch.setattr(catalog, "signup_enabled", False)
+    monkeypatch.setattr(catalog, "signup_mode", "off")
     assert api.post("/v1/accounts", json={"name": "Acme"}).status_code == 404
 
 

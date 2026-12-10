@@ -9,7 +9,13 @@ are planned next and are not built yet.
 | Setting | Default | Meaning |
 |---|---|---|
 | `DISCOVERY_ACCOUNTS_DB` | unset (API off) | Path of the SQLite file that holds accounts and API keys |
-| `DISCOVERY_SIGNUP_ENABLED` | `false` | Allows `POST /v1/accounts`. Off, the route answers 404 |
+| `DISCOVERY_SIGNUP_MODE` | `off` | `off` (route answers 404), `open` (anyone; local use only) or `verified` (needs a sign-in token) |
+| `DISCOVERY_SIGNUP_OIDC_ISSUER`, `_AUDIENCE`, `_JWKS_URL` | unset | The identity provider's issuer, the audience of its tokens and its signing-key URL. All three are required for `verified` |
+| `DISCOVERY_SIGNUP_OIDC_REQUIRED_SCOPE` | unset | If set, the token's `scp` claim must include it |
+| `DISCOVERY_SIGNUP_REQUIRE_EMAIL_VERIFIED` | `true` | Requires the token's `email_verified` claim to be true. Switch off for providers that do not send it (Entra External ID does not by default) |
+| `DISCOVERY_SIGNUP_RATE_LIMIT` | `5/hour` | Sign-ups per client IP |
+| `DISCOVERY_KEY_CREATE_RATE_LIMIT` | `20/hour` | `POST /v1/account/keys` calls per account |
+| `DISCOVERY_RATE_LIMIT_STORAGE_URI` | `memory://` | Where rate-limit counts live (below) |
 | `DISCOVERY_SEARCH_BACKEND` | `memory` | Must be `opensearch`; otherwise the catalogue routes answer 503 |
 | `DISCOVERY_QUERY_LOG_ENABLED` | `true` | Logs catalogue searches for search analytics (below) |
 | `DISCOVERY_QUERY_LOG_RETENTION_DAYS` | `90` | Log records older than this are deleted (1 to 365) |
@@ -305,11 +311,43 @@ printed with it. The job prints a JSON report: `queries_seen`, `skipped_existing
   delete another account's products.
 - Keys are 256-bit random values with the prefix `dsk_`. Only their SHA-256 digest is stored.
 
+## Sign-up protection
+
+`DISCOVERY_SIGNUP_MODE` has three values.
+
+- `off`: `POST /v1/accounts` answers 404.
+- `open`: anyone can create accounts. This is for local use. Staging and production refuse to start with it.
+- `verified`: the request needs `Authorization: Bearer <token>`, a token from an OpenID Connect identity provider that
+  signs with RS256 (Entra External ID, Keycloak or Ory Kratos all do). A missing or invalid token gets 401
+  `authentication required`; if the provider's keys cannot be fetched, 503. In staging and production the issuer and
+  key URL must be https.
+
+The identity provider does the sign-up work: passwords, email verification and bot checks. The API checks the token
+(signature, issuer, audience, expiry, optional scope, and by default `email_verified`) and nothing else. It does not
+log or store the token or the email. It stores `issuer|subject` against the account, and never returns it.
+
+One sign-in gets one account. A second sign-up with the same sign-in answers 409 `an account already exists for this
+sign-in`. Extra keys come from `POST /v1/account/keys`. Accounts made in `open` mode have no owner and are not limited.
+
+### Rate limits
+
+Sign-up is limited per client IP (`DISCOVERY_SIGNUP_RATE_LIMIT`) and key creation per account
+(`DISCOVERY_KEY_CREATE_RATE_LIMIT`). Every sign-up attempt counts, including refused ones and, when sign-up is off,
+the 404s. Key creation counts only requests with a valid key. A request over the limit gets 429
+`{"detail": "rate limit exceeded"}` with a `Retry-After` header in seconds. Key creation is counted against the
+account ID, so all of an account's keys share one count and a new key does not start a fresh one.
+
+- The default `memory://` storage counts per process. With more than one API process, set
+  `DISCOVERY_RATE_LIMIT_STORAGE_URI` to a Redis URL such as `redis://host:6379` (this needs the `redis` package,
+  which is not in requirements.txt yet).
+- Behind a proxy or load balancer, run uvicorn with `--proxy-headers` and `--forwarded-allow-ips` set to the proxy, or
+  every client appears to have the proxy's IP.
+
 ## Not done yet
 
 These are tracked in [BACKLOG.md](BACKLOG.md).
 
-- No rate limiting, abuse controls or email verification on sign-up. Keep sign-up off anywhere public.
+- No identity provider is connected yet, and there is no sign-up page. Per-key search limits and quotas do not exist.
 - Rebuilds run inside the request and lock the account only within one API process.
 - SQLite suits one API process. Several processes or hosts need the Postgres store the `AccountStore` protocol allows.
 - No account deletion and no per-account quotas.

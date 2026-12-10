@@ -4,3 +4,5 @@ pydantic==2.6.0
 lightgbm==4.5.0
 httpx==0.26.0
 python-jose[cryptography]==3.4.0
+slowapi==0.1.10
+limits==5.8.0

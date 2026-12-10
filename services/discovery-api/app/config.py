@@ -7,6 +7,7 @@ import os
 from enum import Enum
 from typing import Any, Literal, Mapping
 
+from limits import parse as parse_rate_limit
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -69,7 +70,15 @@ class DiscoverySettings(BaseModel):
     hybrid_vector_weight_cjk: float = Field(default=2.0, ge=0.0, le=100.0, allow_inf_nan=False)
     # Self-serve catalogue API (app/routes/catalog.py): off unless a database file is set. Sign-up is a separate switch.
     accounts_db_path: str | None = Field(default=None, max_length=1024)
-    signup_enabled: bool = False
+    signup_mode: Literal["off", "open", "verified"] = "off"
+    signup_oidc_issuer: str | None = Field(default=None, max_length=512)
+    signup_oidc_audience: str | None = Field(default=None, max_length=255)
+    signup_oidc_jwks_url: str | None = Field(default=None, max_length=512)
+    signup_oidc_required_scope: str | None = Field(default=None, max_length=128)
+    signup_require_email_verified: bool = True
+    signup_rate_limit: str = Field(default="5/hour", max_length=64)
+    key_create_rate_limit: str = Field(default="20/hour", max_length=64)
+    rate_limit_storage_uri: str = Field(default="memory://", max_length=512)
     # Catalogue searches are logged per account for search analytics (docs/CATALOG_API.md). Only with an accounts DB.
     query_log_enabled: bool = True
     query_log_retention_days: int = Field(default=90, ge=1, le=365)  # owner decision, 2026-12-09
@@ -177,6 +186,22 @@ class DiscoverySettings(BaseModel):
             if self.entra_jwks_url and self.environment in {Environment.STAGING, Environment.PRODUCTION}:
                 if not self.entra_jwks_url.startswith("https://"):
                     raise ValueError("staging and production require an https entra_jwks_url")
+        for limit_name in ("signup_rate_limit", "key_create_rate_limit"):
+            try:
+                parse_rate_limit(getattr(self, limit_name))
+            except ValueError:
+                raise ValueError(f"{limit_name} must be a rate such as 5/hour") from None
+        if self.signup_mode == "verified" and not (
+            self.signup_oidc_issuer and self.signup_oidc_audience and self.signup_oidc_jwks_url
+        ):
+            raise ValueError("signup_mode=verified requires signup_oidc_issuer, signup_oidc_audience and signup_oidc_jwks_url")
+        if self.environment in {Environment.STAGING, Environment.PRODUCTION}:
+            if self.signup_mode == "open":
+                raise ValueError("open sign-up is for local use; use verified")
+            if self.signup_mode == "verified":
+                for url_name in ("signup_oidc_jwks_url", "signup_oidc_issuer"):
+                    if not (getattr(self, url_name) or "").startswith("https://"):
+                        raise ValueError(f"staging and production require an https {url_name}")
         if self.no_model and (self.features.learned or self.features.llm):
             raise ValueError("learned and llm features require no_model=False")
         if self.environment is Environment.PRODUCTION:
@@ -248,7 +273,15 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "HYBRID_VECTOR_WEIGHT_CJK": "hybrid_vector_weight_cjk",
         "CANDIDATE_CAP": "candidate_cap",
         "ACCOUNTS_DB": "accounts_db_path",
-        "SIGNUP_ENABLED": "signup_enabled",
+        "SIGNUP_MODE": "signup_mode",
+        "SIGNUP_OIDC_ISSUER": "signup_oidc_issuer",
+        "SIGNUP_OIDC_AUDIENCE": "signup_oidc_audience",
+        "SIGNUP_OIDC_JWKS_URL": "signup_oidc_jwks_url",
+        "SIGNUP_OIDC_REQUIRED_SCOPE": "signup_oidc_required_scope",
+        "SIGNUP_REQUIRE_EMAIL_VERIFIED": "signup_require_email_verified",
+        "SIGNUP_RATE_LIMIT": "signup_rate_limit",
+        "KEY_CREATE_RATE_LIMIT": "key_create_rate_limit",
+        "RATE_LIMIT_STORAGE_URI": "rate_limit_storage_uri",
         "QUERY_LOG_ENABLED": "query_log_enabled",
         "QUERY_LOG_RETENTION_DAYS": "query_log_retention_days",
         "SEARCH_BACKEND": "search_backend",
@@ -283,7 +316,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "tls_enabled",
         "audit_logging_enabled",
         "opensearch_verify_tls",
-        "signup_enabled",
+        "signup_require_email_verified",
         "query_log_enabled",
     }
     int_fields = {
@@ -305,7 +338,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
             values[field_name] = float(raw)
         elif field_name == "environment":
             values[field_name] = Environment(raw.strip().lower())
-        elif field_name in {"search_backend", "azure_openai_auth"}:
+        elif field_name in {"search_backend", "azure_openai_auth", "signup_mode"}:
             values[field_name] = raw.strip().lower()
         else:
             values[field_name] = raw
