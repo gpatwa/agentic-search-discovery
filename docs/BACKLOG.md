@@ -37,8 +37,9 @@ remove it when the pull request that delivers it merges.
 - **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters.
   The filters themselves exist now (`filters` on search); what is left is the model step that proposes them from the
   query and the check that keeps its output inside the account's attribute keys and values.
-- **Click and conversion events:** an endpoint for `query_id` plus clicked product, so analytics can report
-  click-through and low-engagement queries, not only zero results.
+- **Click and conversion events, follow-ups:** a scoped public key and CORS so a browser can send events (a security
+  gate: the owner decides), impressions (what was shown, not only what was clicked), and attribution beyond the same
+  `query_id` (for example a purchase later in a visit).
 - **Per-account quotas:** limits on product count, request rate and index size.
 
 ## Search engines: Meilisearch support (agreed 2026-12-10)
