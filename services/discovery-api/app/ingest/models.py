@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
+import re
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -16,6 +18,21 @@ QUARANTINE_REASONS = (
     "locale_mismatch",
     "conflicting_duplicate",
 )
+
+
+AttributeValue = Union[bool, int, float, str, list[str]]  # noqa: UP007 - evaluated by pydantic at runtime
+ATTRIBUTE_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,39}$"
+_ATTRIBUTE_KEY = re.compile(ATTRIBUTE_KEY_PATTERN)
+MAX_ATTRIBUTES = 50
+MAX_ATTRIBUTE_TEXT = 255
+MAX_ATTRIBUTE_LIST = 20
+
+
+def _clean_text(key: str, value: str) -> str:
+    text = value.strip()
+    if not 1 <= len(text) <= MAX_ATTRIBUTE_TEXT:
+        raise ValueError(f"attribute '{key}': text must be 1 to {MAX_ATTRIBUTE_TEXT} characters")
+    return text
 
 
 class _Model(BaseModel):
@@ -40,6 +57,33 @@ class ProductRecord(_Model):
     bullets: str = Field(default="", max_length=20000)
     brand: str = Field(default="", max_length=255)
     color: str = Field(default="", max_length=255)
+    attributes: dict[str, AttributeValue] = Field(
+        default_factory=dict,
+        description="Customer-defined fields (category, price, in_stock, ...) used for filtering and boosts.",
+    )
+
+    @field_validator("attributes")
+    @classmethod
+    def attributes_valid(cls, value: dict[str, AttributeValue]) -> dict[str, AttributeValue]:
+        if len(value) > MAX_ATTRIBUTES:
+            raise ValueError(f"at most {MAX_ATTRIBUTES} attributes per product")
+        clean: dict[str, AttributeValue] = {}
+        for key, item in value.items():
+            if not _ATTRIBUTE_KEY.match(key):
+                raise ValueError(f"attribute key '{key[:50]}' must match {ATTRIBUTE_KEY_PATTERN}")
+            if isinstance(item, bool):
+                clean[key] = item
+            elif isinstance(item, str):
+                clean[key] = _clean_text(key, item)
+            elif isinstance(item, (int, float)):
+                if not math.isfinite(item):
+                    raise ValueError(f"attribute '{key}': numbers must be finite")
+                clean[key] = item
+            else:
+                if not 1 <= len(item) <= MAX_ATTRIBUTE_LIST:
+                    raise ValueError(f"attribute '{key}': a list needs 1 to {MAX_ATTRIBUTE_LIST} items")
+                clean[key] = [_clean_text(key, entry) for entry in item]
+        return clean
 
     @field_validator("title")
     @classmethod

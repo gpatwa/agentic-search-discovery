@@ -54,6 +54,8 @@ class FakeCluster:
         self.aliases: dict[str, str] = {}
         self.fail = False
         self.fail_reindex = False
+        self.put_mappings: list[tuple[str, dict]] = []  # PUT /{index}/_mapping calls, as (index, body)
+        self.attribute_types: dict[str, dict[str, str]] = {}  # per index: the type each attribute key was fixed to
 
     def resolve(self, name: str) -> str:
         return self.aliases.get(name, name)
@@ -68,6 +70,13 @@ class FakeCluster:
         body = json.loads(request.content) if request.content and parts != ["_bulk"] else {}
         if request.method == "HEAD":
             return httpx.Response(200 if self.resolve(parts[0]) in self.indexes else 404)
+        if request.method == "PUT" and parts[-1] == "_mapping":
+            concrete = self.resolve(parts[0])
+            self.put_mappings.append((concrete, body))
+            self.mappings[concrete].setdefault("properties", {}).update(body.get("properties", {}))
+            if "dynamic_templates" in body:
+                self.mappings[concrete]["dynamic_templates"] = body["dynamic_templates"]
+            return httpx.Response(200, json={"acknowledged": True})
         if request.method == "PUT":
             self.indexes[parts[0]] = {}
             self.mappings[parts[0]] = body["mappings"]
@@ -93,6 +102,7 @@ class FakeCluster:
             dest = self.indexes[body["dest"]["index"]]
             for pid, doc in source.items():
                 dest[pid] = {k: v for k, v in doc.items() if fields is None or k in fields}
+                self._fix_types(body["dest"]["index"], dest[pid])
             return httpx.Response(200, json={"created": len(source), "failures": []})
         if parts[-1] == "_mapping":
             concrete = self.resolve(parts[0])
@@ -108,8 +118,12 @@ class FakeCluster:
             items = []
             for action, doc in zip(lines[0::2], lines[1::2]):
                 meta = json.loads(action)["index"]
-                self.docs(meta["_index"])[meta["_id"]] = json.loads(doc)
-                items.append({"index": {"status": 201}})
+                document = json.loads(doc)
+                rejected = self._rejects(meta["_index"], document)
+                if not rejected:
+                    self.docs(meta["_index"])[meta["_id"]] = document
+                    self._fix_types(meta["_index"], document)
+                items.append({"index": {"status": 400 if rejected else 201}})
             return httpx.Response(200, json={"items": items})
         if parts[-1] == "_refresh":
             return httpx.Response(200, json={})
@@ -120,9 +134,69 @@ class FakeCluster:
         return httpx.Response(404)
 
     @staticmethod
-    def _search(docs: dict[str, dict], body: dict) -> httpx.Response:
+    def _attribute_type(value: object) -> str:
+        if isinstance(value, bool):
+            return "boolean"
+        if isinstance(value, (int, float)):
+            return "double"
+        return "keyword"  # text, or a list of text
+
+    def _rejects(self, index: str, document: dict) -> bool:
+        """What OpenSearch refuses per document: attributes when the mapping has none (strict root), or a value of
+        another type than the first one seen for that key."""
+        attributes = document.get("attributes")
+        if attributes is None:
+            return False
+        if "attributes" not in self.mappings[self.resolve(index)].get("properties", {}):
+            return True
+        fixed = self.attribute_types.get(self.resolve(index), {})
+        return any(fixed.get(key, self._attribute_type(v)) != self._attribute_type(v) for key, v in attributes.items())
+
+    def _fix_types(self, index: str, document: dict) -> None:
+        fixed = self.attribute_types.setdefault(self.resolve(index), {})
+        for key, value in document.get("attributes", {}).items():
+            fixed.setdefault(key, self._attribute_type(value))
+
+    @staticmethod
+    def _filter_clauses(node: dict | None) -> list[dict]:
+        """The clauses of a filter: a bare clause, or a ``bool.filter`` list."""
+        if not node:
+            return []
+        return list(node["bool"]["filter"]) if "bool" in node and "filter" in node["bool"] else [node]
+
+    @classmethod
+    def _matches(cls, doc: dict, clause: dict) -> bool:
+        (kind, args), = clause.items()
+        if kind == "bool":
+            return any(cls._matches(doc, c) for c in args["should"])  # only should-of-terms is used for filters
+        (path, spec), = args.items()
+        value = doc.get("attributes", {}).get(path.removeprefix("attributes.")) if path.startswith("attributes.") else doc.get(path)
+        values = value if isinstance(value, list) else [value]
+        if kind == "term":
+            if isinstance(spec, dict):  # {"value": ..., "case_insensitive": true}
+                wanted = spec["value"].lower() if spec.get("case_insensitive") else spec["value"]
+                return any(
+                    isinstance(v, str) and (v.lower() if spec.get("case_insensitive") else v) == wanted for v in values
+                )
+            return any(v == spec and isinstance(v, bool) == isinstance(spec, bool) for v in values)
+        assert kind == "range", clause
+        ops = {"gte": lambda a, b: a >= b, "gt": lambda a, b: a > b, "lte": lambda a, b: a <= b, "lt": lambda a, b: a < b}
+        return any(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and all(ops[op](v, bound) for op, bound in spec.items())
+            for v in values
+        )
+
+    @classmethod
+    def _filtered(cls, docs: dict[str, dict], node: dict | None) -> dict[str, dict]:
+        clauses = cls._filter_clauses(node)
+        return {pid: d for pid, d in docs.items() if all(cls._matches(d, c) for c in clauses)}
+
+    @classmethod
+    def _search(cls, docs: dict[str, dict], body: dict) -> httpx.Response:
         query = body.get("query", {})
         if "knn" in query or "script_score" in query:
+            base = query["knn"]["embedding"].get("filter") if "knn" in query else query["script_score"]["query"]
+            docs = cls._filtered(docs, None if base == {"match_all": {}} else base)
             vector = (
                 query["knn"]["embedding"]["vector"] if "knn" in query
                 else query["script_score"]["script"]["params"]["query_value"]
@@ -138,6 +212,8 @@ class FakeCluster:
             ids = sorted(pid for pid in docs if pid > after)[: body["size"]]
             hits = [{"_id": pid, "_source": docs[pid], "sort": [pid]} for pid in ids]
             return httpx.Response(200, json={"hits": {"hits": hits}})
+        if "must" in query.get("bool", {}):
+            docs = cls._filtered(docs, {"bool": {"filter": query["bool"].get("filter", [])}})
         inner = query["bool"]["must"][0] if "must" in query.get("bool", {}) else query
         if "ids" in inner:  # pinned products fetched by ID
             hits = [{"_id": pid, "_score": 1.0, "_source": docs[pid]} for pid in inner["ids"]["values"] if pid in docs]

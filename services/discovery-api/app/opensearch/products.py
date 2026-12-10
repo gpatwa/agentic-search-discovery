@@ -24,10 +24,10 @@ from __future__ import annotations
 
 import argparse
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, Sequence, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence, get_args
 
 from app.config import settings_from_env
 from app.ingest import IngestError, ProductRecord, verify_subset
@@ -38,7 +38,7 @@ PRODUCT_MAPPING_VERSION = "v2"  # v2: cjk_bigram analyzer for Japanese and Chine
 DEFAULT_PRODUCT_INDEX = f"{PRODUCT_INDEX_PREFIX}-{PRODUCT_MAPPING_VERSION}"
 BATCH_SIZE = 500
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
-PRODUCT_FIELDS = ("product_id", "locale", "title", "description", "bullets", "brand", "color")
+PRODUCT_FIELDS = ("product_id", "locale", "title", "description", "bullets", "brand", "color", "attributes")
 
 VectorProfile = Literal["accurate", "compact", "exact"]
 VECTOR_PROFILES: tuple[str, ...] = get_args(VectorProfile)
@@ -78,6 +78,23 @@ def _vector_field(embedding: EmbeddingSpec) -> dict[str, object]:
     }
 
 
+# Customer-defined attributes are mapped dynamically under ``attributes``; the first value seen fixes a key's type.
+# Strings are keywords (matched case-insensitively at query time, since a normalizer cannot be added to an open
+# index), whole and fractional numbers are doubles, booleans are booleans.
+ATTRIBUTES_PROPERTY: dict[str, object] = {"type": "object", "dynamic": True}
+ATTRIBUTE_DYNAMIC_TEMPLATES: list[dict[str, object]] = [
+    {"attribute_strings": {
+        "path_match": "attributes.*", "match_mapping_type": "string",
+        "mapping": {"type": "keyword", "ignore_above": 255},
+    }},
+    {"attribute_longs": {"path_match": "attributes.*", "match_mapping_type": "long", "mapping": {"type": "double"}}},
+    {"attribute_doubles": {"path_match": "attributes.*", "match_mapping_type": "double", "mapping": {"type": "double"}}},
+    {"attribute_booleans": {
+        "path_match": "attributes.*", "match_mapping_type": "boolean", "mapping": {"type": "boolean"},
+    }},
+]
+
+
 def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]:
     """Strict mapping: an unexpected field is rejected rather than silently indexed."""
     text = {"type": "text", "analyzer": "product_text"}
@@ -91,6 +108,7 @@ def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]
         "bullets": text,
         "brand": {"type": "text", "analyzer": "product_text", "fields": {"raw": {"type": "keyword", "ignore_above": 255}}},
         "color": text,
+        "attributes": dict(ATTRIBUTES_PROPERTY),
     }
     if embedding is not None:
         if embedding.profile != "exact":  # exact search needs no ANN structures
@@ -111,7 +129,12 @@ def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]
                 }
             },
         },
-        "mappings": {"dynamic": "strict", "_meta": meta, "properties": properties},
+        "mappings": {
+            "dynamic": "strict",
+            "_meta": meta,
+            "dynamic_templates": list(ATTRIBUTE_DYNAMIC_TEMPLATES),
+            "properties": properties,
+        },
     }
 
 
@@ -139,6 +162,21 @@ def ensure_product_index(
     if not client.index_exists(name):
         client.create_index(name, product_mapping(embedding))
     return name
+
+
+def ensure_attributes_mapping(client: OpenSearchClient, index: str) -> bool:
+    """Add the ``attributes`` mapping to an index made before attributes existed. True if it changed anything.
+
+    Adding fields to an open index is allowed, so the mapping version is not bumped and no rebuild is needed.
+    """
+    mappings = next(iter(client.get_mapping(index).values()), {}).get("mappings", {})
+    if "attributes" in mappings.get("properties", {}):
+        return False
+    client.put_mapping(index, {
+        "dynamic_templates": list(ATTRIBUTE_DYNAMIC_TEMPLATES),
+        "properties": {"attributes": dict(ATTRIBUTES_PROPERTY)},
+    })
+    return True
 
 
 def index_embedding(client: OpenSearchClient, name: str) -> EmbeddingSpec | None:
@@ -251,6 +289,14 @@ def _scan_records(client: OpenSearchClient, index: str, page: int = BATCH_SIZE) 
         after = hits[-1]["sort"]
 
 
+def _document(record: ProductRecord) -> dict[str, object]:
+    """What is indexed. Empty attributes are left out, so an index made before attributes existed still accepts it."""
+    document = record.model_dump(mode="json")
+    if not document["attributes"]:
+        del document["attributes"]
+    return document
+
+
 def product_document_text(record: ProductRecord) -> str:
     """The text a product is embedded from: the title counted twice, as in the fusion benchmarks."""
     return " ".join(
@@ -283,7 +329,7 @@ def load_products(
         nonlocal accepted
         if not batch:
             return
-        documents: list[tuple[str, dict[str, object]]] = [(r.product_id, r.model_dump(mode="json")) for r in batch]
+        documents: list[tuple[str, dict[str, object]]] = [(r.product_id, _document(r)) for r in batch]
         if embed is not None:
             vectors = embed([product_document_text(r) for r in batch])
             for (_, document), vector in zip(documents, vectors, strict=True):
@@ -340,6 +386,7 @@ class ProductHit:
     snippet: str
     score: float
     locale: str = ""
+    attributes: Mapping[str, object] = field(default_factory=dict)
 
 
 # Reorders a ranked candidate list (merchandising rules). Given, search ranks a fixed window and pages it in Python.
@@ -361,7 +408,7 @@ RRF_K = 60
 # Lucene reports cosine similarity as (1 + cosine) / 2; below this (cosine 0.25) a vector match is treated as noise,
 # the same cut-off experience search uses (app/routes/search.py).
 MIN_VECTOR_SCORE = 0.625
-_DISPLAY_FIELDS = ["title", "brand", "color", "bullets", "description", "locale"]
+_DISPLAY_FIELDS = ["title", "brand", "color", "bullets", "description", "locale", "attributes"]
 MAX_VARIANTS = 5  # synonym variants of one query
 
 
@@ -372,6 +419,7 @@ def _snippet(source: dict[str, object]) -> str:
 
 def _hit(hit: dict[str, Any], score: float) -> ProductHit:
     source = hit.get("_source", {})
+    attributes = source.get("attributes")
     return ProductHit(
         product_id=str(hit["_id"]),
         title=str(source.get("title", "")),
@@ -380,11 +428,43 @@ def _hit(hit: dict[str, Any], score: float) -> ProductHit:
         snippet=_snippet(source),
         score=score,
         locale=str(source.get("locale", "")),
+        attributes=dict(attributes) if isinstance(attributes, dict) else {},
     )
 
 
-def _locale_filter(query: dict[str, object], locale: str | None) -> dict[str, object]:
-    return {"bool": {"must": [query], "filter": [{"term": {"locale": locale}}]}} if locale else query
+_RANGE_BOUNDS = ("gte", "gt", "lte", "lt")
+
+
+def attribute_filters(filters: Mapping[str, object] | None) -> list[dict[str, object]]:
+    """OpenSearch clauses for attribute filters, all of which a product must satisfy.
+
+    A string matches the attribute exactly, ignoring case; a list matches any of its strings; a bool matches the
+    boolean; a mapping with ``gte``, ``gt``, ``lte`` or ``lt`` is a numeric range.
+    """
+    clauses: list[dict[str, object]] = []
+    for key, value in (filters or {}).items():
+        path = f"attributes.{key}"
+        if isinstance(value, bool):
+            clauses.append({"term": {path: value}})
+        elif isinstance(value, str):
+            clauses.append({"term": {path: {"value": value, "case_insensitive": True}}})
+        elif isinstance(value, (list, tuple)):
+            terms = [{"term": {path: {"value": item, "case_insensitive": True}}} for item in value]
+            clauses.append({"bool": {"should": terms, "minimum_should_match": 1}})
+        elif isinstance(value, Mapping):
+            clauses.append({"range": {path: {bound: value[bound] for bound in _RANGE_BOUNDS if bound in value}}})
+        else:
+            raise ValueError(f"unsupported filter for '{key}'")
+    return clauses
+
+
+def _filter_clauses(locale: str | None, filters: Mapping[str, object] | None) -> list[dict[str, object]]:
+    return ([{"term": {"locale": locale}}] if locale else []) + attribute_filters(filters)
+
+
+def _filtered(query: dict[str, object], locale: str | None, filters: Mapping[str, object] | None) -> dict[str, object]:
+    clauses = _filter_clauses(locale, filters)
+    return {"bool": {"must": [query], "filter": clauses}} if clauses else query
 
 
 def _lexical(
@@ -396,6 +476,7 @@ def _lexical(
     locale: str | None,
     index: str,
     variants: Sequence[str] = (),
+    filters: Mapping[str, object] | None = None,
 ) -> tuple[int, list[dict[str, Any]], str]:
     """Every word must match; widen to any word only when no product has them all. Returns total, hits, match.
 
@@ -419,7 +500,7 @@ def _lexical(
             "size": size,
             "track_total_hits": True,
             "_source": _DISPLAY_FIELDS,
-            "query": _locale_filter(match, locale),
+            "query": _filtered(match, locale, filters),
             "sort": ["_score", {"product_id": "asc"}],
         }
         result = client.search(index, body).get("hits", {})
@@ -443,6 +524,7 @@ def search_page(
     index: str = DEFAULT_PRODUCT_INDEX,
     variants: Sequence[str] = (),
     rerank: Rerank | None = None,
+    filters: Mapping[str, object] | None = None,
 ) -> ProductPage:
     """One page of ranked products with display fields. Raises ``OpenSearchError`` if the cluster fails.
 
@@ -455,50 +537,61 @@ def search_page(
         return ProductPage(total=0, hits=())
     if rerank is None:
         total, hits, match = _lexical(
-            client, text, offset=offset, size=page_size, locale=locale, index=index, variants=variants
+            client, text, offset=offset, size=page_size, locale=locale, index=index, variants=variants,
+            filters=filters,
         )
         return ProductPage(
             total=total, hits=tuple(_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits), match=match
         )
     _, hits, match = _lexical(
-        client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants
+        client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters
     )
     ranked = rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits])
     return ProductPage(total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match)
 
 
 def fetch_products(
-    client: OpenSearchClient, index: str, product_ids: Sequence[str], locale: str | None = None
+    client: OpenSearchClient,
+    index: str,
+    product_ids: Sequence[str],
+    locale: str | None = None,
+    filters: Mapping[str, object] | None = None,
 ) -> dict[str, ProductHit]:
-    """Display fields for specific products (pinned ones), in any order; missing IDs are left out."""
+    """Display fields for specific products (pinned ones), in any order; missing IDs, and products outside the
+    locale or failing the attribute filters, are left out."""
     if not product_ids:
         return {}
     body = {
         "size": len(product_ids),
         "_source": _DISPLAY_FIELDS,
-        "query": _locale_filter({"ids": {"values": list(product_ids)}}, locale),
+        "query": _filtered({"ids": {"values": list(product_ids)}}, locale, filters),
     }
     hits = client.search(index, body).get("hits", {}).get("hits", [])
     return {str(hit["_id"]): _hit(hit, 0.0) for hit in hits}
 
 
 def vector_query(
-    vector: Sequence[float], k: int, *, profile: VectorProfile = DEFAULT_VECTOR_PROFILE, locale: str | None = None
+    vector: Sequence[float],
+    k: int,
+    *,
+    profile: VectorProfile = DEFAULT_VECTOR_PROFILE,
+    locale: str | None = None,
+    filters: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """The nearest ``k`` products. Every profile scores (1 + cosine) / 2, checked on OpenSearch 3.10."""
-    locale_filter = {"term": {"locale": locale}} if locale else None
+    clauses = _filter_clauses(locale, filters)
     if profile == "exact":
         script = {
             "source": "knn_score",
             "lang": "knn",
             "params": {"field": "embedding", "query_value": list(vector), "space_type": "cosinesimil"},
         }
-        base: dict[str, object] = {"bool": {"filter": [locale_filter]}} if locale_filter else {"match_all": {}}
+        base: dict[str, object] = {"bool": {"filter": clauses}} if clauses else {"match_all": {}}
         return {"script_score": {"query": base, "script": script}}
     knn: dict[str, object] = {"vector": list(vector), "k": k}
-    if locale_filter:
-        # Filtering inside the ANN request keeps the neighbours in the locale rather than trimming them afterwards.
-        knn["filter"] = locale_filter
+    if clauses:
+        # Filtering inside the ANN request keeps the neighbours in the locale and filters rather than trimming after.
+        knn["filter"] = clauses[0] if len(clauses) == 1 else {"bool": {"filter": clauses}}
     return {"knn": {"embedding": knn}}
 
 
@@ -515,6 +608,7 @@ def hybrid_search_page(
     index: str = DEFAULT_PRODUCT_INDEX,
     variants: Sequence[str] = (),
     rerank: Rerank | None = None,
+    filters: Mapping[str, object] | None = None,
 ) -> ProductPage:
     """Keyword and vector results fused by weighted reciprocal rank fusion, optionally reranked, then paged.
 
@@ -529,12 +623,12 @@ def hybrid_search_page(
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=(), retrieval="hybrid")
     _, lexical, match = _lexical(
-        client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants
+        client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters
     )
     body = {
         "size": HYBRID_DEPTH,
         "_source": _DISPLAY_FIELDS,
-        "query": vector_query(vector, HYBRID_DEPTH, profile=profile, locale=locale),
+        "query": vector_query(vector, HYBRID_DEPTH, profile=profile, locale=locale, filters=filters),
     }
     dense = [
         hit for hit in client.search(index, body).get("hits", {}).get("hits", [])

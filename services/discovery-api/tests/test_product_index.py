@@ -93,7 +93,7 @@ def _records(n: int = 5) -> list[ProductRecord]:
 def test_mapping_is_strict_and_keyed_by_product_id() -> None:
     mapping = product_mapping()["mappings"]
     assert mapping["dynamic"] == "strict"
-    assert set(mapping["properties"]) == {"product_id", "locale", "title", "description", "bullets", "brand", "color"}
+    assert set(mapping["properties"]) == {"product_id", "locale", "title", "description", "bullets", "brand", "color", "attributes"}
 
 
 def test_ensure_creates_once() -> None:
