@@ -13,6 +13,7 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from app.accounts import SqliteAccountStore, SqliteRebuildStore
+from app.accounts.deletion import guard_account_tables
 from app.analytics import SqliteQueryLog
 from app.config import settings_from_env
 from app.demo_data import load_demo_catalog
@@ -92,6 +93,7 @@ def create_app() -> FastAPI:
         )
     home.service = home.LocalHomeService(experiences, users)
     catalog.store = SqliteAccountStore(settings.accounts_db_path) if settings.accounts_db_path else None
+    catalog.accounts_db_path = settings.accounts_db_path or None
     catalog.signup_mode = settings.signup_mode
     catalog.signup_verifier = (
         SignupIdentityVerifier(
@@ -126,6 +128,8 @@ def create_app() -> FastAPI:
     else:
         catalog.rebuilds = None
         catalog.rebuild_runner = None
+    if settings.accounts_db_path:  # after every store has created its tables
+        guard_account_tables(settings.accounts_db_path)
     catalog.vector_weight = settings.hybrid_vector_weight
     catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
 

@@ -19,7 +19,9 @@ remove it when the pull request that delivers it merges.
   the `compact` profile is unmeasured. See `docs/CATALOG_API.md`.
 - **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation
   of the `AccountStore` protocol.
-- **Account deletion:** remove an account, its keys, its product index and its search log.
+- **Account deletion, follow-ups:** deletion exists (see CATALOG_API.md). Left: a grace period or undo; removing an
+  account's queries from OpenSearch query-insights data and from backups; and a scheduled sweep for orphaned
+  `<alias>-<digits>` indexes across all accounts (today only deletion of that account removes its orphans).
 - **Facets, follow-ups:** facet counts exist (see CATALOG_API.md). Left: disjunctive facets (counts for the other
   values of a key being filtered, so selecting "Sofas" still shows "Tables (3)"); numeric range buckets and
   histograms (today a number gives only min, max and count); case-insensitive grouping (needs a keyword normalizer,

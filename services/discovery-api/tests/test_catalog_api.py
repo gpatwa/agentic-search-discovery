@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import math
 from concurrent.futures import Executor, Future
@@ -101,6 +102,9 @@ class FakeCluster:
                     "completed": False, "task": {"status": {**task["task"]["status"], "created": half}},
                 })
             return httpx.Response(200, json=task)
+        if parts[:2] == ["_cat", "indices"]:
+            names = [n for n in self.indexes if fnmatch.fnmatchcase(n, parts[2])]
+            return httpx.Response(200, json=[{"index": n} for n in names]) if names else httpx.Response(404)
         if parts[0] == "_alias":
             target = self.aliases.get(parts[1])
             return httpx.Response(200, json={target: {"aliases": {parts[1]: {}}}}) if target else httpx.Response(404)
@@ -144,6 +148,7 @@ class FakeCluster:
         if request.method == "DELETE":
             if len(parts) == 1:
                 self.indexes.pop(parts[0], None)
+                self.aliases = {a: t for a, t in self.aliases.items() if t != parts[0]}  # an alias goes with its index
                 return httpx.Response(200, json={})
             found = self.docs(parts[0]).pop(parts[2], None)
             return httpx.Response(200 if found is not None else 404, json={})
@@ -321,6 +326,7 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "store", SqliteAccountStore(tmp_path / "accounts.db"))
     monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(fake)))
     monkeypatch.setattr(catalog, "signup_mode", "open")
+    monkeypatch.setattr(catalog, "accounts_db_path", str(tmp_path / "accounts.db"))
     monkeypatch.setattr(catalog, "embedder", None)
     monkeypatch.setattr(catalog, "_index_specs", {})
     monkeypatch.setattr(catalog, "_attribute_types", {})
