@@ -15,6 +15,7 @@ are planned next and are not built yet.
 | `DISCOVERY_SIGNUP_REQUIRE_EMAIL_VERIFIED` | `true` | Requires the token's `email_verified` claim to be true. Switch off for providers that do not send it (Entra External ID does not by default) |
 | `DISCOVERY_SIGNUP_RATE_LIMIT` | `5/hour` | Sign-ups per client IP |
 | `DISCOVERY_KEY_CREATE_RATE_LIMIT` | `20/hour` | `POST /v1/account/keys` calls per account |
+| `DISCOVERY_EVENTS_RATE_LIMIT` | `600/minute` | `POST /v1/catalog/events` calls per account |
 | `DISCOVERY_RATE_LIMIT_STORAGE_URI` | `memory://` | Where rate-limit counts live (below) |
 | `DISCOVERY_SEARCH_BACKEND` | `memory` | Must be `opensearch`; otherwise the catalogue routes answer 503 |
 | `DISCOVERY_QUERY_LOG_ENABLED` | `true` | Logs catalogue searches for search analytics (below) |
@@ -37,9 +38,12 @@ are planned next and are not built yet.
 | `POST /v1/catalog/reindex` | Starts a background rebuild for the account's profile and the configured model: 202 with the job, 200 with `"job": null` when there is no index, 409 without a model or while a rebuild is active |
 | `GET /v1/catalog/rebuilds?limit=10` | The account's rebuild jobs, latest first (the last 50 are kept; `limit` 1 to 50) |
 | `GET /v1/catalog/rebuilds/{job_id}` | One job; 404 for an ID that is not this account's |
-| `GET /v1/analytics/summary?days=7` | Searches, distinct queries, zero-result rate, keyword-only searches, p50/p95 latency |
+| `GET /v1/analytics/summary?days=7` | Searches, distinct queries, zero-result rate, keyword-only searches, p50/p95 latency, and click and conversion figures (below) |
 | `GET /v1/analytics/top-queries?days=7&limit=20` | Most searched queries |
 | `GET /v1/analytics/zero-result-queries?days=7&limit=20` | Queries that found nothing, most frequent first |
+| `POST /v1/catalog/events` `{"events": [...]}` | Records clicks, add-to-carts and purchases (see Click and conversion events) |
+| `GET /v1/analytics/low-engagement-queries?days=7&limit=20&min_searches=5` | Queries with results that are rarely clicked |
+| `GET /v1/analytics/ubi-export?kind=queries\|events&days=7&limit=10000` | Searches or events as UBI 1.3.0 JSON lines |
 | `GET`/`POST /v1/merchandising/rules`, `GET`/`PUT`/`DELETE /v1/merchandising/rules/{rule_id}` | Pinning, boosting, burying and hiding rules (below) |
 | `GET`/`POST /v1/merchandising/synonyms`, `DELETE /v1/merchandising/synonyms/{synonym_id}` | Synonym sets |
 | `POST /v1/merchandising/preview` | The same search with and without merchandising; not logged |
@@ -281,7 +285,7 @@ events (such as clicks) can refer to it.
 
 - **Stored:** the account, `query_id`, time, the normalised query (NFKC, case-folded, spaces collapsed, so `Sofa` and
   `ＳＯＦＡ` count as one), locale, page, total matches, results returned, `retrieval` (hybrid or keyword-only), the
-  first 10 product IDs and the latency.
+  product IDs of the page (up to 50), the page size and the latency.
 - **Not stored:** anything about who searched. The API has no end-user identity, and no IP address or header is kept.
   A query can still contain personal data if a shopper types it, which is why records expire.
 - **Retention:** 90 days by default (`DISCOVERY_QUERY_LOG_RETENTION_DAYS`), the owner's choice on 2026-12-09: a full quarter, so seasonal trends and before-and-after comparisons are visible. Old records are deleted when the API starts
@@ -297,6 +301,51 @@ below). A rescued search is logged with its final counts, so it leaves the zero-
 in `rewritten_query`.
 
 The zero-result list is the input for synonyms and for the rewrites below.
+
+## Click and conversion events
+
+`POST /v1/catalog/events` records what shoppers did with a search's results. The body is `{"events": [...]}` with 1 to
+100 events, each in the OpenSearch User Behavior Insights (UBI) 1.3.0 event shape:
+
+```json
+{"events": [{
+  "action_name": "click",
+  "timestamp": "2026-12-10T09:30:00Z",
+  "query_id": "<query_id from the search response>",
+  "event_attributes": {"object": {"object_id": "P1"}}
+}]}
+```
+
+The answer is `{"accepted": n, "duplicates": n, "rejected": [{"index": i, "reason": "..."}]}`. The request fails as a
+whole (422) only when it is malformed, for example over 100 events or a missing `action_name`; a bad single event is
+listed in `rejected` and does not stop the others.
+
+- **Accepted actions:** `click`, `add_to_cart`, `purchase`. Anything else is rejected as `unsupported_action`.
+- **Validation:** `unknown_query` when `query_id` is missing or is not one of this account's searches (the same answer
+  whether it never existed or belongs to another account); `not_in_results` when `object_id` is missing or is not among
+  the product IDs that search returned; `bad_timestamp` when `timestamp` has no offset (`Z` or `+02:00`), is more than 5
+  minutes in the future, or is more than 5 minutes before the search. The same event sent twice (same query, action,
+  product and timestamp) counts once and is reported in `duplicates`.
+- **Position:** the server derives it as the product's rank in the search (across pages). A `position` sent by the
+  client is accepted and ignored.
+- **Not stored:** `client_id`, `session_id`, `user_id`, `message`, `message_type`, `application`, `user_query` and the
+  IP address are accepted, so UBI clients work unchanged, and dropped. An event holds only the account, `query_id`,
+  action, product, position and times. Events expire with the searches (`DISCOVERY_QUERY_LOG_RETENTION_DAYS`) and are
+  deleted with the account.
+- **Rate limit:** per account, `DISCOVERY_EVENTS_RATE_LIMIT` (default `600/minute`); over it the API answers 429.
+- **Needs the log:** 503 when search analytics is off.
+- **Where to send them from:** your server. A browser would need a scoped public key and CORS, which do not exist
+  yet (see the backlog), and the account's API key must never be put in a page.
+
+Reports (first-page searches in the window, like the other figures): `GET /v1/analytics/summary` adds
+`clicked_searches`, `click_through_rate`, `add_to_cart_searches`, `purchase_searches`, `conversion_rate`
+(purchase searches over searches), `mean_click_position` (null with no clicks) and `rescued_clicked_searches`.
+`GET /v1/analytics/low-engagement-queries` lists queries that returned results, have at least `min_searches` searches
+(default 5) and a low click-through, lowest first, with `query`, `searches`, `clicked_searches` and
+`click_through_rate`.
+
+`GET /v1/analytics/ubi-export?kind=queries` or `kind=events` returns `application/x-ndjson`: one UBI 1.3.0 object per
+line, the newest `limit` records of the window, oldest first.
 
 ## Zero-result rewrites
 

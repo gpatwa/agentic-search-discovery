@@ -109,6 +109,7 @@ def create_app() -> FastAPI:
     rate_limit.configure(
         signup=settings.signup_rate_limit,
         key_create=settings.key_create_rate_limit,
+        events=settings.events_rate_limit,
         storage_uri=settings.rate_limit_storage_uri,
     )
     catalog.merchandising = SqliteMerchandisingStore(settings.accounts_db_path) if settings.accounts_db_path else None

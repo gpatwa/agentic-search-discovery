@@ -78,6 +78,7 @@ class DiscoverySettings(BaseModel):
     signup_require_email_verified: bool = True
     signup_rate_limit: str = Field(default="5/hour", max_length=64)
     key_create_rate_limit: str = Field(default="20/hour", max_length=64)
+    events_rate_limit: str = Field(default="600/minute", max_length=64)
     rate_limit_storage_uri: str = Field(default="memory://", max_length=512)
     # Catalogue searches are logged per account for search analytics (docs/CATALOG_API.md). Only with an accounts DB.
     query_log_enabled: bool = True
@@ -190,7 +191,7 @@ class DiscoverySettings(BaseModel):
             if self.entra_jwks_url and self.environment in {Environment.STAGING, Environment.PRODUCTION}:
                 if not self.entra_jwks_url.startswith("https://"):
                     raise ValueError("staging and production require an https entra_jwks_url")
-        for limit_name in ("signup_rate_limit", "key_create_rate_limit"):
+        for limit_name in ("signup_rate_limit", "key_create_rate_limit", "events_rate_limit"):
             try:
                 parse_rate_limit(getattr(self, limit_name))
             except ValueError:
@@ -285,6 +286,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "SIGNUP_REQUIRE_EMAIL_VERIFIED": "signup_require_email_verified",
         "SIGNUP_RATE_LIMIT": "signup_rate_limit",
         "KEY_CREATE_RATE_LIMIT": "key_create_rate_limit",
+        "EVENTS_RATE_LIMIT": "events_rate_limit",
         "RATE_LIMIT_STORAGE_URI": "rate_limit_storage_uri",
         "QUERY_LOG_ENABLED": "query_log_enabled",
         "QUERY_LOG_RETENTION_DAYS": "query_log_retention_days",

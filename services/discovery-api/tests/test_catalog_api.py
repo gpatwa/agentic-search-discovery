@@ -671,3 +671,123 @@ def test_a_broken_log_never_breaks_search(cluster, api, monkeypatch) -> None:
     _sofa_catalogue(api, key)
     found = api.post("/v1/catalog/search", headers=key, json={"query": "sofa"})
     assert found.status_code == 200 and found.json()["results"] and found.json()["query_id"] is None
+
+
+# ---- click and conversion events --------------------------------------------------------------------------------
+
+
+def _stamp() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _searched(api: TestClient, key: dict, query: str = "sofa", **body) -> dict:
+    found = api.post("/v1/catalog/search", headers=key, json={"query": query, **body}).json()
+    assert found["query_id"]
+    return found
+
+
+def _event(query_id: str, object_id, action: str = "click", **extra) -> dict:
+    return {
+        "action_name": action, "query_id": query_id, "timestamp": _stamp(),
+        "event_attributes": {"object": {"object_id": object_id}}, **extra,
+    }
+
+
+def test_events_are_recorded_validated_and_reported(cluster, query_log, api) -> None:
+    ka = {"X-API-Key": _sign_up(api, "A")["api_key"]}
+    kb = {"X-API-Key": _sign_up(api, "B")["api_key"]}
+    _sofa_catalogue(api, ka)
+    found = _searched(api, ka)
+    first = found["results"][0]["product_id"]
+    other = _searched(api, kb, "private")
+    batch = [
+        _event(found["query_id"], first, client_id="c1", session_id="s1", user_id="u1", message="hi", user_query="sofa",
+               application="shop"),
+        _event(found["query_id"], first, "add_to_cart"),
+        _event(found["query_id"], first, "purchase"),
+        _event(found["query_id"], first, "view"),
+        _event(other["query_id"], first),
+        _event(found["query_id"], "missing"),
+        {**_event(found["query_id"], first), "timestamp": "yesterday"},
+    ]
+    response = api.post("/v1/catalog/events", headers=ka, json={"events": batch})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"accepted": 3, "duplicates": 0, "rejected": [
+        {"index": 3, "reason": "unsupported_action"}, {"index": 4, "reason": "unknown_query"},
+        {"index": 5, "reason": "not_in_results"}, {"index": 6, "reason": "bad_timestamp"},
+    ]}
+    dup = {**batch[0], "position": {"ordinal": 99}}
+    again = api.post("/v1/catalog/events", headers=ka, json={"events": [dup]}).json()
+    assert (again["accepted"], again["duplicates"]) == (0, 1)
+    # Identity fields are accepted and dropped.
+    stored = api.get("/v1/analytics/ubi-export?kind=events", headers=ka).text
+    assert "c1" not in stored and "u1" not in stored and "shop" not in stored
+
+    summary = api.get("/v1/analytics/summary", headers=ka).json()
+    assert summary["clicked_searches"] == 1 and summary["click_through_rate"] == 1.0
+    assert summary["purchase_searches"] == 1 and summary["conversion_rate"] == 1.0
+    assert summary["mean_click_position"] == 1.0
+
+
+def test_events_batch_bounds_and_auth(cluster, query_log, api) -> None:
+    key = {"X-API-Key": _sign_up(api, "A")["api_key"]}
+    event = _event("q", "P1")
+    assert api.post("/v1/catalog/events", headers=key, json={"events": [event] * 101}).status_code == 422
+    assert api.post("/v1/catalog/events", headers=key, json={"events": []}).status_code == 422
+    assert api.post("/v1/catalog/events", json={"events": [event]}).status_code == 401
+    assert api.post("/v1/catalog/events", headers=key, json={"events": [{"timestamp": _stamp()}]}).status_code == 422
+    assert len(api.post("/v1/catalog/events", headers=key, json={"events": [event] * 100}).json()["rejected"]) == 100
+
+
+def test_events_need_the_log(cluster, api) -> None:
+    key = {"X-API-Key": _sign_up(api, "A")["api_key"]}
+    assert api.post("/v1/catalog/events", headers=key, json={"events": [_event("q", "P1")]}).status_code == 503
+    assert api.get("/v1/analytics/low-engagement-queries", headers=key).status_code == 503
+    assert api.get("/v1/analytics/ubi-export?kind=queries", headers=key).status_code == 503
+
+
+def test_position_on_page_two_is_the_rank_across_pages(cluster, query_log, api) -> None:
+    key = {"X-API-Key": _sign_up(api, "A")["api_key"]}
+    api.put("/v1/catalog/products", headers=key, json={"products": [_product(f"S{i}", f"sofa {i}") for i in range(5)]})
+    found = _searched(api, key, "sofa", page=2, page_size=2)
+    target = found["results"][1]["product_id"]
+    assert api.post("/v1/catalog/events", headers=key, json={"events": [_event(found["query_id"], target)]}).json()["accepted"] == 1
+    export = api.get("/v1/analytics/ubi-export?kind=events", headers=key)
+    line = json.loads(export.text.strip())
+    assert line["event_attributes"]["position"] == {"ordinal": 4}  # (2-1)*2 + 1 + 1
+
+
+def test_low_engagement_and_export_routes(cluster, query_log, api) -> None:
+    key = {"X-API-Key": _sign_up(api, "A")["api_key"]}
+    _sofa_catalogue(api, key)
+    for _ in range(5):
+        found = _searched(api, key)
+    api.post("/v1/catalog/events", headers=key, json={"events": [_event(found["query_id"], found["results"][0]["product_id"])]})
+    low = api.get("/v1/analytics/low-engagement-queries", headers=key).json()
+    assert low["queries"] == [{"query": "sofa", "searches": 5, "clicked_searches": 1, "click_through_rate": 0.2}]
+    assert api.get("/v1/analytics/low-engagement-queries?min_searches=6", headers=key).json()["queries"] == []
+    assert api.get("/v1/analytics/low-engagement-queries?min_searches=0", headers=key).status_code == 422
+
+    queries = api.get("/v1/analytics/ubi-export?kind=queries", headers=key)
+    assert queries.headers["content-type"].startswith("application/x-ndjson")
+    lines = [json.loads(line) for line in queries.text.splitlines()]
+    assert len(lines) == 5 and lines[-1]["query_id"] == found["query_id"]
+    assert set(lines[0]) == {"query_id", "user_query", "timestamp", "query_response_hit_ids", "object_id_field",
+                             "application", "query_attributes"}
+    assert lines[0]["query_attributes"]["page_size"] == 10
+    assert len(api.get("/v1/analytics/ubi-export?kind=queries&limit=2", headers=key).text.splitlines()) == 2
+    assert api.get("/v1/analytics/ubi-export?kind=other", headers=key).status_code == 422
+    assert api.get("/v1/analytics/ubi-export?kind=events&limit=100001", headers=key).status_code == 422
+    events = [json.loads(line) for line in api.get("/v1/analytics/ubi-export?kind=events", headers=key).text.splitlines()]
+    assert len(events) == 1 and events[0]["event_attributes"]["object"]["object_id_type"] == "product"
+
+
+def test_events_are_rate_limited_per_account(cluster, query_log, api) -> None:
+    ka = {"X-API-Key": _sign_up(api, "A")["api_key"]}
+    kb = {"X-API-Key": _sign_up(api, "B")["api_key"]}
+    rate_limit.configure(signup="5/hour", key_create="20/hour", storage_uri="memory://", events="2/minute")
+    body = {"events": [_event("q", "P1")]}
+    assert [api.post("/v1/catalog/events", headers=ka, json=body).status_code for _ in range(3)] == [200, 200, 429]
+    assert api.post("/v1/catalog/events", headers=kb, json=body).status_code == 200

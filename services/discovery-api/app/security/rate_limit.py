@@ -28,16 +28,18 @@ logger = logging.getLogger(__name__)
 # Read by the route decorators at request time, so ``create_app`` and tests can change them.
 signup_limit: str = "5/hour"
 key_create_limit: str = "20/hour"
+events_limit: str = "600/minute"
 
 limiter = Limiter(key_func=get_remote_address, storage_uri="memory://", headers_enabled=False)
 
 
-def configure(*, signup: str, key_create: str, storage_uri: str) -> None:
+def configure(*, signup: str, key_create: str, storage_uri: str, events: str = "600/minute") -> None:
     """Set the limits and swap in fresh counter storage (routes keep the same limiter object). Counts start at zero."""
-    global signup_limit, key_create_limit
+    global signup_limit, key_create_limit, events_limit
     parse(signup)
     parse(key_create)
-    signup_limit, key_create_limit = signup, key_create
+    parse(events)
+    signup_limit, key_create_limit, events_limit = signup, key_create, events
     storage = storage_from_string(storage_uri)
     limiter._storage = storage  # noqa: SLF001 - slowapi has no public way to change storage after construction
     limiter._limiter = FixedWindowRateLimiter(storage)  # noqa: SLF001
@@ -53,6 +55,10 @@ def signup_limit_value() -> str:
 
 def key_create_limit_value() -> str:
     return key_create_limit
+
+
+def events_limit_value() -> str:
+    return events_limit
 
 
 def account_key(request: Request) -> str:

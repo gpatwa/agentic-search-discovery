@@ -20,6 +20,7 @@ a lease in the accounts database (``app.accounts.rebuilds``).
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -31,7 +32,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
 from app.accounts import (
     Account,
@@ -44,7 +45,7 @@ from app.accounts import (
 )
 from app.accounts.deletion import AccountBusy, delete_account
 from app.accounts.store import product_index_for
-from app.analytics import QueryCount, QueryLog, SearchEvent
+from app.analytics import EngagementCount, EventInput, QueryCount, QueryLog, SearchEvent
 from app.embedding.azure_openai import EmbeddingError
 from app.ingest import ProductRecord
 from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
@@ -645,6 +646,7 @@ def _logged(
         match=response.match,
         hit_ids=tuple(result.product_id for result in response.results),
         rewritten_query=response.rewritten_query,
+        page_size=request.page_size,
         latency_ms=(time.perf_counter() - started) * 1000,
     )
     try:
@@ -680,6 +682,17 @@ class SummaryResponse(_Model):
     rescued_searches: int = Field(
         default=0, description="Searches that found nothing and were answered by an approved rewrite."
     )
+    clicked_searches: int = Field(default=0, description="First-page searches with at least one click event.")
+    click_through_rate: float = Field(default=0.0, description="clicked_searches divided by searches.")
+    add_to_cart_searches: int = Field(default=0, description="First-page searches with an add_to_cart event.")
+    purchase_searches: int = Field(default=0, description="First-page searches with a purchase event.")
+    conversion_rate: float = Field(default=0.0, description="purchase_searches divided by searches.")
+    mean_click_position: float | None = Field(
+        default=None, description="Average rank (1 is first) of clicked products; null with no clicks."
+    )
+    rescued_clicked_searches: int = Field(
+        default=0, description="Rescued searches (answered by an approved rewrite) with at least one click."
+    )
 
 
 def _log() -> QueryLog:
@@ -714,6 +727,10 @@ def analytics_summary(days: int = _DAYS, account: Account = Depends(require_acco
         zero_result_searches=summary.zero_result_searches, zero_result_rate=summary.zero_result_rate,
         keyword_only_searches=summary.keyword_only_searches, latency_p50_ms=summary.latency_p50_ms,
         latency_p95_ms=summary.latency_p95_ms, rescued_searches=summary.rescued_searches,
+        clicked_searches=summary.clicked_searches, click_through_rate=summary.click_through_rate,
+        add_to_cart_searches=summary.add_to_cart_searches, purchase_searches=summary.purchase_searches,
+        conversion_rate=summary.conversion_rate, mean_click_position=summary.mean_click_position,
+        rescued_clicked_searches=summary.rescued_clicked_searches,
     )
 
 
@@ -732,6 +749,146 @@ def analytics_zero_result_queries(
     """Queries that found nothing at least once, most frequent first: candidates for synonyms or new products."""
     return QueryListResponse(
         days=days, queries=_counts(_log().zero_result_queries(account.account_id, _since(days), limit))
+    )
+
+
+class EngagementResponse(_Model):
+    query: str
+    searches: int
+    clicked_searches: int
+    click_through_rate: float
+
+
+class EngagementListResponse(_Model):
+    days: int
+    min_searches: int
+    queries: tuple[EngagementResponse, ...]
+
+
+@router.get("/v1/analytics/low-engagement-queries", response_model=EngagementListResponse)
+def analytics_low_engagement_queries(
+    days: int = _DAYS,
+    limit: int = _LIMIT,
+    min_searches: int = Query(default=5, ge=1, le=1000),
+    account: Account = Depends(require_account),
+) -> EngagementListResponse:
+    """Queries that return results but are rarely clicked, lowest click-through first: candidates for ranking work."""
+    rows: list[EngagementCount] = _log().low_engagement_queries(account.account_id, _since(days), limit, min_searches)
+    return EngagementListResponse(
+        days=days, min_searches=min_searches,
+        queries=tuple(
+            EngagementResponse(
+                query=row.query, searches=row.searches, clicked_searches=row.clicked_searches,
+                click_through_rate=row.click_through_rate,
+            )
+            for row in rows
+        ),
+    )
+
+
+@router.get("/v1/analytics/ubi-export")
+def analytics_ubi_export(
+    kind: Literal["queries", "events"],
+    days: int = _DAYS,
+    limit: int = Query(default=10000, ge=1, le=100000),
+    account: Account = Depends(require_account),
+) -> Response:
+    """Searches or events as OpenSearch User Behavior Insights 1.3.0 objects, one JSON object per line, newest last."""
+    log = _log()
+    since = _since(days)
+    rows = (
+        log.export_queries(account.account_id, since, limit)
+        if kind == "queries"
+        else log.export_events(account.account_id, since, limit)
+    )
+    body = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+    return Response(content=body, media_type="application/x-ndjson")
+
+
+class _Open(BaseModel):
+    """UBI allows extra fields, so unknown ones are accepted and ignored."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class UbiObject(_Open):
+    object_id: StrictStr | StrictInt | None = None
+    object_id_field: str | None = Field(default=None, max_length=100)
+    object_id_type: str | None = Field(default=None, max_length=100)
+    internal_id: StrictStr | StrictInt | None = None
+
+    @field_validator("object_id")
+    @classmethod
+    def _object_id_length(cls, value: str | int | None) -> str | int | None:
+        if value is not None and not 1 <= len(str(value)) <= 256:
+            raise ValueError("object_id must be 1 to 256 characters")
+        return value
+
+
+class UbiXY(_Open):
+    x: float
+    y: float
+
+
+class UbiPosition(_Open):
+    ordinal: int | None = None  # accepted and ignored: the server derives the rank
+    xy: UbiXY | None = None
+
+
+class UbiEventAttributes(_Open):
+    object: UbiObject | None = None
+    position: UbiPosition | None = None
+
+
+class UbiEvent(_Open):
+    action_name: str = Field(min_length=1, max_length=100)
+    timestamp: str = Field(min_length=1, max_length=64)
+    query_id: str | None = Field(default=None, max_length=100)
+    client_id: str | None = Field(default=None, max_length=100)  # accepted, never stored
+    session_id: str | None = Field(default=None, max_length=100)  # accepted, never stored
+    user_id: str | None = Field(default=None, max_length=100)  # accepted, never stored
+    message_type: str | None = Field(default=None, max_length=100)  # accepted, never stored
+    message: str | None = Field(default=None, max_length=1024)  # accepted, never stored
+    application: str | None = Field(default=None, max_length=100)  # accepted, never stored
+    user_query: str | None = Field(default=None, max_length=1024)  # accepted, never stored
+    event_attributes: UbiEventAttributes | None = None
+
+
+class EventsRequest(_Model):
+    events: list[UbiEvent] = Field(min_length=1, max_length=100)
+
+
+class RejectedEventResponse(_Model):
+    index: int
+    reason: str = Field(description="unsupported_action, unknown_query, not_in_results or bad_timestamp")
+
+
+class EventsResponse(_Model):
+    accepted: int
+    duplicates: int
+    rejected: tuple[RejectedEventResponse, ...]
+
+
+@router.post("/v1/catalog/events", response_model=EventsResponse)
+@rate_limit.limit(rate_limit.events_limit_value, key_func=_account_limit_key)
+def record_events(
+    request: Request, body: EventsRequest, account: Account = Depends(require_account)
+) -> EventsResponse:
+    """Record clicks, add-to-carts and purchases on products a search returned (UBI 1.3.0 events)."""
+    log = _log()
+    events = []
+    for event in body.events:
+        found = event.event_attributes.object.object_id if event.event_attributes and event.event_attributes.object else None
+        events.append(
+            EventInput(
+                action_name=event.action_name, timestamp=event.timestamp, query_id=event.query_id,
+                object_id=None if found is None else str(found),
+            )
+        )
+    result = log.record_events(account.account_id, events)
+    return EventsResponse(
+        accepted=result.accepted, duplicates=result.duplicates,
+        rejected=tuple(RejectedEventResponse(index=r.index, reason=r.reason) for r in result.rejected),
     )
 
 
