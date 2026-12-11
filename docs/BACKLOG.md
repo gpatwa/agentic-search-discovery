@@ -42,6 +42,16 @@ remove it when the pull request that delivers it merges.
   `query_id` (for example a purchase later in a visit).
 - **Per-account quotas:** limits on product count, request rate and index size.
 
+## Agentic roadmap (spike 2026-12-11, see [research/agentic-search-spike.md](research/agentic-search-spike.md))
+
+- **MCP tools (recommended first):** expose merchandising rules, synonyms, approved rewrites and search analytics as MCP
+  tools that customers' own AI agents can call. No model runs on our side, so it keeps the offline-only rule. It is
+  what makes the "agentic" in the name true.
+- **Customer-enabled agentic backend (optional):** let a customer route searches through their own OpenSearch agentic
+  pipeline and model, as a setting they switch on. The query-time model call is theirs, in their cluster.
+- **Real-model test:** check DSL quality from a real model on the fixture catalogue. Needs the owner's approval for a
+  model download or an API key.
+
 ## Search engines: Meilisearch support (agreed 2026-12-10)
 
 Meilisearch would run as a second engine behind the same API, not as a fork: the layer above the engine (accounts,
