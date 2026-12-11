@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from app.accounts import SqliteAccountStore, SqliteRebuildStore, SqliteUsageStore
 from app.accounts.deletion import guard_account_tables
@@ -28,7 +28,7 @@ from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
 from app.routes import catalog, home, interactions, merchandising, products, search
 from app.routes.rebuild_runner import RebuildRunner
-from app.security import TokenVerifier, rate_limit
+from app.security import TokenVerifier, public_keys, rate_limit
 from app.security.signup_identity import SignupIdentityVerifier
 
 API_PREFIX = "/api/discovery"
@@ -110,6 +110,8 @@ def create_app() -> FastAPI:
         signup=settings.signup_rate_limit,
         key_create=settings.key_create_rate_limit,
         events=settings.events_rate_limit,
+        public_key=settings.public_key_rate_limit,
+        public_ip=settings.public_ip_rate_limit,
         storage_uri=settings.rate_limit_storage_uri,
     )
     catalog.merchandising = SqliteMerchandisingStore(settings.accounts_db_path) if settings.accounts_db_path else None
@@ -137,7 +139,9 @@ def create_app() -> FastAPI:
     catalog.vector_weight = settings.hybrid_vector_weight
     catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
 
-    application = FastAPI(title="Compass Discovery API", version="0.1.0")
+    application = FastAPI(
+        title="Compass Discovery API", version="0.1.0", dependencies=[Depends(public_keys.key_scope)]
+    )
     application.state.intent_observer = intent_observer
     if catalog.rebuild_runner is not None:
         # Do not wait for a running rebuild: its job is failed by the stale sweep at the next start.
@@ -166,6 +170,10 @@ def create_app() -> FastAPI:
         search.router, products.router, catalog.router, merchandising.router, home.router, interactions.router
     ):
         application.include_router(router, prefix=API_PREFIX)
+    public_keys.install(
+        application,
+        origin_known=lambda origin: catalog.store is not None and catalog.store.public_origin_known(origin),
+    )
     return application
 
 

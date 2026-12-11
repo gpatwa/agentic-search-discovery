@@ -14,6 +14,7 @@ import hmac
 import secrets
 import sqlite3
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,7 +28,10 @@ from app.opensearch.products import (
     VectorProfile,
 )
 
-KEY_PREFIX = "dsk_"
+KEY_PREFIX = "dsk_"  # secret keys: full power, never in a web page
+PUBLIC_KEY_PREFIX = "dpk_"  # public keys: search and events only, from allowed origins (app/security/public_keys.py)
+KeyKind = Literal["secret", "public"]
+MAX_KEY_ORIGINS = 20
 Plan = Literal["free", "usage"]
 PLANS: tuple[str, ...] = get_args(Plan)
 DEFAULT_PLAN: Plan = "free"
@@ -45,9 +49,17 @@ CREATE TABLE IF NOT EXISTS api_keys (
     account_id TEXT NOT NULL REFERENCES accounts(account_id),
     key_hint TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    revoked_at TEXT
+    revoked_at TEXT,
+    kind TEXT NOT NULL DEFAULT 'secret'
 );
 CREATE INDEX IF NOT EXISTS api_keys_account ON api_keys(account_id);
+CREATE TABLE IF NOT EXISTS api_key_origins (
+    key_hash TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    PRIMARY KEY (key_hash, origin)
+);
+CREATE INDEX IF NOT EXISTS api_key_origins_origin ON api_key_origins(origin);
 """
 
 
@@ -73,6 +85,24 @@ class NewKey:
     account: Account
     api_key: str  # the only time the plain key exists outside the caller's hands
     key_hint: str
+    kind: KeyKind = "secret"
+    allowed_origins: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AuthenticatedKey:
+    account: Account
+    kind: KeyKind
+    key_hash: str
+    allowed_origins: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class KeyInfo:
+    key_hint: str
+    kind: KeyKind
+    created_at: datetime
+    allowed_origins: tuple[str, ...]
 
 
 def product_index_for(account_id: str) -> str:
@@ -90,9 +120,17 @@ class AccountStore(Protocol):
 
     def authenticate(self, api_key: str) -> Account | None: ...
 
+    def authenticate_key(self, api_key: str) -> AuthenticatedKey | None: ...
+
     def get(self, account_id: str) -> Account | None: ...
 
     def create_key(self, account_id: str) -> NewKey: ...
+
+    def create_public_key(self, account_id: str, allowed_origins: Sequence[str]) -> NewKey: ...
+
+    def list_keys(self, account_id: str) -> list[KeyInfo]: ...
+
+    def public_origin_known(self, origin: str) -> bool: ...
 
     def revoke_key(self, account_id: str, key_hint: str) -> bool: ...
 
@@ -113,6 +151,9 @@ class SqliteAccountStore:
             self._db.execute("ALTER TABLE accounts ADD COLUMN owner_subject TEXT")
         if "plan" not in columns:  # a database created before plans existed
             self._db.execute("ALTER TABLE accounts ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'")
+        key_columns = {row[1] for row in self._db.execute("PRAGMA table_info(api_keys)")}
+        if "kind" not in key_columns:  # a database created before public keys existed
+            self._db.execute("ALTER TABLE api_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'secret'")
         self._db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS accounts_owner ON accounts(owner_subject) WHERE owner_subject IS NOT NULL"
         )
@@ -156,19 +197,96 @@ class SqliteAccountStore:
             )
         return NewKey(account=account, api_key=api_key, key_hint=hint)
 
-    def authenticate(self, api_key: str) -> Account | None:
-        if not api_key.startswith(KEY_PREFIX) or len(api_key) > 128:
+    def create_public_key(self, account_id: str, allowed_origins: Sequence[str]) -> NewKey:
+        origins = tuple(dict.fromkeys(allowed_origins))
+        if not 1 <= len(origins) <= MAX_KEY_ORIGINS:
+            raise ValueError(f"a public key needs 1 to {MAX_KEY_ORIGINS} allowed origins")
+        account = self.get(account_id)
+        if account is None:
+            raise KeyError(account_id)
+        api_key = PUBLIC_KEY_PREFIX + secrets.token_urlsafe(32)
+        hint = api_key[-6:]
+        digest = hash_key(api_key)
+        with self._lock:
+            self._db.execute("BEGIN")
+            try:
+                self._db.execute(
+                    "INSERT INTO api_keys (key_hash, account_id, key_hint, created_at, kind) VALUES (?, ?, ?, ?, 'public')",
+                    (digest, account_id, hint, _now().isoformat()),
+                )
+                self._db.executemany(
+                    "INSERT INTO api_key_origins (key_hash, account_id, origin) VALUES (?, ?, ?)",
+                    [(digest, account_id, origin) for origin in origins],
+                )
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+        return NewKey(account=account, api_key=api_key, key_hint=hint, kind="public", allowed_origins=origins)
+
+    def authenticate_key(self, api_key: str) -> AuthenticatedKey | None:
+        if len(api_key) > 128:
+            return None
+        if api_key.startswith(KEY_PREFIX):
+            kind: KeyKind = "secret"
+        elif api_key.startswith(PUBLIC_KEY_PREFIX):
+            kind = "public"
+        else:
             return None
         digest = hash_key(api_key)
         with self._lock:
             row = self._db.execute(
-                "SELECT k.key_hash, a.account_id, a.name, a.created_at, a.vector_profile, a.plan FROM api_keys k "
+                "SELECT k.key_hash, k.kind, a.account_id, a.name, a.created_at, a.vector_profile, a.plan FROM api_keys k "
                 "JOIN accounts a ON a.account_id = k.account_id WHERE k.key_hash = ? AND k.revoked_at IS NULL",
                 (digest,),
             ).fetchone()
-        if row is None or not hmac.compare_digest(row[0], digest):
-            return None
-        return _account(row[1:])
+            if row is None or not hmac.compare_digest(row[0], digest) or row[1] != kind:
+                return None
+            origins: tuple[str, ...] = ()
+            if kind == "public":
+                origins = tuple(
+                    o[0] for o in self._db.execute(
+                        "SELECT origin FROM api_key_origins WHERE key_hash = ? ORDER BY rowid", (digest,)
+                    )
+                )
+        return AuthenticatedKey(account=_account(row[2:]), kind=kind, key_hash=digest, allowed_origins=origins)
+
+    def authenticate(self, api_key: str) -> Account | None:
+        """The account for a secret key; None for anything else, public keys included (default deny)."""
+        key = self.authenticate_key(api_key)
+        return key.account if key is not None and key.kind == "secret" else None
+
+    def list_keys(self, account_id: str) -> list[KeyInfo]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT key_hash, key_hint, kind, created_at FROM api_keys WHERE account_id = ? AND revoked_at IS NULL "
+                "ORDER BY created_at, rowid",
+                (account_id,),
+            ).fetchall()
+            found = {
+                digest: tuple(
+                    o[0] for o in self._db.execute(
+                        "SELECT origin FROM api_key_origins WHERE key_hash = ? ORDER BY rowid", (digest,)
+                    )
+                )
+                for digest, _, kind, _ in rows if kind == "public"
+            }
+        return [
+            KeyInfo(
+                key_hint=hint, kind="public" if kind == "public" else "secret",
+                created_at=datetime.fromisoformat(created), allowed_origins=found.get(digest, ()),
+            )
+            for digest, hint, kind, created in rows
+        ]
+
+    def public_origin_known(self, origin: str) -> bool:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM api_key_origins o JOIN api_keys k ON k.key_hash = o.key_hash "
+                "WHERE o.origin = ? AND k.revoked_at IS NULL AND k.kind = 'public' LIMIT 1",
+                (origin,),
+            ).fetchone()
+        return row is not None
 
     def get(self, account_id: str) -> Account | None:
         with self._lock:

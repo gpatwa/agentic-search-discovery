@@ -34,7 +34,8 @@ searches them, tunes results with merchandising and reads search analytics. Code
 | `GET /v1/account` | Account name, ID, plan and product count, the index state, and `rebuild_in_progress` |
 | `GET /v1/usage` | The month's search and event counts, the product count, the plan and its limits (see Plans and usage) |
 | `DELETE /v1/account` `{"confirm": "<account_id>"}` | Permanently deletes the account and its data (see Deleting an account) |
-| `POST /v1/account/keys` | Adds a key (for rotation) |
+| `POST /v1/account/keys` `{"kind"?, "allowed_origins"?}` | Adds a key (for rotation). With no body, a secret key; `{"kind": "public", "allowed_origins": [...]}` makes a browser key (see Public keys and browsers) |
+| `GET /v1/account/keys` | The active keys: hint, kind, creation time and allowed origins. Never the keys themselves |
 | `DELETE /v1/account/keys/{key_hint}` | Revokes the key whose last six characters are `key_hint` |
 | `PUT /v1/catalog/products` `{"products": [...]}` | Adds or replaces up to 1000 products by `product_id` |
 | `DELETE /v1/catalog/products/{product_id}` | Removes one product |
@@ -338,8 +339,8 @@ listed in `rejected` and does not stop the others.
   deleted with the account.
 - **Rate limit:** per account, `DISCOVERY_EVENTS_RATE_LIMIT` (default `600/minute`); over it the API answers 429.
 - **Needs the log:** 503 when search analytics is off.
-- **Where to send them from:** your server. A browser would need a scoped public key and CORS, which do not exist
-  yet (see the backlog), and the account's API key must never be put in a page.
+- **Where to send them from:** your server with a secret key, or a shopper's browser with a public key (see Public
+  keys and browsers). Never put a secret key in a page.
 
 Reports (first-page searches in the window, like the other figures): `GET /v1/analytics/summary` adds
 `clicked_searches`, `click_through_rate`, `add_to_cart_searches`, `purchase_searches`, `conversion_rate`
@@ -438,7 +439,80 @@ their own schedule), server logs, and backups or snapshots of the cluster or the
 - The account comes from the key, never from the request body; extra body fields are rejected.
 - Each account has its own OpenSearch index, `discovery-products-v2-<account_id>`. An account cannot search, change or
   delete another account's products.
-- Keys are 256-bit random values with the prefix `dsk_`. Only their SHA-256 digest is stored.
+- Keys are 256-bit random values. Secret keys have the prefix `dsk_` (full power); public keys have the prefix `dpk_`
+  (search and events only, from allowed origins). Only their SHA-256 digest is stored.
+- Every route that is not search or events refuses a public key with 403 `key_scope`, without looking the key up.
+
+## Public keys and browsers
+
+**Key kinds.** A secret key (`dsk_`) has full power and must never be in a web page. A public key (`dpk_`) can only
+call `POST /v1/catalog/search` and `POST /v1/catalog/events`, and only from a browser page whose origin the key lists.
+Every other route refuses it.
+
+**Creating one** (with a secret key):
+
+```bash
+curl -X POST "$API/api/discovery/v1/account/keys" -H "X-API-Key: $SECRET_KEY" -H "Content-Type: application/json" \
+  -d '{"kind": "public", "allowed_origins": ["https://shop.example.com", "http://localhost:5173"]}'
+```
+
+The answer has the key (shown once), `"kind": "public"` and the normalised `allowed_origins`. Origin rules: 1 to 20
+exact origins; scheme, host and optional port only; no wildcards, paths, query, fragment or user info; `http` only for
+`localhost` and `127.0.0.1`; no other IP addresses; default ports (`:443` for https, `:80` for http) are dropped
+because browsers leave them out of `Origin`. Bad origins answer 422 with the reason.
+
+**Listing and revoking.** `GET /v1/account/keys` shows each active key's hint, kind and origins.
+`DELETE /v1/account/keys/{key_hint}` revokes either kind; a revoked public key answers 401 at once.
+
+**CORS.** Only `POST /v1/catalog/search` and `POST /v1/catalog/events` answer a preflight, and only for an origin that
+some active public key lists. The answer is 204 with the exact origin in `Access-Control-Allow-Origin` (never `*`),
+`Vary: Origin`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: Content-Type, X-API-Key` and
+`Access-Control-Max-Age: 600`. A preflight asking for another method or header, or from another origin, gets 403 with
+no CORS headers. Real responses carry `Access-Control-Allow-Origin` only when the request used a public key whose own
+list holds that `Origin`. There is no `Access-Control-Allow-Credentials`. Secret-key routes never get CORS headers, and
+a secret key used on search gets none either.
+
+| Status | Code | Meaning |
+|---|---|---|
+| 401 | none | No key, an unknown key or a revoked key |
+| 403 | `key_scope` | A public key on a route other than search and events |
+| 403 | `origin_not_allowed` | A public key with no `Origin` header or one the key does not list |
+| 429 | none (`rate limit exceeded`, with `Retry-After`) | A public-key, per-IP or account events rate limit |
+| 429 | `quota_exceeded` | The free plan's monthly search limit |
+
+**Rate limits for public-key requests.** `DISCOVERY_PUBLIC_KEY_RATE_LIMIT` (default `600/minute`, per public key) and
+`DISCOVERY_PUBLIC_IP_RATE_LIMIT` (default `60/minute`, per client IP). Both are counted on every public-key request.
+The account's events limit and monthly search quota still apply on top.
+
+**Example (browser).**
+
+```js
+const headers = { "Content-Type": "application/json", "X-API-Key": PUBLIC_KEY };
+const found = await (await fetch(`${API}/api/discovery/v1/catalog/search`, {
+  method: "POST", headers, body: JSON.stringify({ query: "sofa" }),
+})).json();
+await fetch(`${API}/api/discovery/v1/catalog/events`, {
+  method: "POST", headers,
+  body: JSON.stringify({ events: [{
+    action_name: "click", query_id: found.query_id, timestamp: new Date().toISOString(),
+    event_attributes: { object: { object_id: found.results[0].product_id } },
+  }] }),
+});
+```
+
+**Threat notes.**
+
+- A public key is visible to anyone who loads the page.
+- The `Origin` check stops other websites' browsers, not scripts: `curl` can send any `Origin`. The real limits are
+  the key's scope, the rate limits and the quotas.
+- A shopper or script can send fake clicks and purchases within the rules (the `query_id` must be one of this
+  account's own searches and the product must be in its results), so analytics can be skewed. Treat browser events as
+  signals. Revoke and rotate a leaked or abused key.
+- Searches with a public key use the account's monthly quota, so an abuser can burn it. Events from a public key
+  also count against the account's events limit, so abuse can crowd out events your server sends.
+- Behind a proxy, run uvicorn with `--proxy-headers` (and `--forwarded-allow-ips`), or every client shares the proxy's
+  IP and its per-IP limit.
+- With the default `memory://` storage, rate limits count per process.
 
 ## Sign-up protection
 

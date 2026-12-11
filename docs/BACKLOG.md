@@ -37,9 +37,11 @@ remove it when the pull request that delivers it merges.
 - **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters.
   The filters themselves exist now (`filters` on search); what is left is the model step that proposes them from the
   query and the check that keeps its output inside the account's attribute keys and values.
-- **Click and conversion events, follow-ups:** a scoped public key and CORS so a browser can send events (a security
-  gate: the owner decides), impressions (what was shown, not only what was clicked), and attribution beyond the same
-  `query_id` (for example a purchase later in a visit).
+- **Click and conversion events, follow-ups:** the scoped public key and CORS are built (see CATALOG_API.md, Public
+  keys and browsers) and wait for the owner's security review. Remaining: impressions (what was shown, not only what
+  was clicked) and attribution beyond the same `query_id` (for example a purchase later in a visit). Follow-ups for
+  public keys: a quota per public key, separate from the account's; signed or verified events (for example
+  server-issued tokens); bot detection.
 - **Per-account quotas, what remains:** shipped: plans (`free`, `usage`), monthly search and event counters, and
   free-plan limits on products and searches per month, off by default (see CATALOG_API.md, Plans and usage). Request
   rate per key already exists. Left: index size and storage quotas, a scoped usage export or billing, and Postgres
