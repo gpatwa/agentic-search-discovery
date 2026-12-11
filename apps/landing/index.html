@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>agentic-search-discovery: product search API on OpenSearch (draft)</title>
+  <meta name="description" content="A self-serve product search API on OpenSearch: hybrid keyword and vector search, merchandising rules, search analytics and click and conversion events, with model use optional and off by default.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <div class="draft-banner" role="note">
+    <strong>Draft. Not approved for public use.</strong>
+    <span>Every claim on this page needs the owner's sign-off.</span>
+  </div>
+
+  <header class="site-header">
+    <div class="wrap header-row">
+      <a class="wordmark" href="#main">agentic-search-discovery</a>
+      <nav aria-label="Main">
+        <ul class="nav-list">
+          <li><a href="#features">Features</a></li>
+          <li><a href="#how-it-works">How it works</a></li>
+          <li><a href="../../docs/CATALOG_API.md">Docs</a></li>
+          <li><a class="button button-small" href="/signup">Sign up</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <h1 id="hero-title">Product search on OpenSearch, through one API</h1>
+        <p class="lede">
+          A self-serve product search API on OpenSearch: hybrid keyword and vector search, merchandising rules,
+          search analytics and click and conversion events, with model use optional and off by default.
+        </p>
+        <div class="cta-row">
+          <a class="button" href="/signup">Sign up</a>
+          <a class="button button-secondary" href="../../docs/QUICKSTART.md">Read the docs</a>
+        </div>
+        <p class="model-note">
+          <strong>Model use is optional and off by default.</strong>
+          No model runs at query time. Search is keyword-only until you configure an embedding model.
+        </p>
+      </div>
+    </section>
+
+    <section id="features" class="section" aria-labelledby="features-title">
+      <div class="wrap">
+        <h2 id="features-title">What is built today</h2>
+        <ul class="cards">
+          <li class="card">
+            <h3>Catalogue API</h3>
+            <p>Sign up, get an API key and load your products: up to 1000 per call by <code>product_id</code>, with
+              custom attributes. Rotate or revoke keys and delete the account when you are done.</p>
+            <a href="../../docs/CATALOG_API.md">Read the catalogue API reference</a>
+          </li>
+          <li class="card">
+            <h3>Hybrid search</h3>
+            <p>Keyword (BM25) and vector results fused on OpenSearch. The vector side switches on only when a real
+              embedding model is configured; without one, search stays keyword-only.</p>
+            <a href="../../docs/CATALOG_API.md#hybrid-search">Read about hybrid search<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Merchandising</h3>
+            <p>Pin, boost, bury and hide rules with query conditions, time windows and priorities, plus one-way and
+              two-way synonyms. Applied on the next search, no re-index, no model involved.</p>
+            <a href="../../docs/CATALOG_API.md#merchandising">Read about merchandising<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Filters and facets</h3>
+            <p>Custom product attributes become filters and facet counts, so shoppers can narrow results by
+              category, brand or price.</p>
+            <a href="../../docs/CATALOG_API.md#facets">Read about facets<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Zero-result rewrites</h3>
+            <p>Queries that find nothing can be rescued by rewrites. They are suggested offline, checked against the
+              catalogue, and used only after a person approves each one.</p>
+            <a href="../../docs/CATALOG_API.md#zero-result-rewrites">Read about zero-result rewrites<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Analytics and UBI events</h3>
+            <p>Search volume, zero-result rate, latency and top queries. Clicks, add-to-carts and purchases are
+              accepted and exported in the OpenSearch User Behavior Insights (UBI) 1.3.0 format.</p>
+            <a href="../../docs/CATALOG_API.md#click-and-conversion-events">Read about events<span class="visually-hidden"> and analytics in the reference</span></a>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="how-it-works" class="section section-alt" aria-labelledby="how-title">
+      <div class="wrap">
+        <h2 id="how-title">How it works in five minutes</h2>
+        <p>A local run with <code>curl</code>. Everything stays on your machine. Shortened from the
+          <a href="../../docs/QUICKSTART.md">quickstart</a>, which has the full commands.</p>
+        <ol class="steps">
+          <li>
+            <h3>Create an account and key</h3>
+            <pre tabindex="0"><code>curl -X POST "$API/v1/accounts" -d '{"name": "Quickstart shop"}'
+# The response holds your api_key, shown only once. Keep it as $KEY.</code></pre>
+          </li>
+          <li>
+            <h3>Load products</h3>
+            <pre tabindex="0"><code>curl -X PUT "$API/v1/catalog/products" -H "X-API-Key: $KEY" \
+  -d '{"products": [{"product_id": "SKU-1", "locale": "us",
+       "title": "Grey three-seat sofa"}]}'</code></pre>
+          </li>
+          <li>
+            <h3>Search</h3>
+            <pre tabindex="0"><code>curl -X POST "$API/v1/catalog/search" -H "X-API-Key: $KEY" \
+  -d '{"query": "sofa", "locale": "us", "facets": ["category"]}'</code></pre>
+          </li>
+          <li>
+            <h3>Send a click</h3>
+            <pre tabindex="0"><code>curl -X POST "$API/v1/catalog/events" -H "X-API-Key: $KEY" \
+  -d '{"events": [{"action_name": "click", "query_id": "…"}]}'</code></pre>
+          </li>
+          <li>
+            <h3>Read the analytics</h3>
+            <pre tabindex="0"><code>curl "$API/v1/analytics/summary?days=7" -H "X-API-Key: $KEY"</code></pre>
+          </li>
+        </ol>
+        <p class="small">Headers such as <code>Content-Type</code> and some fields are left out above; copy the
+          commands from the quickstart, not from this page.</p>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="today-title">
+      <div class="wrap two-col">
+        <div>
+          <h2 id="today-title">Where it stands</h2>
+          <ul class="plain-list">
+            <li>You run it yourself: there is no hosted service yet.</li>
+            <li>Built on standard OpenSearch indexes and analyzers. Apache 2.0 licence.</li>
+            <li>No end-user identity, IP address or headers are stored with searches or events.</li>
+            <li>Events come from your server; every API key is full power, so keep it off the browser.</li>
+          </ul>
+        </div>
+        <div>
+          <h2 id="roadmap-title">On the roadmap</h2>
+          <p>The "agentic" in the name is the roadmap, not a current feature. No agent loop ships today, and the
+            intent layer that would interpret queries with a model is off.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-cta" aria-labelledby="cta-title">
+      <div class="wrap">
+        <h2 id="cta-title">Try it on your own catalogue</h2>
+        <div class="cta-row">
+          <a class="button" href="/signup">Sign up</a>
+          <a class="button button-secondary" href="../../docs/QUICKSTART.md">Read the docs</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>agentic-search-discovery. <a href="../../LICENSE">Apache 2.0 licence</a>.
+        <a href="../../README.md">README</a>.</p>
+      <p class="small">Draft landing page, kept in the repository and not deployed anywhere.</p>
+    </div>
+  </footer>
+</body>
+</html>
