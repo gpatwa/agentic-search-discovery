@@ -17,6 +17,8 @@ searches them, tunes results with merchandising and reads search analytics. Code
 | `DISCOVERY_SIGNUP_RATE_LIMIT` | `5/hour` | Sign-ups per client IP |
 | `DISCOVERY_KEY_CREATE_RATE_LIMIT` | `20/hour` | `POST /v1/account/keys` calls per account |
 | `DISCOVERY_EVENTS_RATE_LIMIT` | `600/minute` | `POST /v1/catalog/events` calls per account |
+| `DISCOVERY_FREE_MAX_PRODUCTS` | `0` | Most products a `free`-plan account may hold; `0` is unlimited (see Plans and usage) |
+| `DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH` | `0` | Most searches a `free`-plan account may run per calendar month (UTC); `0` is unlimited |
 | `DISCOVERY_RATE_LIMIT_STORAGE_URI` | `memory://` | Where rate-limit counts live (below) |
 | `DISCOVERY_SEARCH_BACKEND` | `memory` | Must be `opensearch`; otherwise the catalogue routes answer 503 |
 | `DISCOVERY_QUERY_LOG_ENABLED` | `true` | Logs catalogue searches for search analytics (below) |
@@ -29,7 +31,8 @@ searches them, tunes results with merchandising and reads search analytics. Code
 | Route | What it does |
 |---|---|
 | `POST /v1/accounts` `{"name", "vector_profile"?}` | Creates an account and returns its first API key. The key is shown once. `vector_profile` defaults to `accurate` |
-| `GET /v1/account` | Account name, ID and product count, the index state, and `rebuild_in_progress` |
+| `GET /v1/account` | Account name, ID, plan and product count, the index state, and `rebuild_in_progress` |
+| `GET /v1/usage` | The month's search and event counts, the product count, the plan and its limits (see Plans and usage) |
 | `DELETE /v1/account` `{"confirm": "<account_id>"}` | Permanently deletes the account and its data (see Deleting an account) |
 | `POST /v1/account/keys` | Adds a key (for rotation) |
 | `DELETE /v1/account/keys/{key_hint}` | Revokes the key whose last six characters are `key_hint` |
@@ -469,11 +472,67 @@ account ID, so all of an account's keys share one count and a new key does not s
 - Behind a proxy or load balancer, run uvicorn with `--proxy-headers` and `--forwarded-allow-ips` set to the proxy, or
   every client appears to have the proxy's IP.
 
+## Plans and usage
+
+Every account has a plan, `free` by default:
+
+- `free`: subject to the two limits above when they are set (above `0`).
+- `usage`: metered and never capped.
+
+Only the operator changes a plan, with a command that needs just `DISCOVERY_ACCOUNTS_DB` (no OpenSearch). It prints
+`{"account_id", "plan", "previous_plan"}` and exits 0, or exits 2 for an unknown account or a missing setting:
+
+```bash
+python -m app.accounts.plan --account-id acct-0123456789abcdef --plan usage
+```
+
+No HTTP route changes a plan, and there is no billing. With both limits at `0` (the default) nothing is refused, and
+searches and events are still counted.
+
+`GET /v1/usage` (needs the key) answers:
+
+```json
+{"plan": "free", "month": "2026-12", "searches": 42, "events": 7, "products": 120,
+ "limits": {"max_products": 500, "max_searches_per_month": 1000}, "resets_at": "2027-01-01T00:00:00Z"}
+```
+
+`limits` values are `null` for the `usage` plan and for a limit set to `0`. It answers 503 when metering is not
+available (no accounts database) or OpenSearch cannot be reached.
+
+What counts:
+
+- The month is the calendar month in UTC. `resets_at` is the start of the next one.
+- `POST /v1/catalog/search` counts one search. A search the cap blocks is not run and not counted. A search that is
+  accepted and later fails upstream (for example a 503 from OpenSearch) is counted. Merchandising previews are not
+  counted.
+- Events count only when accepted (not rejected, not duplicates) and are never capped.
+- `products` is a live count of the account's index, not a stored counter.
+- Counters live in the accounts database table `usage_counters`, apart from the query log, so they do not expire with
+  its retention. Deleting the account deletes them.
+
+Limit errors are separate from the rate-limit 429s above and have a `code`:
+
+```json
+{"detail": "The monthly search limit for this plan is reached; it resets at the start of next month (UTC).",
+ "code": "quota_exceeded", "limit": 1000, "resets_at": "2027-01-01T00:00:00+00:00"}
+```
+
+This is a 429 from `POST /v1/catalog/search`. A load that would take a `free` account past the product limit is a
+409 from `PUT /v1/catalog/products`, checked before anything is written, with no `resets_at`:
+
+```json
+{"detail": "This load would take the account past the free plan's limit of 500 products.",
+ "code": "quota_exceeded", "limit": 500}
+```
+
+The check counts the distinct product IDs in the request that the index does not hold yet, so re-sending an existing
+product (an update) is allowed at the limit. Delete products to make room.
+
 ## Not done yet
 
 These are tracked in [BACKLOG.md](BACKLOG.md).
 
-- No identity provider is connected yet, and there is no sign-up page. Per-key search limits and quotas do not exist.
+- No identity provider is connected yet, and there is no sign-up page. Per-key search limits do not exist.
 - Rebuild jobs and the account lease work across processes on one host only (they share the SQLite file). Several hosts
   need the Postgres store the `AccountStore` and `RebuildStore` protocols allow. A job cannot be cancelled.
-- No per-account quotas.
+- No index-size or storage quotas, no usage export or billing, and the counters are SQLite (one host).

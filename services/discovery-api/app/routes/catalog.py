@@ -38,9 +38,11 @@ from app.accounts import (
     Account,
     AccountExists,
     AccountStore,
+    Plan,
     RebuildActive,
     RebuildJob,
     RebuildStore,
+    UsageStore,
     new_holder,
 )
 from app.accounts.deletion import AccountBusy, delete_account
@@ -86,6 +88,9 @@ accounts_db_path: str | None = None  # the SQLite file account deletion purges r
 rebuilds: RebuildStore | None = None  # rebuild jobs and the account lease; set with the runner
 rebuild_runner: RebuildRunner | None = None
 merchandising: MerchandisingStore | None = None
+usage: UsageStore | None = None  # monthly search and event counters; None means no metering and no limits
+free_max_products: int = 0  # free-plan limits, 0 = unlimited (docs/CATALOG_API.md)
+free_max_searches_per_month: int = 0
 embedder = None  # set when hybrid search is on; must offer embed, embed_documents, model_version and dimensions
 vector_weight: float = 3.0
 cjk_vector_weight: float = 2.0
@@ -130,6 +135,7 @@ class AccountResponse(_Model):
         description="True when the index does not match the account's profile or the configured model."
     )
     rebuild_in_progress: bool = Field(default=False, description="True while a rebuild job is queued or running.")
+    plan: Plan = Field(default="free", description="The account's plan; changed only by the operator.")
 
 
 class ProductBatch(_Model):
@@ -300,6 +306,7 @@ def get_account(account: Account = Depends(require_account)) -> AccountResponse:
         index_vector_profile=spec.profile if spec else None,
         reindex_needed=exists and wanted is not None and spec != wanted,
         rebuild_in_progress=rebuilds is not None and rebuilds.active(account.account_id) is not None,
+        plan=account.plan,
     )
 
 
@@ -525,12 +532,18 @@ def _write_lease(account_id: str) -> Iterator[None]:
 
 
 @router.put("/v1/catalog/products", response_model=LoadResponse)
-def load_catalog_products(batch: ProductBatch, account: Account = Depends(require_account)) -> LoadResponse:
+def load_catalog_products(
+    batch: ProductBatch, account: Account = Depends(require_account)
+) -> LoadResponse | JSONResponse:
     """Add or replace products by ``product_id`` (up to 1000 per request). Re-sending a product updates it."""
     opensearch = _client()
     with _account_locks[account.account_id], _write_lease(account.account_id):
         try:
-            if not opensearch.index_exists(account.product_index):
+            exists = opensearch.index_exists(account.product_index)
+            refused = _product_quota(account, opensearch, exists, batch)
+            if refused is not None:
+                return refused
+            if not exists:
                 create_aliased_index(opensearch, account.product_index, _spec(account.vector_profile))
                 _index_specs.pop(account.product_index, None)
             else:
@@ -564,8 +577,61 @@ def delete_catalog_product(product_id: str, account: Account = Depends(require_a
     return Response(status_code=204)
 
 
+def _search_quota(account: Account) -> JSONResponse | None:
+    """Count this search; a refusal (the free plan's monthly cap is reached) when it must not run, else None."""
+    if usage is None:
+        return None
+    capped = account.plan == "free" and free_max_searches_per_month > 0
+    if usage.record_search(account.account_id, free_max_searches_per_month if capped else 0):
+        return None
+    return JSONResponse(
+        status_code=429,
+        content={
+            "detail": "The monthly search limit for this plan is reached; it resets at the start of next month (UTC).",
+            "code": "quota_exceeded",
+            "limit": free_max_searches_per_month,
+            "resets_at": usage.get(account.account_id).resets_at.isoformat(),
+        },
+    )
+
+
+def _new_product_count(opensearch: OpenSearchClient, index: str, product_ids: Sequence[str]) -> int:
+    """How many of the distinct ``product_ids`` the index does not hold yet (ID lookup only, no documents)."""
+    distinct = list(dict.fromkeys(product_ids))
+    hits = opensearch.search(index, {"size": len(distinct), "_source": False, "query": {"ids": {"values": distinct}}})
+    present = {str(hit["_id"]) for hit in hits.get("hits", {}).get("hits", [])}
+    return len(set(distinct) - present)
+
+
+def _product_quota(
+    account: Account, opensearch: OpenSearchClient, exists: bool, batch: ProductBatch
+) -> JSONResponse | None:
+    """A refusal when loading ``batch`` would take a free account past its product cap, else None. Re-sending a
+    product the index already holds is an update and does not count. Nothing has been written when this runs."""
+    if usage is None or account.plan != "free" or free_max_products <= 0:
+        return None
+    incoming = [product.product_id for product in batch.products]
+    held = opensearch.count(account.product_index) if exists else 0
+    added = _new_product_count(opensearch, account.product_index, incoming) if exists else len(set(incoming))
+    if held + added <= free_max_products:
+        return None
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": f"This load would take the account past the free plan's limit of {free_max_products} products.",
+            "code": "quota_exceeded",
+            "limit": free_max_products,
+        },
+    )
+
+
 @router.post("/v1/catalog/search", response_model=ProductSearchResponse)
-def search_catalog(request: ProductSearchRequest, account: Account = Depends(require_account)) -> ProductSearchResponse:
+def search_catalog(
+    request: ProductSearchRequest, account: Account = Depends(require_account)
+) -> ProductSearchResponse | JSONResponse:
+    refused = _search_quota(account)
+    if refused is not None:
+        return refused
     started = time.perf_counter()
     return _logged(account, request, run_search(account, request), started)
 
@@ -655,6 +721,44 @@ def _logged(
         logger.warning("search was not logged: %s", type(exc).__name__)
         return response
     return response.model_copy(update={"query_id": event.query_id})
+
+
+class LimitsResponse(_Model):
+    max_products: int | None = Field(description="Products the account may hold; null when unlimited.")
+    max_searches_per_month: int | None = Field(description="Searches per calendar month (UTC); null when unlimited.")
+
+
+class UsageResponse(_Model):
+    plan: Plan
+    month: str = Field(description="The calendar month (UTC) the counters cover, as YYYY-MM.")
+    searches: int
+    events: int
+    products: int = Field(description="Products in the account's index right now.")
+    limits: LimitsResponse
+    resets_at: datetime = Field(description="When the monthly counters restart: the start of next month, UTC.")
+
+
+@router.get("/v1/usage", response_model=UsageResponse)
+def get_usage(account: Account = Depends(require_account)) -> UsageResponse:
+    if usage is None:
+        raise HTTPException(status_code=503, detail="Usage metering is not enabled.")
+    try:
+        opensearch = _client()
+        count = opensearch.count(account.product_index) if opensearch.index_exists(account.product_index) else 0
+    except OpenSearchError as exc:
+        raise _unavailable(exc) from None
+    snapshot = usage.get(account.account_id)
+    capped = account.plan == "free"
+    return UsageResponse(
+        plan=account.plan, month=snapshot.month, searches=snapshot.searches, events=snapshot.events, products=count,
+        limits=LimitsResponse(
+            max_products=free_max_products if capped and free_max_products > 0 else None,
+            max_searches_per_month=(
+                free_max_searches_per_month if capped and free_max_searches_per_month > 0 else None
+            ),
+        ),
+        resets_at=snapshot.resets_at,
+    )
 
 
 class QueryCountResponse(_Model):
@@ -886,6 +990,8 @@ def record_events(
             )
         )
     result = log.record_events(account.account_id, events)
+    if usage is not None:
+        usage.record_events(account.account_id, result.accepted)
     return EventsResponse(
         accepted=result.accepted, duplicates=result.duplicates,
         rejected=tuple(RejectedEventResponse(index=r.index, reason=r.reason) for r in result.rejected),

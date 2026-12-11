@@ -17,7 +17,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol, get_args
 
 from app.opensearch.products import (
     DEFAULT_VECTOR_PROFILE,
@@ -28,13 +28,17 @@ from app.opensearch.products import (
 )
 
 KEY_PREFIX = "dsk_"
+Plan = Literal["free", "usage"]
+PLANS: tuple[str, ...] = get_args(Plan)
+DEFAULT_PLAN: Plan = "free"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     account_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     created_at TEXT NOT NULL,
     vector_profile TEXT NOT NULL DEFAULT 'accurate',
-    owner_subject TEXT
+    owner_subject TEXT,
+    plan TEXT NOT NULL DEFAULT 'free'
 );
 CREATE TABLE IF NOT EXISTS api_keys (
     key_hash TEXT PRIMARY KEY,
@@ -57,6 +61,7 @@ class Account:
     name: str
     created_at: datetime
     vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE
+    plan: Plan = DEFAULT_PLAN
 
     @property
     def product_index(self) -> str:
@@ -93,6 +98,8 @@ class AccountStore(Protocol):
 
     def set_vector_profile(self, account_id: str, vector_profile: VectorProfile) -> Account | None: ...
 
+    def set_plan(self, account_id: str, plan: Plan) -> Account | None: ...
+
 
 class SqliteAccountStore:
     def __init__(self, path: str | Path) -> None:
@@ -104,6 +111,8 @@ class SqliteAccountStore:
             self._db.execute("ALTER TABLE accounts ADD COLUMN vector_profile TEXT NOT NULL DEFAULT 'accurate'")
         if "owner_subject" not in columns:  # a database created before sign-up protection existed
             self._db.execute("ALTER TABLE accounts ADD COLUMN owner_subject TEXT")
+        if "plan" not in columns:  # a database created before plans existed
+            self._db.execute("ALTER TABLE accounts ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'")
         self._db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS accounts_owner ON accounts(owner_subject) WHERE owner_subject IS NOT NULL"
         )
@@ -153,7 +162,7 @@ class SqliteAccountStore:
         digest = hash_key(api_key)
         with self._lock:
             row = self._db.execute(
-                "SELECT k.key_hash, a.account_id, a.name, a.created_at, a.vector_profile FROM api_keys k "
+                "SELECT k.key_hash, a.account_id, a.name, a.created_at, a.vector_profile, a.plan FROM api_keys k "
                 "JOIN accounts a ON a.account_id = k.account_id WHERE k.key_hash = ? AND k.revoked_at IS NULL",
                 (digest,),
             ).fetchone()
@@ -164,7 +173,7 @@ class SqliteAccountStore:
     def get(self, account_id: str) -> Account | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT account_id, name, created_at, vector_profile FROM accounts WHERE account_id = ?", (account_id,)
+                "SELECT account_id, name, created_at, vector_profile, plan FROM accounts WHERE account_id = ?", (account_id,)
             ).fetchone()
         return None if row is None else _account(row)
 
@@ -182,6 +191,13 @@ class SqliteAccountStore:
             self._db.execute("UPDATE accounts SET vector_profile = ? WHERE account_id = ?", (vector_profile, account_id))
         return self.get(account_id)
 
+    def set_plan(self, account_id: str, plan: Plan) -> Account | None:
+        if plan not in PLANS:
+            raise ValueError(f"plan must be one of {', '.join(PLANS)}")
+        with self._lock:
+            self._db.execute("UPDATE accounts SET plan = ? WHERE account_id = ?", (plan, account_id))
+        return self.get(account_id)
+
 
 def _check_profile(vector_profile: str) -> None:
     if vector_profile not in VECTOR_PROFILES:
@@ -190,7 +206,10 @@ def _check_profile(vector_profile: str) -> None:
 
 def _account(row: tuple) -> Account:  # type: ignore[type-arg]
     profile = row[3] if row[3] in VECTOR_PROFILES else DEFAULT_VECTOR_PROFILE
-    return Account(account_id=row[0], name=row[1], created_at=datetime.fromisoformat(row[2]), vector_profile=profile)
+    plan: Plan = row[4] if row[4] in PLANS else DEFAULT_PLAN
+    return Account(
+        account_id=row[0], name=row[1], created_at=datetime.fromisoformat(row[2]), vector_profile=profile, plan=plan
+    )
 
 
 def _now() -> datetime:

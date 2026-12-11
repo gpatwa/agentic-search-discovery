@@ -10,7 +10,7 @@ remove it when the pull request that delivers it merges.
   - Connect a real identity provider tenant (Microsoft Entra External ID, or self-hosted Keycloak or Ory Kratos), and
     build a sign-up page or flow that obtains the token and calls `POST /v1/accounts`.
   - Edge rate limiting or a WAF in front of the API (Azure API Management or a Front Door rule).
-  - Per-key search rate limits and per-account quotas.
+  - Per-key search rate limits.
 - **Background rebuilds, what remains:** jobs and the account lease live in the accounts SQLite file, so they hold
   across processes on one host only; several hosts need the Postgres store (`RebuildStore` protocol). A queued or
   running job cannot be cancelled. A failed or interrupted rebuild can leave an unused dated index behind; nothing
@@ -40,7 +40,10 @@ remove it when the pull request that delivers it merges.
 - **Click and conversion events, follow-ups:** a scoped public key and CORS so a browser can send events (a security
   gate: the owner decides), impressions (what was shown, not only what was clicked), and attribution beyond the same
   `query_id` (for example a purchase later in a visit).
-- **Per-account quotas:** limits on product count, request rate and index size.
+- **Per-account quotas, what remains:** shipped: plans (`free`, `usage`), monthly search and event counters, and
+  free-plan limits on products and searches per month, off by default (see CATALOG_API.md, Plans and usage). Request
+  rate per key already exists. Left: index size and storage quotas, a scoped usage export or billing, and Postgres
+  counters for several hosts (the counters live in the accounts SQLite file).
 
 ## Agentic roadmap (spike 2026-12-11, see [research/agentic-search-spike.md](research/agentic-search-spike.md))
 
