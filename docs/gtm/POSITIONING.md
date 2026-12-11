@@ -112,6 +112,40 @@ read did not say; it is not a claim that the feature is absent. Prices change; r
 Typesense Cloud prices in dollars; which Elastic tier includes RRF and query rules; Meilisearch's pricing conflict and
 self-host availability of Search Rules; event export for Algolia, Typesense and Meilisearch.
 
+## 4b. The "agentic search" landscape (researched 2026-12-11)
+
+Web research on 2026-12-11. Vendor and aggregator figures are marketing or second-hand, not verified.
+
+- **OpenSearch itself.** Amazon OpenSearch Service added managed Agentic Search in November 2025 (from version 3.3):
+  natural-language questions become OpenSearch queries, with the reasoning summarised
+  ([AWS](https://aws.amazon.com/about-aws/whats-new/2025/11/opensearch-service-agentic-search)). The open-source project
+  calls agentic search production-ready in 3.6, its first long-term-support release: query rewriting into sub-queries,
+  reranking, fallback queries, memory across interactions and native MCP support
+  ([OpenSearch](https://opensearch.org/blog/unpacked-at-open-source-summit-na-2026-inside-opensearchs-massive-leap-into-the-agentic-era/),
+  [Aiven](https://aiven.io/blog/opensearch-36-agentic-applications-meet-long-term-support)). Hypothesis-B customers
+  therefore already get "agentic search" from their engine. Not yet checked: what local OpenSearch 3.10.1 provides.
+- **Commercial e-commerce search marketed as agentic.** Constructor (enterprise, an AI shopping agent; one source quotes
+  $50,000+ a year), Bloomreach (agentic search with customer data), Nosto ("Huginn" agent), Luigi's Box (EU, GDPR; one
+  source quotes from about $500 a month), Experro, Clerk.io and Klevu
+  ([Luigi's Box](https://www.luigisbox.com/blog/agentic-search-platforms/),
+  [Nosto](https://www.nosto.com/blog/constructor-alternatives/),
+  [Bloomreach](https://www.bloomreach.com/en/blog/bloomreach-alternatives)). Rankings come from vendor-written pages.
+- **Funded "agentic commerce" startups**, mostly a different problem (making shops readable and buyable by outside AI
+  agents, not improving a shop's own search): firmly ($15M Series A, November 2026; Ask Agent adds natural-language
+  discovery to shop sites), Wilgot ($3M seed, November 2026; brand visibility in AI assistants), ShopAgentic (EUR 1.9M
+  pre-seed), Agent.Shop ($2M seed, aggregator source); agent payments and identity (Basis Theory, Nekuda, Skyfire, close
+  to $50M combined per one overview)
+  ([Rye](https://rye.com/blog/agentic-commerce-startups),
+  [firmly](https://retailtechinnovationhub.com/home/2026/11/6/agentic-commerce-startup-firmly-announces-15-million-series-a-led-by-squarepoint-capital),
+  [Wilgot](https://retailtechinnovationhub.com/home/2026/11/20/swedish-agentic-commerce-startup-wilgot-secures-3-million-in-seed-funding-round-led-by-industrifonden),
+  [ShopAgentic](https://thenextweb.com/news/shopagentic-1-9m-pre-seed-agentic-commerce)).
+
+**What it means here.** "Agentic" is a crowded word, and the engine under our target customers now ships it. The pitch
+that holds for Hypothesis B is the layer OpenSearch does not give out of the box: merchandising rules, synonyms and
+human-approved zero-result rewrites, multi-tenant keys, search analytics and UBI click events. A low-cost route to a
+true agentic roadmap is to build on OpenSearch's agentic search and MCP rather than a separate agent (needs a spike).
+This reopens decision 2 (the name).
+
 ## 5. Proof points
 
 > **Internal; needs a decision before any public use.** These numbers come from WANDS, ESCI and TREC Product Search
@@ -204,8 +238,10 @@ real cost.
 Decided on 2026-12-11 (2, 4, 5); the rest are open.
 
 1. **Open. Public use of this document:** approve, edit or reject each public claim before the landing page uses it.
-2. **Decided 2026-12-11: public name "Agentic Search Discovery".** Copy must still say plainly that the agentic
-   capability is on the roadmap and not built today; model use is optional and off by default.
+2. **Reopened 2026-12-11. Name and "agentic":** the owner first chose the public name "Agentic Search Discovery", then
+   reopened it after the landscape research (section 4b): OpenSearch now ships agentic search itself. Options: keep the
+   name and lead with the merchandising and analytics layer, or drop "agentic" until the roadmap ships. Until decided,
+   copy must say plainly that the agentic capability is on the roadmap and not built today.
 3. **Open. Benchmarks:** whether any benchmark number may ever be shown publicly, given the rule that WANDS, ESCI and
    TREC are internal only; or whether to build a public benchmark on data the owner may publish.
 4. **Decided 2026-12-11: first customer is Hypothesis B** (teams already on OpenSearch, or required to keep data in
