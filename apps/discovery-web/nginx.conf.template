@@ -3,6 +3,15 @@ server {
     server_name _;
     root /usr/share/nginx/html;
 
+    # Security headers. Declared once at server level; do not add add_header inside a location,
+    # because that would drop every header declared here for that location.
+    # __CSP_CONNECT_ORIGINS__ and __CSP_FRAME_ORIGINS__ are filled in at image build (see the Dockerfile) from
+    # VITE_SIGNUP_OIDC_ISSUER and the VITE_ENTRA_* settings; ${CSP_CONNECT_SRC_EXTRA} is a space-separated list of
+    # further origins, set when the container starts.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' __CSP_CONNECT_ORIGINS__ ${CSP_CONNECT_SRC_EXTRA}; frame-src 'self' __CSP_FRAME_ORIGINS__; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+
     location /api/ {
         proxy_pass http://${DISCOVERY_API_HOST};
         proxy_http_version 1.1;
@@ -14,6 +23,15 @@ server {
     location /health {
         proxy_pass http://${DISCOVERY_API_HOST};
         proxy_set_header Host ${DISCOVERY_API_HOST};
+    }
+
+    # Static landing page (public/welcome). Without the slash redirect, /welcome would fall through to the app.
+    location = /welcome {
+        return 301 /welcome/;
+    }
+
+    location /welcome/ {
+        try_files $uri $uri/index.html =404;
     }
 
     location / {
