@@ -108,14 +108,14 @@ jobs:
           file: ${{ matrix.dockerfile }}
           push: false
           load: ${{ matrix.product == 'discovery-api' }}
-          tags: compass-${{ matrix.product }}:ci-${{ github.sha }}
+          tags: ${{ matrix.product }}:ci-${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.product }}
           cache-to: type=gha,scope=${{ matrix.product }},mode=max
 
       - name: Smoke-test the API image
         if: matrix.product == 'discovery-api'
         run: |
-          docker run -d --name discovery-api-smoke -p 8110:8110 compass-discovery-api:ci-${{ github.sha }}
+          docker run -d --name discovery-api-smoke -p 8110:8110 discovery-api:ci-${{ github.sha }}
           for i in $(seq 1 20); do
             curl -fsS http://localhost:8110/health && exit 0
             sleep 2
