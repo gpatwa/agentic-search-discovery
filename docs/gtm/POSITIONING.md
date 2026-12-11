@@ -144,7 +144,7 @@ Web research on 2026-12-11. Vendor and aggregator figures are marketing or secon
 that holds for Hypothesis B is the layer OpenSearch does not give out of the box: merchandising rules, synonyms and
 human-approved zero-result rewrites, multi-tenant keys, search analytics and UBI click events. A low-cost route to a
 true agentic roadmap is to build on OpenSearch's agentic search and MCP rather than a separate agent (needs a spike).
-This reopens decision 2 (the name).
+The owner decided this in section 7, decision 2: keep the name and lead with that layer.
 
 ## 5. Proof points
 
@@ -238,10 +238,9 @@ real cost.
 Decided on 2026-12-11 (2, 4, 5); the rest are open.
 
 1. **Open. Public use of this document:** approve, edit or reject each public claim before the landing page uses it.
-2. **Reopened 2026-12-11. Name and "agentic":** the owner first chose the public name "Agentic Search Discovery", then
-   reopened it after the landscape research (section 4b): OpenSearch now ships agentic search itself. Options: keep the
-   name and lead with the merchandising and analytics layer, or drop "agentic" until the roadmap ships. Until decided,
-   copy must say plainly that the agentic capability is on the roadmap and not built today.
+2. **Decided 2026-12-11 (after section 4b): keep the name "Agentic Search Discovery"; lead the copy with the
+   merchandising and analytics layer.** Copy must still say plainly that the agentic capability is on the roadmap and
+   not built today.
 3. **Open. Benchmarks:** whether any benchmark number may ever be shown publicly, given the rule that WANDS, ESCI and
    TREC are internal only; or whether to build a public benchmark on data the owner may publish.
 4. **Decided 2026-12-11: first customer is Hypothesis B** (teams already on OpenSearch, or required to keep data in

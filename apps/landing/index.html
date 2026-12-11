@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <title>Agentic Search Discovery: product search you run on your own OpenSearch (draft)</title>
-  <meta name="description" content="Product search you run yourself on your own OpenSearch, under Apache 2.0: hybrid keyword and vector search, merchandising rules, search analytics and click and conversion events in the open UBI format, with model use optional and off by default.">
+  <title>Agentic Search Discovery: merchandising and search analytics for your own OpenSearch (draft)</title>
+  <meta name="description" content="Merchandising rules, synonyms, search analytics and click and conversion events in the open UBI format, on your own OpenSearch under Apache 2.0, with hybrid keyword and vector search and model use optional and off by default.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -37,12 +37,13 @@
 
     <section class="hero" aria-labelledby="hero-title">
       <div class="wrap">
-        <h1 id="hero-title">Product search you run yourself, on your own OpenSearch</h1>
+        <h1 id="hero-title">Merchandising and search analytics for your own OpenSearch</h1>
         <p class="lede">
-          For teams already on OpenSearch, or who must keep data in their own environment. Run it yourself under the
-          Apache 2.0 licence: hybrid keyword and vector search, merchandising rules, search analytics, and click and
-          conversion events in the open UBI format, with model use optional and off by default. Optional paid support
-          is planned.
+          For teams already on OpenSearch, or who must keep data in their own environment. The layer OpenSearch does
+          not give you out of the box: merchandising rules (pin, boost, bury, hide), synonyms and human-approved
+          zero-result rewrites, multi-tenant API keys, search analytics, and click and conversion events in the open
+          UBI format. Hybrid keyword and vector search comes with it, and model use is optional and off by default.
+          Run it yourself under the Apache 2.0 licence. Optional paid support is planned.
         </p>
         <div class="cta-row">
           <a class="button" href="../../docs/QUICKSTART.md">Get started</a>
@@ -60,28 +61,16 @@
         <h2 id="features-title">What is built today</h2>
         <ul class="cards">
           <li class="card">
-            <h3>Catalogue API</h3>
-            <p>Create an account, get an API key and load your products: up to 1000 per call by <code>product_id</code>, with
-              custom attributes. Rotate or revoke keys and delete the account when you are done.</p>
-            <a href="../../docs/CATALOG_API.md">Read the catalogue API reference</a>
-          </li>
-          <li class="card">
-            <h3>Hybrid search</h3>
-            <p>Keyword (BM25) and vector results fused on OpenSearch. The vector side switches on only when a real
-              embedding model is configured; without one, search stays keyword-only.</p>
-            <a href="../../docs/CATALOG_API.md#hybrid-search">Read about hybrid search<span class="visually-hidden"> in the reference</span></a>
-          </li>
-          <li class="card">
             <h3>Merchandising</h3>
             <p>Pin, boost, bury and hide rules with query conditions, time windows and priorities, plus one-way and
               two-way synonyms. Applied on the next search, no re-index, no model involved.</p>
             <a href="../../docs/CATALOG_API.md#merchandising">Read about merchandising<span class="visually-hidden"> in the reference</span></a>
           </li>
           <li class="card">
-            <h3>Filters and facets</h3>
-            <p>Custom product attributes become filters and facet counts, so shoppers can narrow results by
-              category, brand or price.</p>
-            <a href="../../docs/CATALOG_API.md#facets">Read about facets<span class="visually-hidden"> in the reference</span></a>
+            <h3>Analytics and UBI events</h3>
+            <p>Search volume, zero-result rate, latency and top queries. Clicks, add-to-carts and purchases are
+              accepted and exported in the OpenSearch User Behavior Insights (UBI) 1.3.0 format.</p>
+            <a href="../../docs/CATALOG_API.md#click-and-conversion-events">Read about events<span class="visually-hidden"> and analytics in the reference</span></a>
           </li>
           <li class="card">
             <h3>Zero-result rewrites</h3>
@@ -90,10 +79,22 @@
             <a href="../../docs/CATALOG_API.md#zero-result-rewrites">Read about zero-result rewrites<span class="visually-hidden"> in the reference</span></a>
           </li>
           <li class="card">
-            <h3>Analytics and UBI events</h3>
-            <p>Search volume, zero-result rate, latency and top queries. Clicks, add-to-carts and purchases are
-              accepted and exported in the OpenSearch User Behavior Insights (UBI) 1.3.0 format.</p>
-            <a href="../../docs/CATALOG_API.md#click-and-conversion-events">Read about events<span class="visually-hidden"> and analytics in the reference</span></a>
+            <h3>Hybrid search</h3>
+            <p>Keyword (BM25) and vector results fused on OpenSearch. The vector side switches on only when a real
+              embedding model is configured; without one, search stays keyword-only.</p>
+            <a href="../../docs/CATALOG_API.md#hybrid-search">Read about hybrid search<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Filters and facets</h3>
+            <p>Custom product attributes become filters and facet counts, so shoppers can narrow results by
+              category, brand or price.</p>
+            <a href="../../docs/CATALOG_API.md#facets">Read about facets<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Catalogue API</h3>
+            <p>Create an account, get an API key and load your products: up to 1000 per call by <code>product_id</code>, with
+              custom attributes. Rotate or revoke keys and delete the account when you are done.</p>
+            <a href="../../docs/CATALOG_API.md">Read the catalogue API reference</a>
           </li>
         </ul>
       </div>
