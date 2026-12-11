@@ -1,8 +1,9 @@
 # Self-serve catalogue API
 
 The first step toward a hosted product search service: a customer signs up, gets an API key, loads its products and
-searches them. Code: `app/routes/catalog.py` and `app/accounts/`. Merchandising, search analytics and an admin console
-are planned next and are not built yet.
+searches them, tunes results with merchandising and reads search analytics. Code: `app/routes/catalog.py`,
+`app/accounts/` and `app/merchandising/`. An admin console is not built yet. To try it locally in five minutes, see
+[QUICKSTART.md](QUICKSTART.md).
 
 ## Turning it on
 

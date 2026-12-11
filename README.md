@@ -2,6 +2,20 @@
 
 Hybrid (lexical and vector) search and personalised discovery over OpenSearch. Model use is optional and off by default, and a safety boundary sits between the search path and any language model.
 
+## Self-serve catalogue API
+
+A customer signs up, gets an API key, loads its own products and searches them. It covers:
+
+- **Accounts and API keys:** sign-up (open for local use, or verified with a sign-in token), key rotation and revocation, and account deletion.
+- **Product load:** up to 1000 products per call by `product_id`, with custom attributes for filters and facets.
+- **Search:** keyword search by default, hybrid (keyword and vector) once an embeddings model is configured, with filters and facets.
+- **Merchandising:** pin, boost, bury and hide rules, synonym sets, and a preview of their effect.
+- **Zero-result rewrites:** approved rewrites for queries that find nothing. Suggestions come from an optional offline job and a person approves each one; no model runs at query time.
+- **Analytics:** search volume, zero-result rate, latency, top and zero-result queries.
+- **Click and conversion events:** clicks, add-to-carts and purchases in the OpenSearch User Behavior Insights (UBI) 1.3.0 shape, with click-through and conversion reports and a UBI export.
+
+Start with the [five-minute quickstart](docs/QUICKSTART.md); the full reference is [docs/CATALOG_API.md](docs/CATALOG_API.md).
+
 ## Where AI fits
 
 - **Search is lexical by default and becomes hybrid once an embeddings model is configured.** With `embedding_provider=local` or `azure_openai`, lexical and vector results are blended by rank fusion (RRF), with the model weighted 3 to 1 because it ranks better than BM25 on every benchmark. With the default model-free hashing embedder, search stays lexical, because hashing scored below BM25 on every benchmark. `DISCOVERY_FEATURE_VECTOR` and `DISCOVERY_FEATURE_HYBRID` override this. No language-model call is made.
@@ -56,7 +70,7 @@ cd services/discovery-api && PYTHONPATH=. python3 -m pytest tests -q
 
 ## Status
 
-Pilot stage on a fictional catalogue. Not production, and no compliance certification is claimed. See `CONTRIBUTING.md` to contribute.
+Pilot stage. The demo runs on a fictional catalogue, and the catalogue API runs locally on your own products. Not production, and no compliance certification is claimed. See `CONTRIBUTING.md` to contribute.
 
 ## Licence
 
