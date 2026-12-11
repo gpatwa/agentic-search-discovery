@@ -16,6 +16,8 @@ A customer signs up, gets an API key, loads its own products and searches them. 
 
 Start with the [five-minute quickstart](docs/QUICKSTART.md); the full reference is [docs/CATALOG_API.md](docs/CATALOG_API.md).
 
+To run the whole stack (OpenSearch, API, web app, sign-up) on one machine with Docker Compose, see [docs/SELF_RUN.md](docs/SELF_RUN.md).
+
 ## Where AI fits
 
 - **Search is lexical by default and becomes hybrid once an embeddings model is configured.** With `embedding_provider=local` or `azure_openai`, lexical and vector results are blended by rank fusion (RRF), with the model weighted 3 to 1 because it ranks better than BM25 on every benchmark. With the default model-free hashing embedder, search stays lexical, because hashing scored below BM25 on every benchmark. `DISCOVERY_FEATURE_VECTOR` and `DISCOVERY_FEATURE_HYBRID` override this. No language-model call is made.

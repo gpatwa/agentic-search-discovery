@@ -1,0 +1,157 @@
+# Self-run install
+
+Run the whole stack on one machine with Docker Compose: OpenSearch, the catalogue API, the web app (welcome page and
+sign-up) and, for verified sign-up, a local Keycloak. One script drives it: `scripts/self_run.sh`. The Compose file is
+`deploy/self-run/compose.yaml` (project name `discovery-self-run`). The root `docker-compose.yml` is separate and
+unchanged.
+
+Model use is optional and off by default. This package runs with no model: search is keyword-only (see Limits).
+
+## Requirements
+
+- Docker with Compose v2 (`docker compose version`), and the daemon running.
+- About 4 GB of RAM free for Docker. OpenSearch gets a 512 MB heap by default (`OPENSEARCH_HEAP`), and Keycloak and the
+  API need memory on top of that.
+- Free ports on `127.0.0.1`: 8280 (web), 8110 (API), 8180 (Keycloak) and 9200 (OpenSearch). Each can be changed in
+  `deploy/self-run/.env`.
+- `curl` and `python3` on the host, for `smoke` only.
+- On Linux, `vm.max_map_count` of at least 262144 for OpenSearch (see Troubleshooting).
+
+## Install in three commands
+
+```bash
+git clone <this repository> && cd agentic-search-discovery
+scripts/self_run.sh up
+scripts/self_run.sh smoke
+```
+
+`up` creates `deploy/self-run/.env` from `.env.example` (mode 600, git-ignored), generates the two Keycloak passwords,
+checks that the ports are free, builds the API and web images, pulls OpenSearch and Keycloak on first use, waits until
+every service is healthy and prints the addresses. It never prints a password.
+
+Other commands: `status` (containers and health), `down` (stop; data is kept), `reset` (delete the data; asks first, or
+pass `--yes`; without a terminal it refuses unless `--yes` is given).
+
+## Configuration
+
+Edit `deploy/self-run/.env`, then run `scripts/self_run.sh up` again (it rebuilds the web image, which has the ports and
+sign-up mode built in).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `WEB_PORT` | `8280` | Web app: welcome page at `/welcome/`, sign-up at `/signup`, and `/api` proxied to the API |
+| `API_PORT` | `8110` | The API, directly (health at `/health`, routes under `/api/discovery`) |
+| `KEYCLOAK_PORT` | `8180` | Keycloak (verified sign-up only) |
+| `OPENSEARCH_PORT` | `9200` | OpenSearch, bound to `127.0.0.1` with its security plugin off |
+| `OPENSEARCH_HEAP` | `512m` | OpenSearch JVM heap (`-Xms` and `-Xmx`) |
+| `DISCOVERY_SIGNUP_MODE` | `verified` | `verified`: sign-up needs a sign-in through Keycloak. `open`: no identity check, anyone who can reach the API can create an account; for a quick local try only |
+| `DISCOVERY_FREE_MAX_PRODUCTS` | `0` | Most products a free-plan account may hold; `0` is no limit |
+| `DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH` | `0` | Most searches a free-plan account may run per calendar month (UTC); `0` is no limit |
+| `DISCOVERY_NO_MODEL` | `true` | Keep `true`: no model is called |
+| `DISCOVERY_EMBEDDING_PROVIDER` | `hashing` | Keep `hashing`. `local` and `azure_openai` are not supported by this package yet (`local` needs a model server on the API container's own loopback, which the container cannot reach on the host) |
+| `KEYCLOAK_ADMIN_USER` | `admin` | Keycloak admin login |
+| `KEYCLOAK_ADMIN_PASSWORD` | generated | Keycloak admin password; left blank, `up` fills it in |
+| `KEYCLOAK_TEST_EMAIL` | `dev-user@example.test` | Email (and username) of the test user |
+| `KEYCLOAK_TEST_PASSWORD` | generated | The test user's password; left blank, `up` fills it in |
+
+The free-plan limits apply to accounts made through verified sign-up. Accounts made in `open` mode have no owner and
+are never limited ([CATALOG_API.md](CATALOG_API.md)). No price is set and there is no billing.
+
+## Sign up with Keycloak (verified mode)
+
+Open `http://127.0.0.1:8280/signup` (use `127.0.0.1`, not `localhost`), enter an account name and sign in as the test
+user: the email is `KEYCLOAK_TEST_EMAIL` and the password is the `KEYCLOAK_TEST_PASSWORD` line in
+`deploy/self-run/.env`. The page shows the API key once; copy it then. One sign-in gets one account.
+
+Self-registration is off, because verifying a new address needs a mail server this package does not have. To add
+another person, open the Keycloak admin console at `http://127.0.0.1:8180/admin` (user `KEYCLOAK_ADMIN_USER`, password
+`KEYCLOAK_ADMIN_PASSWORD` from `.env`), choose realm `discovery`, then Users, Add user: set the email, turn on "Email
+verified" and set a password under Credentials. The API requires the email to be verified.
+
+The test user's password is set again from `.env` every time `up` runs.
+
+## Open mode
+
+Set `DISCOVERY_SIGNUP_MODE=open` in `deploy/self-run/.env` and run `up`. Keycloak is not started. The sign-up page asks
+for an account name only; anyone who can reach the API can create accounts. Sign-up is limited per client address
+(5 per hour by default). `smoke` can then create its own account.
+
+## The API key
+
+The key is shown once, in the sign-up response, and the service stores only a hash. If you lose it, create a new one
+(`POST /api/discovery/v1/account/keys` with a working key), or sign up again in open mode. Use the key from your server,
+never from a browser. For the routes, see [QUICKSTART.md](QUICKSTART.md) and [CATALOG_API.md](CATALOG_API.md).
+
+## Smoke test
+
+`scripts/self_run.sh smoke` prints PASS, FAIL or SKIP for each check and exits non-zero on a FAIL. It never prints a
+key. It checks the API health, then (with a key) loads three sample products, searches, sends a click event and reads
+`/v1/usage`, then checks that the web app serves `/welcome/` and `/signup` with a Content-Security-Policy header and
+reaches the API through `/api`.
+
+- Open mode: the script creates an account itself. It uses a new account each run, so more than five runs in an hour
+  hit the sign-up rate limit.
+- Verified mode: the script cannot sign in for you, so the data checks are skipped. Sign up in the browser, then run
+  `SMOKE_API_KEY=<key> scripts/self_run.sh smoke`. `SMOKE_API_KEY` also works in open mode.
+
+## Upgrade
+
+```bash
+git pull
+scripts/self_run.sh up
+```
+
+`up` rebuilds the API and web images. The data lives in Docker volumes and survives.
+
+## Backup and restore
+
+Data is in three named volumes: `discovery-self-run_opensearch_data` (the product indexes),
+`discovery-self-run_accounts_data` (the SQLite file `/data/accounts.db`: accounts, key hashes, merchandising rules,
+the search log, rebuild jobs) and `discovery-self-run_keycloak_data` (verified mode: the realm and users).
+
+Accounts database, using the API image (no other image is pulled). The copy goes through SQLite's backup call, so it is
+consistent while the API runs:
+
+```bash
+docker run --rm --entrypoint python -v discovery-self-run_accounts_data:/data discovery-self-run-discovery-api \
+  -c "import sqlite3, sys; s = sqlite3.connect('/data/accounts.db'); d = sqlite3.connect('/tmp/b.db'); s.backup(d); d.close(); sys.stdout.buffer.write(open('/tmp/b.db', 'rb').read())" \
+  > accounts-backup.db
+```
+
+To restore, stop the stack (`scripts/self_run.sh down`), then:
+
+```bash
+docker run --rm -i --entrypoint python -v discovery-self-run_accounts_data:/data discovery-self-run-discovery-api \
+  -c "import sys; open('/data/accounts.db', 'wb').write(sys.stdin.buffer.read())" < accounts-backup.db
+```
+
+and start it again. OpenSearch snapshots are out of scope here. The recovery path for the product index is to load the
+catalogue again from your own source, or to run an index rebuild from the API (see CATALOG_API.md). Copying the
+OpenSearch volume with the stack stopped is possible but is not tested here.
+
+## Limits today
+
+- One host and one process. The accounts database is a single SQLite file.
+- The API runs with the `local` environment settings, over plain http. Staging and production settings need https and
+  authentication, which this package does not provide.
+- Every port is bound to `127.0.0.1`. A team can reach it only through a reverse proxy with TLS, which is not part of
+  this package and not set up.
+- Keycloak runs in `start-dev` mode with its embedded database, which is not a production setup.
+- No hosted provider and no model: embeddings are the hashing embedder, so search is keyword-only.
+- No price is set. The free-plan limits are enforced by the API when they are above zero.
+
+## Troubleshooting
+
+- **A port is in use.** `up` stops and names the variable (for example `WEB_PORT`); set a free port in
+  `deploy/self-run/.env` and run `up` again.
+- **OpenSearch exits at start-up on Linux.** Run `sudo sysctl -w vm.max_map_count=262144` (add it to `/etc/sysctl.conf` to
+  keep it), then `up`.
+- **Keycloak is not ready.** The first start imports the realm and can take a minute or two. Check
+  `scripts/self_run.sh status` and the logs.
+- **Sign-in fails with an issuer or redirect error.** Use `http://127.0.0.1:<port>/signup`, never `localhost`: the token's
+  issuer and the redirect address are built from `127.0.0.1`. After changing a port, run `up` again so the web image is
+  rebuilt and Keycloak gets the new address; if the realm was already imported under another port, `reset` first, or
+  fix the client's redirect URI in the Keycloak admin console.
+- **The key is lost.** Create a new key (see The API key).
+- **Logs.** `docker compose -f deploy/self-run/compose.yaml logs -f <service>`, with the service one of `opensearch`,
+  `discovery-api`, `discovery-web`, `keycloak`, `keycloak-init`. Add `--profile verified` for the Keycloak services.

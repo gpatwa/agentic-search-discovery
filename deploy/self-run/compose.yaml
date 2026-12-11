@@ -1,0 +1,146 @@
+# Self-run install: OpenSearch, the API, the web app and (verified mode) Keycloak on one machine.
+# Use scripts/self_run.sh; see docs/SELF_RUN.md. Local environment, http, ports bound to 127.0.0.1.
+name: discovery-self-run
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:3.10.1
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms${OPENSEARCH_HEAP:-512m} -Xmx${OPENSEARCH_HEAP:-512m}"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    ports:
+      - "127.0.0.1:${OPENSEARCH_PORT:-9200}:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+
+  discovery-api:
+    image: discovery-self-run-discovery-api
+    build:
+      context: ../..
+      dockerfile: services/discovery-api/Dockerfile
+    environment:
+      DISCOVERY_HOST: "0.0.0.0"
+      DISCOVERY_ACCOUNTS_DB: /data/accounts.db
+      DISCOVERY_SEARCH_BACKEND: opensearch
+      DISCOVERY_OPENSEARCH_URL: http://opensearch:9200
+      DISCOVERY_SIGNUP_MODE: "${DISCOVERY_SIGNUP_MODE:-verified}"
+      # Only read in verified mode. The issuer is the browser-facing address; the key URL is the in-network one.
+      DISCOVERY_SIGNUP_OIDC_ISSUER: "http://127.0.0.1:${KEYCLOAK_PORT:-8180}/realms/discovery"
+      DISCOVERY_SIGNUP_OIDC_AUDIENCE: discovery-signup
+      DISCOVERY_SIGNUP_OIDC_JWKS_URL: http://keycloak:8080/realms/discovery/protocol/openid-connect/certs
+      DISCOVERY_FREE_MAX_PRODUCTS: "${DISCOVERY_FREE_MAX_PRODUCTS:-0}"
+      DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH: "${DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH:-0}"
+      DISCOVERY_EMBEDDING_PROVIDER: "${DISCOVERY_EMBEDDING_PROVIDER:-hashing}"
+      DISCOVERY_NO_MODEL: "${DISCOVERY_NO_MODEL:-true}"
+    volumes:
+      - accounts_data:/data
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${API_PORT:-8110}:8110"
+    restart: unless-stopped
+
+  discovery-web:
+    image: discovery-self-run-discovery-web
+    build:
+      context: ../../apps/discovery-web
+      args:
+        VITE_SIGNUP_MODE: "${DISCOVERY_SIGNUP_MODE:-verified}"
+        VITE_SIGNUP_OIDC_ISSUER: "http://127.0.0.1:${KEYCLOAK_PORT:-8180}/realms/discovery"
+        VITE_SIGNUP_OIDC_CLIENT_ID: discovery-signup
+        VITE_SIGNUP_OIDC_REDIRECT_URI: "http://127.0.0.1:${WEB_PORT:-8280}/signup"
+        VITE_SIGNUP_QUICKSTART_URL: "${VITE_SIGNUP_QUICKSTART_URL:-}"
+    environment:
+      DISCOVERY_API_HOST: discovery-api:8110
+    depends_on:
+      discovery-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8280}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/welcome/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  keycloak:
+    profiles: ["verified"]
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KEYCLOAK_ADMIN_USER:-admin}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KEYCLOAK_ADMIN_PASSWORD:?set in deploy/self-run/.env}"
+      KC_HOSTNAME: "http://127.0.0.1:${KEYCLOAK_PORT:-8180}"
+      KC_HTTP_ENABLED: "true"
+      DISCOVERY_WEB_ORIGIN: "http://127.0.0.1:${WEB_PORT:-8280}"
+    volumes:
+      # The same realm file keycloak.sh imports. The volume holds Keycloak's data directory (the embedded database is
+      # under h2); the realm file is mounted read-only inside it, where --import-realm looks.
+      - ../../scripts/keycloak/realm-discovery.json:/opt/keycloak/data/import/realm-discovery.json:ro
+      - keycloak_data:/opt/keycloak/data
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8180}:8080"
+    healthcheck:
+      # No curl in the image: GET over bash's /dev/tcp and expect a 200 status line.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /realms/discovery/.well-known/openid-configuration HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          read -r line <&3 && [[ "$$line" == *" 200 "* ]]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+    restart: unless-stopped
+
+  keycloak-init:
+    profiles: ["verified"]
+    image: quay.io/keycloak/keycloak:26.8.2
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -eu
+        K=/opt/keycloak/bin/kcadm.sh
+        C=/tmp/kcadm.config
+        $$K config credentials --config $$C --server http://keycloak:8080 --realm master \
+          --user "$$KC_ADMIN_USER" --password "$$KC_ADMIN_PASSWORD" >/dev/null
+        found=$$($$K get users --config $$C -r discovery -q "username=$$KC_TEST_EMAIL" -q exact=true --fields id)
+        case "$$found" in
+          *'"id"'*) echo "test user exists" ;;
+          *) $$K create users --config $$C -r discovery -s "username=$$KC_TEST_EMAIL" -s "email=$$KC_TEST_EMAIL" \
+               -s firstName=Dev -s lastName=User -s enabled=true -s emailVerified=true >/dev/null
+             echo "test user created" ;;
+        esac
+        # Keep the password in step with .env.
+        $$K set-password --config $$C -r discovery --username "$$KC_TEST_EMAIL" --new-password "$$KC_TEST_PASSWORD"
+    environment:
+      KC_ADMIN_USER: "${KEYCLOAK_ADMIN_USER:-admin}"
+      KC_ADMIN_PASSWORD: "${KEYCLOAK_ADMIN_PASSWORD:?set in deploy/self-run/.env}"
+      KC_TEST_EMAIL: "${KEYCLOAK_TEST_EMAIL:-dev-user@example.test}"
+      KC_TEST_PASSWORD: "${KEYCLOAK_TEST_PASSWORD:?set in deploy/self-run/.env}"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    restart: "no"
+
+volumes:
+  opensearch_data:
+  accounts_data:
+  keycloak_data:

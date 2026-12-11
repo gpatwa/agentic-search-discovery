@@ -7,6 +7,8 @@ keyword-only until you configure an embeddings model (see Next).
 You need Docker, Python 3.11 or later, `curl`, and the API's packages
 (`pip install -r services/discovery-api/requirements.txt`). Run the commands from the repository root.
 
+Prefer one command for the whole stack, with the web sign-up page? See [SELF_RUN.md](SELF_RUN.md).
+
 ## 1. Start OpenSearch
 
 ```bash

@@ -19,6 +19,9 @@ COPY services/discovery-api /workspace/services/discovery-api
 RUN groupadd -r appuser && useradd -r -g appuser -u 1000 appuser \
     && chown -R appuser:appuser /workspace
 
+# Mount point for the accounts database volume (deploy/self-run), writable by the app user.
+RUN mkdir -p /data && chown appuser:appuser /data
+
 USER appuser
 WORKDIR /workspace/services/discovery-api
 
