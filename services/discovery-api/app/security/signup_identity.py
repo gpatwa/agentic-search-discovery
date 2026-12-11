@@ -63,7 +63,10 @@ class SignupIdentityVerifier:
                 algorithms=ALGORITHMS,
                 audience=self._audience,
                 issuer=self._issuer,
-                options={"leeway": self._leeway, "require_exp": True, "require_iat": False},
+                # The API receives only the ID token, so there is no access token to check ``at_hash`` against.
+                # Keycloak (and most providers) put ``at_hash`` in the ID token, and python-jose refuses such a
+                # token when no access token is supplied.
+                options={"leeway": self._leeway, "require_exp": True, "require_iat": False, "verify_at_hash": False},
             )
         except JWTError as exc:
             raise AuthError(401, f"invalid token ({type(exc).__name__})") from exc

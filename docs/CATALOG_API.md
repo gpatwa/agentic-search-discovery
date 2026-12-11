@@ -452,6 +452,8 @@ The identity provider does the sign-up work: passwords, email verification and b
 (signature, issuer, audience, expiry, optional scope, and by default `email_verified`) and nothing else. It does not
 log or store the token or the email. It stores `issuer|subject` against the account, and never returns it.
 
+To run Keycloak locally as the provider, see [KEYCLOAK.md](KEYCLOAK.md).
+
 One sign-in gets one account. A second sign-up with the same sign-in answers 409 `an account already exists for this
 sign-in`. Extra keys come from `POST /v1/account/keys`. Accounts made in `open` mode have no owner and are not limited.
 
