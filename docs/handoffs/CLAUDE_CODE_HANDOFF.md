@@ -1,13 +1,15 @@
 # Claude Code Handoff: agentic-search-discovery
 
-Updated: 2026-12-10, after PR #71 (click and conversion events). Supersedes the 2026-12-08 note; history is in
-`git log`.
+Updated: 2026-12-10, after PR #76 (go-to-market drafts). PR #75 (sign-up page) is open, waiting for the owner's
+security approval. Supersedes the earlier 2026-12-10 note; history is in `git log`.
 
 ## Read first
 
 - `CLAUDE.md`: the rules. It is binding.
 - `docs/CATALOG_API.md`: the self-serve catalogue API, the current track: accounts, keys, loading, search,
   merchandising, analytics and events.
+- `docs/QUICKSTART.md`: the five-minute local path with `curl`.
+- `docs/gtm/POSITIONING.md`: draft positioning, competitor table and open decisions. Not approved for public use.
 - `docs/BACKLOG.md`: accepted future scope, including the Meilisearch plan and the follow-ups to each feature.
 - `docs/DISCOVERY_ARCHITECTURE.md`: the components.
 - `docs/research/retrieval-benchmarks.md`, `embedding-model-options.md` and `relevance-judge-calibration.md`: every
@@ -36,7 +38,8 @@ Updated: 2026-12-10, after PR #71 (click and conversion events). Supersedes the 
 
 ## State
 
-- `origin/main` after PR #71. Local check at #71: `pytest` 948 passed, 8 skipped; `ruff check` clean. CI green.
+- `origin/main` after PR #76. Last API code change was #71: `pytest` 948 passed, 8 skipped; `ruff check` clean. CI
+  green on #71 to #76.
 - Catalogue API (the SaaS track), all merged:
 
 | Area | PRs | What exists |
@@ -50,6 +53,15 @@ Updated: 2026-12-10, after PR #71 (click and conversion events). Supersedes the 
 | Background rebuilds | #68 | 202 jobs, progress, cross-process lease in SQLite |
 | Account deletion | #69 | Confirmed deletion of indexes and every `account_id` table |
 | Click and conversion events | #71 | UBI 1.3.0 events; click-through, conversion, low-engagement queries; UBI export |
+
+- Go-to-market groundwork (2026-12-10), run as parallel sessions from one coordinating session:
+
+| Item | PR | State |
+|---|---|---|
+| README catalogue section, `docs/QUICKSTART.md` | #73 | Merged; every quickstart command run as written on local OpenSearch |
+| `docs/gtm/POSITIONING.md` | #74 | Merged; draft, not approved for public use; section 7 lists 9 open decisions |
+| `/signup` page in `apps/discovery-web` | #75 | **Open, not merged.** Security gate: the owner said "not yet". Open mode plus generic OIDC with PKCE, no provider chosen, no new packages. CI green, 126 web tests |
+| `apps/landing/` static landing page | #76 | Merged; draft banner; not deployed; leaves out benchmarks, prices, competitor table and "agentic" claims |
 
 - Data store: SQLite now, behind protocols (`AccountStore`, `RebuildStore`, `QueryLog`, `MerchandisingStore`) so
   Postgres can replace it.
@@ -85,7 +97,10 @@ Updated: 2026-12-10, after PR #71 (click and conversion events). Supersedes the 
 ## Not verified
 
 - Redis storage for rate limits (counts are per process today; the `redis` package is not in requirements).
-- A real identity-provider tenant for verified sign-up (tested only against a local fake key server).
+- A real identity-provider tenant for verified sign-up, in the API and in the `/signup` page (#75); both were tested
+  only against local fakes.
+- The web app's nginx sends no Content-Security-Policy header; add one before a public launch (the sign-up page shows
+  the API key).
 - Several hosts: the rebuild lease and jobs cover processes on one host only.
 - Events from shoppers' browsers: every API key is full power, so browser use needs a scoped public key and CORS. This
   is a security-gated follow-up in the backlog; today events come from the customer's server.
@@ -120,9 +135,13 @@ Updated: 2026-12-10, after PR #71 (click and conversion events). Supersedes the 
 
 ## Next actions
 
-1. The owner picks the next backlog item. Candidates: a scoped public key and CORS (unblocks browser events and
+1. PR #75 (sign-up page) waits for the owner's security approval. Do not merge it without their explicit yes. The
+   landing page's "Sign up" link 404s until it merges and the landing page is served from the web app's address.
+2. Go-to-market decisions are the owner's (`docs/gtm/POSITIONING.md` section 7): identity provider, pricing, which
+   public claims to approve, hosting and domain, and whether a public demo exists. Do not decide or publish any.
+3. The owner picks the next backlog item. Candidates: a scoped public key and CORS (unblocks browser events and
    browser search; security gate); autocomplete and query suggestions; facet follow-ups; Redis for rate limits; the
    Postgres store; per-account quotas; filter extraction from natural-language queries; the Meilisearch engine
    interface and benchmark gate.
-2. On hold until the owner says Azure is fixed: compare with `text-embedding-3-small`; re-check the live pilot.
-3. Deferred by the owner: a full-corpus TREC 2023 run.
+4. On hold until the owner says Azure is fixed: compare with `text-embedding-3-small`; re-check the live pilot.
+5. Deferred by the owner: a full-corpus TREC 2023 run.
