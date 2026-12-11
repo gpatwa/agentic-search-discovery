@@ -241,6 +241,8 @@ Decided on 2026-12-11 (2, 4, 5); the rest are open.
 2. **Decided 2026-12-11 (after section 4b): keep the name "Agentic Search Discovery"; lead the copy with the
    merchandising and analytics layer.** Copy must still say plainly that the agentic capability is on the roadmap and
    not built today.
+   Also decided 2026-12-11: public copy does not name the underlying engine; it says "our core search engine".
+   Technical docs (README, quickstart, API reference) still name it.
 3. **Open. Benchmarks:** whether any benchmark number may ever be shown publicly, given the rule that WANDS, ESCI and
    TREC are internal only; or whether to build a public benchmark on data the owner may publish.
 4. **Decided 2026-12-11: first customer is Hypothesis B** (teams already on OpenSearch, or required to keep data in
