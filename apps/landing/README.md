@@ -21,9 +21,9 @@ Then open <http://127.0.0.1:8765/apps/landing/>. Stop the server with Ctrl+C.
 
 - Feature cards and "Read the docs" link to Markdown files in this repository (`docs/CATALOG_API.md`,
   `docs/QUICKSTART.md`, `README.md`, `LICENSE`), by relative path.
-- "Sign up" links to `/signup`. That route belongs to `apps/discovery-web` and is not on `main` yet: it is in pull
-  request #75, which waits for the owner's security review. Until it merges, and until this page is served from the
-  same origin as the web app, the link has nothing behind it (a local preview shows a 404).
+- "Get started" links to the quickstart and "Read the API reference" to the catalogue API reference, both by relative
+  path. There is no link to `/signup`: for a self-run launch there is no hosted sign-up, so the page only says in text
+  that each install includes a sign-up page (`/signup` in `apps/discovery-web`, merged in PR #75).
 
 ## Left out until the owner approves each
 
@@ -34,9 +34,10 @@ Then open <http://127.0.0.1:8765/apps/landing/>. Stop the server with Ctrl+C.
 | Competitor comparison table | Needs a decision on public use and re-verification before each publication (open decision 7). |
 | Customer logos or quotes | There are no customers yet; the ideal-customer profiles are untested hypotheses. |
 | Japanese and CJK support as a selling point | Fusion results in Japanese are mixed and Chinese is not benchmarked (open decision 9). |
-| "AI search" or "agentic" as a feature | Nothing agentic ships today; "agentic" appears only as a roadmap note (open decision 2). |
+| "AI search" or "agentic" as a feature | Nothing agentic ships today; "agentic" appears in the name and in roadmap notes only (decision 2 settled the name, not the capability). |
 | Scale, performance or relevance-quality claims | Only small catalogues on single hosts were tested; no comparison against a competitor's engine was measured. |
-| Any hosted or managed service wording | No hosted service exists; the page says you run it yourself. |
+| Prices, support terms, SLA or a managed service as available | Decision 5 (2026-12-11): self-run first. The page says only that optional paid support is planned and a managed service may come later; none is available. |
 
-The product name is the repository name, `agentic-search-discovery`. Whether the public name keeps "agentic" is open
-decision 2 in the positioning doc.
+Decisions applied on 2026-12-11 (positioning doc, section 7): the public name is "Agentic Search Discovery" (2), the
+first customer is Hypothesis B, teams on OpenSearch or keeping data in their own environment, still untested (4), and
+hosting is self-run first (5). Decisions 1, 3, 6, 7, 8 and 9 stay open.
