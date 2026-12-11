@@ -34,10 +34,11 @@ Then open <http://127.0.0.1:8765/apps/landing/>. Stop the server with Ctrl+C.
 | Competitor comparison table | Needs a decision on public use and re-verification before each publication (open decision 7). |
 | Customer logos or quotes | There are no customers yet; the ideal-customer profiles are untested hypotheses. |
 | Japanese and CJK support as a selling point | Fusion results in Japanese are mixed and Chinese is not benchmarked (open decision 9). |
-| "AI search" or "agentic" as a feature | Nothing agentic ships today; "agentic" appears in the name and in roadmap notes only (decision 2, the name, was reopened on 2026-12-11). |
+| "AI search" or "agentic" as a feature | Nothing agentic ships today; "agentic" appears in the name and in roadmap notes only (decision 2, 2026-12-11: keep the name; the copy leads with the merchandising and analytics layer). |
 | Scale, performance or relevance-quality claims | Only small catalogues on single hosts were tested; no comparison against a competitor's engine was measured. |
 | Prices, support terms, SLA or a managed service as available | Decision 5 (2026-12-11): self-run first. The page says only that optional paid support is planned and a managed service may come later; none is available. |
 
-Decisions applied on 2026-12-11 (positioning doc, section 7): the public name "Agentic Search Discovery" (2; reopened
-the same day after the landscape research in section 4b, so the page's name may change), the first customer is Hypothesis B, teams on OpenSearch or keeping data in their own environment, still untested (4), and
+Decisions applied on 2026-12-11 (positioning doc, section 7): the public name "Agentic Search Discovery" is kept, and
+the copy leads with the merchandising and analytics layer, after the landscape research in section 4b (2); the first
+customer is Hypothesis B, teams on OpenSearch or keeping data in their own environment, still untested (4); and
 hosting is self-run first (5). Decisions 1, 3, 6, 7, 8 and 9 stay open.
