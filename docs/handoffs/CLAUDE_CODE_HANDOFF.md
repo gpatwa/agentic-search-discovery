@@ -1,7 +1,7 @@
 # Claude Code Handoff: agentic-search-discovery
 
-Updated: 2026-12-10, after PR #76 (go-to-market drafts). PR #75 (sign-up page) is open, waiting for the owner's
-security approval. Supersedes the earlier 2026-12-10 note; history is in `git log`.
+Updated: 2026-12-11, after PR #88 (public keys and CORS). No open PRs. Supersedes the 2026-12-10 notes; history is
+in `git log`.
 
 ## Read first
 
@@ -9,7 +9,10 @@ security approval. Supersedes the earlier 2026-12-10 note; history is in `git lo
 - `docs/CATALOG_API.md`: the self-serve catalogue API, the current track: accounts, keys, loading, search,
   merchandising, analytics and events.
 - `docs/QUICKSTART.md`: the five-minute local path with `curl`.
-- `docs/gtm/POSITIONING.md`: draft positioning, competitor table and open decisions. Not approved for public use.
+- `docs/SELF_RUN.md`: the one-command self-run stack (`scripts/self_run.sh`), the launch route the owner chose.
+- `docs/KEYCLOAK.md`: Keycloak as the sign-up identity provider, run locally.
+- `docs/gtm/POSITIONING.md`: positioning, competitor table, and the owner's decisions so far (section 7). Still a
+  draft beyond those decisions.
 - `docs/BACKLOG.md`: accepted future scope, including the Meilisearch plan and the follow-ups to each feature.
 - `docs/DISCOVERY_ARCHITECTURE.md`: the components.
 - `docs/research/retrieval-benchmarks.md`, `embedding-model-options.md` and `relevance-judge-calibration.md`: every
@@ -38,8 +41,8 @@ security approval. Supersedes the earlier 2026-12-10 note; history is in `git lo
 
 ## State
 
-- `origin/main` after PR #76. Last API code change was #71: `pytest` 948 passed, 8 skipped; `ruff check` clean. CI
-  green on #71 to #76.
+- `origin/main` after PR #88. At #88: `pytest` 1025 passed, 8 skipped; `ruff check` clean. CI green on every merged
+  PR. Nothing is deployed.
 - Catalogue API (the SaaS track), all merged:
 
 | Area | PRs | What exists |
@@ -53,15 +56,23 @@ security approval. Supersedes the earlier 2026-12-10 note; history is in `git lo
 | Background rebuilds | #68 | 202 jobs, progress, cross-process lease in SQLite |
 | Account deletion | #69 | Confirmed deletion of indexes and every `account_id` table |
 | Click and conversion events | #71 | UBI 1.3.0 events; click-through, conversion, low-engagement queries; UBI export |
+| Plans, quotas, usage | #85 | `free`/`usage` plans (operator command only); monthly counters; free caps `DISCOVERY_FREE_MAX_*` (0 = unlimited); `GET /v1/usage` |
+| Public keys and CORS | #88 | `dpk_` keys: search and events only (default deny, route-walk test); 1 to 20 exact origins; CORS on those two routes only; per-key and per-IP limits; `GET /v1/account/keys` |
 
-- Go-to-market groundwork (2026-12-10), run as parallel sessions from one coordinating session:
+- Go-to-market (2026-12-10/11). Owner decisions on 2026-12-11: launch self-run first; test the "OpenSearch teams"
+  customer hypothesis first; keep the name and lead with merchandising and analytics; Keycloak for sign-in; local only
+  (no deploy, domain or Azure); pricing model free tier plus usage, no prices set; landing page claims limited to built
+  features.
 
 | Item | PR | State |
 |---|---|---|
-| README catalogue section, `docs/QUICKSTART.md` | #73 | Merged; every quickstart command run as written on local OpenSearch |
-| `docs/gtm/POSITIONING.md` | #74 | Merged; draft, not approved for public use; section 7 lists 9 open decisions |
-| `/signup` page in `apps/discovery-web` | #75 | **Open, not merged.** Security gate: the owner said "not yet". Open mode plus generic OIDC with PKCE, no provider chosen, no new packages. CI green, 126 web tests |
-| `apps/landing/` static landing page | #76 | Merged; draft banner; not deployed; leaves out benchmarks, prices, competitor table and "agentic" claims |
+| README catalogue section, `docs/QUICKSTART.md` | #73 | Every quickstart command run as written |
+| `docs/gtm/POSITIONING.md` and its updates | #74, #78–#80, #85 | Decisions recorded; benchmarks section internal only |
+| `/signup` page (open mode, generic OIDC with PKCE) | #75 | Owner approved the security review |
+| Landing page at `/welcome/` in the web app, CSP and security headers | #76, #81, #83 | Built-feature claims only; `noindex`; not deployed |
+| Keycloak 26.8.2 locally (`scripts/keycloak/`) | #84 | Owner approved; API no longer checks `at_hash` (it never receives the access token) |
+| Self-run stack (`deploy/self-run/compose.yaml`, `scripts/self_run.sh`) | #87 | Run from clean volumes: up, smoke, browser sign-up, restart keeps data, reset |
+| Agentic search spike and roadmap | #82 | Research only (`docs/research/agentic-search-spike.md`) |
 
 - Data store: SQLite now, behind protocols (`AccountStore`, `RebuildStore`, `QueryLog`, `MerchandisingStore`) so
   Postgres can replace it.
@@ -97,13 +108,12 @@ security approval. Supersedes the earlier 2026-12-10 note; history is in `git lo
 ## Not verified
 
 - Redis storage for rate limits (counts are per process today; the `redis` package is not in requirements).
-- A real identity-provider tenant for verified sign-up, in the API and in the `/signup` page (#75); both were tested
-  only against local fakes.
-- The web app's nginx sends no Content-Security-Policy header; add one before a public launch (the sign-up page shows
-  the API key).
+- A hosted identity provider: Keycloak runs only locally in `start-dev` with an embedded database.
+- The self-run package: one host, http on 127.0.0.1, keyword search only (the local embedding model is not reachable
+  from the containers yet), and its backup commands were not run.
 - Several hosts: the rebuild lease and jobs cover processes on one host only.
-- Events from shoppers' browsers: every API key is full power, so browser use needs a scoped public key and CORS. This
-  is a security-gated follow-up in the backlog; today events come from the customer's server.
+- Public keys were checked in a local browser only. Accepted risks (documented): the key is visible in the page, the
+  origin check stops other websites but not scripts, fake events can skew analytics, abuse can use the account's quota.
 - Chinese: the CJK vector weight comes from Japanese data only.
 - Real head, torso and tail by traffic: no production traffic exists yet.
 - Anything on Azure.
@@ -135,13 +145,9 @@ security approval. Supersedes the earlier 2026-12-10 note; history is in `git lo
 
 ## Next actions
 
-1. PR #75 (sign-up page) waits for the owner's security approval. Do not merge it without their explicit yes. The
-   landing page's "Sign up" link 404s until it merges and the landing page is served from the web app's address.
-2. Go-to-market decisions are the owner's (`docs/gtm/POSITIONING.md` section 7): identity provider, pricing, which
-   public claims to approve, hosting and domain, and whether a public demo exists. Do not decide or publish any.
-3. The owner picks the next backlog item. Candidates: a scoped public key and CORS (unblocks browser events and
-   browser search; security gate); autocomplete and query suggestions; facet follow-ups; Redis for rate limits; the
-   Postgres store; per-account quotas; filter extraction from natural-language queries; the Meilisearch engine
-   interface and benchmark gate.
-4. On hold until the owner says Azure is fixed: compare with `text-embedding-3-small`; re-check the live pilot.
-5. Deferred by the owner: a full-corpus TREC 2023 run.
+1. The owner picks the next item. Candidates: the Postgres store (needed for more than one host); an admin console for
+   merchandisers; autocomplete and query suggestions; Redis for rate limits; making the local embedding model work in
+   the self-run stack; the Meilisearch engine interface and benchmark gate.
+2. Still the owner's: prices, hosting and domain, and any public claim beyond built features. Do not decide or publish.
+3. On hold until the owner says Azure is fixed: compare with `text-embedding-3-small`; re-check the live pilot.
+4. Deferred by the owner: a full-corpus TREC 2023 run.
