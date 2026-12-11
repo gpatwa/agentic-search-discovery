@@ -23,15 +23,15 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "rootUrl": "http://127.0.0.1:5173",
+      "rootUrl": "${DISCOVERY_WEB_ORIGIN:http://127.0.0.1:5173}",
       "baseUrl": "/signup",
-      "redirectUris": ["http://127.0.0.1:5173/signup"],
-      "webOrigins": ["http://127.0.0.1:5173"],
+      "redirectUris": ["${DISCOVERY_WEB_ORIGIN:http://127.0.0.1:5173}/signup"],
+      "webOrigins": ["${DISCOVERY_WEB_ORIGIN:http://127.0.0.1:5173}"],
       "defaultClientScopes": ["basic", "email", "profile"],
       "optionalClientScopes": [],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://127.0.0.1:5173/signup"
+        "post.logout.redirect.uris": "${DISCOVERY_WEB_ORIGIN:http://127.0.0.1:5173}/signup"
       }
     }
   ]

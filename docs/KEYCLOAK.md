@@ -12,6 +12,9 @@ passwords and email verification; the API only checks the ID token (see "Sign-up
 - public client `discovery-signup`: standard flow only, PKCE `S256` required, no client secret. Redirect URI
   `http://127.0.0.1:5173/signup` (the Vite dev server's address).
 
+The realm file reads `DISCOVERY_WEB_ORIGIN` (default `http://127.0.0.1:5173`) for the client's root URL, redirect URI,
+web origin and post-logout URI; the self-run package ([SELF_RUN.md](SELF_RUN.md)) sets it to the web container's address.
+
 Data lives in the container only. `down` discards it, and `up` makes new passwords.
 
 ## Run it
