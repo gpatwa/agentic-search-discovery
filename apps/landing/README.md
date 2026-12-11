@@ -1,44 +1,44 @@
-# Landing page (draft)
+# Landing page
 
-> **Draft. Not approved for public use.** The page carries the same banner. It is a repository file and is not
-> deployed anywhere; hosting, domain and deployment are the owner's decisions.
+The page itself now lives in [`apps/discovery-web/public/welcome/`](../discovery-web/public/welcome/) (`index.html`
+and `styles.css`), so the web app's Docker build, whose context is `apps/discovery-web`, can ship it. This folder
+keeps the notes on what the page may and may not say.
 
-A static page: `index.html` and `styles.css`. No build step, no packages, no external fonts, scripts or trackers. The
-copy comes from [`docs/gtm/POSITIONING.md`](../../docs/gtm/POSITIONING.md) (sections 1 and 3, what is built today),
-the [README](../../README.md) and the [quickstart](../../docs/QUICKSTART.md).
+It is served by the web app on the same origin, at **`/welcome/`** (`/welcome` redirects there), next to the demo at
+`/` and the sign-up page at `/signup`. "Sign up" links to `/signup`; the docs links point to the files on GitHub
+(`blob/main`), because the repository's `docs/` folder is not part of the web image. Nothing is deployed: the owner's
+decision on 2026-12-11 is local only for now, with no domain and no Azure. The page keeps `noindex` until they decide
+otherwise.
 
-## Preview locally
-
-Serve the repository root, so the links to `../../docs/` resolve:
+## Preview
 
 ```bash
-python3 -m http.server 8765 --bind 127.0.0.1
+cd apps/discovery-web && npm run dev      # then open http://localhost:5173/welcome/
+docker build -t discovery-web apps/discovery-web   # the nginx image serves it as well
 ```
 
-Then open <http://127.0.0.1:8765/apps/landing/>. Stop the server with Ctrl+C.
+## Approved on 2026-12-11
 
-## Links
+The draft banner is gone. The page now makes only claims about built features, each traceable to a merged PR or doc:
+merchandising and synonyms (PR #63), analytics and UBI events (PR #71), zero-result rewrites (PR #65), hybrid search,
+facets (PR #66), the catalogue API and quickstart (PR #73, `docs/CATALOG_API.md`), sign-up (PR #75, `/signup`), and
+"model use is optional and off by default". It leads with merchandising and analytics and calls the engine "our core
+search engine" (PRs #80, #81). Pricing model only, no numbers: "Free tier, then usage-based. Pricing not yet published."
 
-- Feature cards and "Read the docs" link to Markdown files in this repository (`docs/CATALOG_API.md`,
-  `docs/QUICKSTART.md`, `README.md`, `LICENSE`), by relative path.
-- "Get started" links to the quickstart and "Read the API reference" to the catalogue API reference, both by relative
-  path. There is no link to `/signup`: for a self-run launch there is no hosted sign-up, so the page only says in text
-  that each install includes a sign-up page (`/signup` in `apps/discovery-web`, merged in PR #75).
-
-## Left out until the owner approves each
+## Still left out
 
 | Left out | Why |
 |---|---|
 | Benchmark numbers (WANDS, ESCI, TREC nDCG@10) | Those datasets are for internal evaluation only and are never shown to customers (positioning doc, section 5). |
-| Prices and pricing model | No price or model is chosen; section 6 lists options only. |
-| Competitor comparison table | Needs a decision on public use and re-verification before each publication (open decision 7). |
-| Customer logos or quotes | There are no customers yet; the ideal-customer profiles are untested hypotheses. |
+| Prices | The model is chosen (free tier plus usage); no price is. |
+| Competitor comparison table or names | Needs a decision on public use and re-verification before each publication (open decision 7). |
+| Customer logos or quotes | There are no customers yet. |
 | Japanese and CJK support as a selling point | Fusion results in Japanese are mixed and Chinese is not benchmarked (open decision 9). |
-| "AI search" or "agentic" as a feature | Nothing agentic ships today; "agentic" appears in the name and in roadmap notes only (decision 2, 2026-12-11: keep the name; the copy leads with the merchandising and analytics layer). |
-| Scale, performance or relevance-quality claims | Only small catalogues on single hosts were tested; no comparison against a competitor's engine was measured. |
-| Prices, support terms, SLA or a managed service as available | Decision 5 (2026-12-11): self-run first. The page says only that optional paid support is planned and a managed service may come later; none is available. |
+| "AI search" or "agentic" as a feature | Nothing agentic ships today; the page says only that the name is the roadmap. |
+| Scale, performance or relevance-quality claims | Only small catalogues on single hosts were tested. |
+| Hosted or managed service, paid support, SLA | Self-run first (decision 5); none is available. |
 
-Decisions applied on 2026-12-11 (positioning doc, section 7): the public name "Agentic Search Discovery" is kept, and
-the copy leads with the merchandising and analytics layer, after the landscape research in section 4b (2); the first
-customer is Hypothesis B, teams on OpenSearch or keeping data in their own environment, still untested (4); and
-hosting is self-run first (5). Decisions 1, 3, 6, 7, 8 and 9 stay open.
+## Content-Security-Policy
+
+The web app's nginx sends a CSP, `nosniff` and `Referrer-Policy: no-referrer`; the page uses no inline script or style,
+so it needs no exception. See `apps/discovery-web/nginx.conf.template` and the Dockerfile.

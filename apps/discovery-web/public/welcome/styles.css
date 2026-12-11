@@ -1,4 +1,4 @@
-/* Draft landing page. System fonts only; no external assets. */
+/* Landing page. System fonts only; no external assets. */
 
 :root {
   --ink: #16202b;
@@ -8,8 +8,6 @@
   --line: #d5dde5;
   --accent: #0b5cad;
   --accent-dark: #084684;
-  --banner-bg: #fff4c2;
-  --banner-ink: #4a3600;
   --code-bg: #10202f;
   --code-ink: #e6eef6;
   --focus: #c2410c;
@@ -91,19 +89,6 @@ code {
 .skip-link:focus {
   top: 0.5rem;
   color: #fff;
-}
-
-/* Draft banner */
-.draft-banner {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.25rem 0.75rem;
-  padding: 0.6rem 1rem;
-  background: var(--banner-bg);
-  color: var(--banner-ink);
-  border-bottom: 2px solid #e0b400;
-  text-align: center;
 }
 
 /* Header */
