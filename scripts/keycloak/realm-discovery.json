@@ -1,0 +1,38 @@
+{
+  "realm": "discovery",
+  "enabled": true,
+  "displayName": "Discovery (local dev)",
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "registrationEmailAsUsername": true,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "verifyEmail": true,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "clients": [
+    {
+      "clientId": "discovery-signup",
+      "name": "Discovery sign-up page",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "rootUrl": "http://127.0.0.1:5173",
+      "baseUrl": "/signup",
+      "redirectUris": ["http://127.0.0.1:5173/signup"],
+      "webOrigins": ["http://127.0.0.1:5173"],
+      "defaultClientScopes": ["basic", "email", "profile"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://127.0.0.1:5173/signup"
+      }
+    }
+  ]
+}

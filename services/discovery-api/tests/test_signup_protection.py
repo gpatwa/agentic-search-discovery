@@ -93,6 +93,12 @@ def test_a_valid_token_yields_issuer_and_subject_and_email() -> None:
     assert (identity.subject, identity.email) == (f"{ISS}|user-1", "a@example.test")
 
 
+def test_an_id_token_with_an_at_hash_claim_is_accepted() -> None:
+    # Keycloak's ID tokens carry at_hash; the API gets no access token to compare it with.
+    identity = _verifier().verify(KEYS.token(at_hash="Zq0xHh9nQ4vR8K2m1wYb2g"))
+    assert identity.subject == f"{ISS}|user-1"
+
+
 @pytest.mark.parametrize(
     "over",
     [{"iss": "https://evil.test"}, {"aud": "other"}, {"exp": NOW - 3600}, {"exp": None}, {"sub": None}, {"sub": ""}],
