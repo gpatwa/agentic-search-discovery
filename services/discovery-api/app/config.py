@@ -80,6 +80,9 @@ class DiscoverySettings(BaseModel):
     key_create_rate_limit: str = Field(default="20/hour", max_length=64)
     events_rate_limit: str = Field(default="600/minute", max_length=64)
     rate_limit_storage_uri: str = Field(default="memory://", max_length=512)
+    # Free-plan limits on the catalogue API (docs/CATALOG_API.md); 0 means unlimited. The usage plan is never capped.
+    free_max_products: int = Field(default=0, ge=0, le=1_000_000_000)
+    free_max_searches_per_month: int = Field(default=0, ge=0, le=1_000_000_000)
     # Catalogue searches are logged per account for search analytics (docs/CATALOG_API.md). Only with an accounts DB.
     query_log_enabled: bool = True
     query_log_retention_days: int = Field(default=90, ge=1, le=365)  # owner decision, 2026-12-09
@@ -288,6 +291,8 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "KEY_CREATE_RATE_LIMIT": "key_create_rate_limit",
         "EVENTS_RATE_LIMIT": "events_rate_limit",
         "RATE_LIMIT_STORAGE_URI": "rate_limit_storage_uri",
+        "FREE_MAX_PRODUCTS": "free_max_products",
+        "FREE_MAX_SEARCHES_PER_MONTH": "free_max_searches_per_month",
         "QUERY_LOG_ENABLED": "query_log_enabled",
         "QUERY_LOG_RETENTION_DAYS": "query_log_retention_days",
         "REBUILD_WORKERS": "rebuild_workers",
@@ -329,7 +334,8 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
     }
     int_fields = {
         "port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts",
-        "query_log_retention_days", "rebuild_workers", "rebuild_lease_seconds",
+        "query_log_retention_days", "rebuild_workers", "rebuild_lease_seconds", "free_max_products",
+        "free_max_searches_per_month",
     }
     float_fields = {"request_timeout_seconds", "hybrid_vector_weight", "hybrid_vector_weight_cjk"}
     for suffix, field_name in names.items():

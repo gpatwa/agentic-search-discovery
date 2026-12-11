@@ -21,7 +21,7 @@ from tests.test_catalog_api import (  # noqa: F401 - fixtures
 )
 from tests.test_signup_protection import KEYS, Jwks, _verifier
 
-from app.accounts import SqliteRebuildStore, delete
+from app.accounts import SqliteRebuildStore, SqliteUsageStore, delete
 from app.accounts.deletion import account_indexes, account_tables, purge_rows
 from app.accounts.store import product_index_for
 from app.merchandising.models import Condition, Pin, RewriteBody, RuleBody, SynonymBody
@@ -71,6 +71,10 @@ def _seed(api, key, account, tmp_path) -> None:
     job = catalog.rebuilds.create(aid, "accurate")
     catalog.rebuilds.finish(job.job_id, ok=True, documents=1)
     assert api.post("/v1/account/keys", headers=key).status_code == 201
+    usage = SqliteUsageStore(tmp_path / "accounts.db")  # a usage counter row for the month
+    usage.record_search(aid)
+    usage.record_events(aid, 2)
+    usage.close()
 
 
 def test_full_delete_removes_indexes_and_every_row_and_nothing_else(cluster, query_log, api, tmp_path) -> None:  # noqa: F811
@@ -85,6 +89,7 @@ def test_full_delete_removes_indexes_and_every_row_and_nothing_else(cluster, que
     cluster.indexes[alias + "-123"] = {"x": {}}  # wrong digit count
     cluster.indexes[f"{alias}-{DATED}9"] = {"x": {}}  # 21 digits
     before = _rows(tmp_path / "accounts.db", aid)
+    assert before["usage_counters"] == 1
     assert before["accounts"] == 1 and before["api_keys"] == 2 and before["query_log"] >= 1 and before["ubi_events"] == 1
     assert before["rebuild_jobs"] == 1 and before["merch_rules"] + before["synonym_sets"] + before["query_rewrites"] >= 2
     other_rows = _rows(tmp_path / "accounts.db", other["account_id"])
@@ -227,7 +232,8 @@ def test_account_tables_finds_new_tables_and_purge_is_generic_and_idempotent(tmp
     db.execute("CREATE TABLE unrelated (id INTEGER, owner TEXT)")
     db.executemany("INSERT INTO exports (account_id, note) VALUES (?, ?)", [(aid, "x"), (aid, "y"), ("acct-other", "z")])
     db.commit()
-    assert {"accounts", "api_keys", "exports"} <= set(account_tables(db))
+    SqliteUsageStore(path).close()
+    assert {"accounts", "api_keys", "exports", "usage_counters"} <= set(account_tables(db))
     assert "unrelated" not in account_tables(db)
 
     first = purge_rows(path, aid)

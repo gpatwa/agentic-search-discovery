@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
-from app.accounts import SqliteAccountStore, SqliteRebuildStore
+from app.accounts import SqliteAccountStore, SqliteRebuildStore, SqliteUsageStore
 from app.accounts.deletion import guard_account_tables
 from app.analytics import SqliteQueryLog
 from app.config import settings_from_env
@@ -129,6 +129,9 @@ def create_app() -> FastAPI:
     else:
         catalog.rebuilds = None
         catalog.rebuild_runner = None
+    catalog.usage = SqliteUsageStore(settings.accounts_db_path) if settings.accounts_db_path else None
+    catalog.free_max_products = settings.free_max_products
+    catalog.free_max_searches_per_month = settings.free_max_searches_per_month
     if settings.accounts_db_path:  # after every store has created its tables
         guard_account_tables(settings.accounts_db_path)
     catalog.vector_weight = settings.hybrid_vector_weight

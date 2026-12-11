@@ -220,8 +220,11 @@ real cost.
 
 **Options to evaluate** (all hypotheses):
 
-1. **Free tier plus usage.** A free allowance of searches and records, then metered overage. Familiar to buyers of
-   Algolia and Meilisearch's usage plan. Needs per-account quotas, which do not exist yet.
+1. **Free tier plus usage. Chosen by the owner 2026-12-11 (decision 6); no prices are set.** A free allowance of
+   searches and records, then metered usage. Familiar to buyers of Algolia and Meilisearch's usage plan. The API now
+   has the mechanics: a `free` plan with optional caps on products and monthly searches, a `usage` plan with no caps,
+   and per-account monthly counters of searches and events (see `docs/CATALOG_API.md`). Caps are off by default and
+   no allowance size is decided. There is no billing, and plans change only through an operator command.
 2. **Per search.** A price per 1,000 searches. Simple to explain; revenue tracks the cost driver only loosely, since the
    node size is set by heap, not by query volume.
 3. **Per record.** A price per 1,000 products indexed. Closer to memory use when vectors are on; penalises large
@@ -231,11 +234,12 @@ real cost.
    limits enforced per tier.
 5. **Self-run with paid support** (implied by the Apache 2.0 licence): free software, revenue from support or a hosted
    option later. Decided 2026-12-11: self-run first, with optional paid support planned (not available yet, no terms or
-   price set); a managed service may come later (decision 5). The pricing model itself (decision 6) is still open.
+   price set); a managed service may come later (decision 5). The pricing model is decided (option 1, decision 6);
+   no price is set.
 
 ## 7. Decisions for the owner
 
-Decided on 2026-12-11 (2, 4, 5); the rest are open.
+Decided on 2026-12-11 (2, 4, 5, 6, 10, 11, 12); the rest are open.
 
 1. **Open. Public use of this document:** approve, edit or reject each public claim before the landing page uses it.
 2. **Decided 2026-12-11 (after section 4b): keep the name "Agentic Search Discovery"; lead the copy with the
@@ -249,11 +253,17 @@ Decided on 2026-12-11 (2, 4, 5); the rest are open.
    their own environment). Still untested with customers; how to test it (interviews, a pilot) is not decided here.
 5. **Decided 2026-12-11: hosting is self-run first.** Customers run it themselves under Apache 2.0, with optional paid
    support planned (not available, no terms or price). A managed service may come later.
-6. **Open. Pricing model:** which option in section 6 to test, and any price. No price is recommended here.
+6. **Decided 2026-12-11: pricing model is free tier plus usage (option 1 in section 6).** No prices are set, and the
+   size of the free allowance is not decided; any price still needs the owner's sign-off.
 7. **Open. Competitor claims:** whether the comparison table may appear publicly at all, and if so who re-verifies it
    before each publication.
-8. **Open. Prerequisites for a public launch:** whether a scoped public key (browser events and search), per-account
-   quotas, a connected identity provider and the Postgres store must land first. For a self-run launch the customer
+8. **Open. Prerequisites for a public launch:** whether a scoped public key (browser events and search), a connected
+   identity provider and the Postgres store must land first. Per-account quotas now exist in the API (decision 6). For a self-run launch the customer
    operates their own identity provider, quotas and stores, so those prerequisites apply to a later managed service.
 9. **Open. Japanese positioning:** whether to market Japanese support given mixed fusion results, and whether to
    benchmark Chinese before claiming it.
+10. **Decided 2026-12-11: Keycloak is the identity provider for sign-in.**
+11. **Decided 2026-12-11: local only for now.** Sign-in and the rest run on the owner's machine; nothing is deployed
+    to a cloud and no live customer environment exists.
+12. **Decided 2026-12-11: landing page claims are limited to built features.** The agentic capability stays described
+    as a roadmap item, not as a product.
