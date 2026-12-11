@@ -3,7 +3,7 @@
 > **Draft. Not approved for public use; pricing and every public claim need the owner's sign-off.**
 
 Prepared 2026-12-10 against `origin/main` after PR #72. Competitor facts were read from public pages on 2026-12-10.
-Nothing here is a decision. Section 5 is internal only.
+Section 5 is internal only. On 2026-12-11 the owner decided open decisions 2, 4 and 5 (see section 7); everything else here is still a draft.
 
 ## 1. What it is
 
@@ -27,7 +27,8 @@ queries with a model is off (`intent_provider=none`), and offline tests did not 
 **What it is not yet** (from `docs/CATALOG_API.md`, "Not done yet", and `docs/handoffs/CLAUDE_CODE_HANDOFF.md`):
 
 - Not a hosted service. There is no public managed offering; the pilot deployment is on hold and predates this API.
-- No sign-up page or connected identity provider yet; no per-account quotas or per-key limits.
+  Decided 2026-12-11: launch self-run first (decision 5).
+- No connected identity provider yet (a sign-up page exists in the web app, `/signup`, merged in PR #75); no per-account quotas or per-key limits.
 - Events come from the customer's server only. Every API key is full power, so browser-side events and search need a
   scoped public key, which is a security-gated backlog item.
 - One host: accounts, jobs and logs live in SQLite behind protocols meant for Postgres later.
@@ -35,6 +36,7 @@ queries with a model is off (`intent_provider=none`), and offline tests did not 
 ## 2. Ideal customer and use cases (hypotheses)
 
 These are **hypotheses**, not findings. No customer has been interviewed and no production traffic exists.
+Decided 2026-12-11: test **Hypothesis B** first (decision 4). B is still untested with customers; A and C stay listed.
 
 - **Hypothesis A: small and mid-size online shops with a merchandiser but no search engineer.** They want pin, boost
   and hide rules and synonyms through an API, and a zero-result report they can act on, without running a search
@@ -194,21 +196,27 @@ real cost.
    tiers), as Typesense Cloud and Meilisearch's instance plans do by resource size. Predictable for buyers; needs
    limits enforced per tier.
 5. **Self-run with paid support** (implied by the Apache 2.0 licence): free software, revenue from support or a hosted
-   option later.
+   option later. Decided 2026-12-11: self-run first, with optional paid support planned (not available yet, no terms or
+   price set); a managed service may come later (decision 5). The pricing model itself (decision 6) is still open.
 
-## 7. Open decisions for the owner
+## 7. Decisions for the owner
 
-1. **Public use of this document:** approve, edit or reject each public claim before the landing page uses it.
-2. **Name and "agentic":** whether the product name and copy may say "agentic" while it is roadmap only.
-3. **Benchmarks:** whether any benchmark number may ever be shown publicly, given the rule that WANDS, ESCI and TREC are
-   internal only; or whether to build a public benchmark on data the owner may publish.
-4. **Target customer:** which hypothesis (A, B or C) to test first, and how (interviews, a pilot).
-5. **Hosting model:** managed service, self-run with support, or both; and where a managed service would run (Azure is
-   on hold).
-6. **Pricing model:** which option in section 6 to test, and any price. No price is recommended here.
-7. **Competitor claims:** whether the comparison table may appear publicly at all, and if so who re-verifies it before
-   each publication.
-8. **Prerequisites for a public launch:** whether a scoped public key (browser events and search), per-account quotas,
-   a connected identity provider and the Postgres store must land first.
-9. **Japanese positioning:** whether to market Japanese support given mixed fusion results, and whether to benchmark
-   Chinese before claiming it.
+Decided on 2026-12-11 (2, 4, 5); the rest are open.
+
+1. **Open. Public use of this document:** approve, edit or reject each public claim before the landing page uses it.
+2. **Decided 2026-12-11: public name "Agentic Search Discovery".** Copy must still say plainly that the agentic
+   capability is on the roadmap and not built today; model use is optional and off by default.
+3. **Open. Benchmarks:** whether any benchmark number may ever be shown publicly, given the rule that WANDS, ESCI and
+   TREC are internal only; or whether to build a public benchmark on data the owner may publish.
+4. **Decided 2026-12-11: first customer is Hypothesis B** (teams already on OpenSearch, or required to keep data in
+   their own environment). Still untested with customers; how to test it (interviews, a pilot) is not decided here.
+5. **Decided 2026-12-11: hosting is self-run first.** Customers run it themselves under Apache 2.0, with optional paid
+   support planned (not available, no terms or price). A managed service may come later.
+6. **Open. Pricing model:** which option in section 6 to test, and any price. No price is recommended here.
+7. **Open. Competitor claims:** whether the comparison table may appear publicly at all, and if so who re-verifies it
+   before each publication.
+8. **Open. Prerequisites for a public launch:** whether a scoped public key (browser events and search), per-account
+   quotas, a connected identity provider and the Postgres store must land first. For a self-run launch the customer
+   operates their own identity provider, quotas and stores, so those prerequisites apply to a later managed service.
+9. **Open. Japanese positioning:** whether to market Japanese support given mixed fusion results, and whether to
+   benchmark Chinese before claiming it.

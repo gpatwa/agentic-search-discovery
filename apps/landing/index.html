@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <title>agentic-search-discovery: product search API on OpenSearch (draft)</title>
-  <meta name="description" content="A self-serve product search API on OpenSearch: hybrid keyword and vector search, merchandising rules, search analytics and click and conversion events, with model use optional and off by default.">
+  <title>Agentic Search Discovery: product search you run on your own OpenSearch (draft)</title>
+  <meta name="description" content="Product search you run yourself on your own OpenSearch, under Apache 2.0: hybrid keyword and vector search, merchandising rules, search analytics and click and conversion events in the open UBI format, with model use optional and off by default.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -18,29 +18,35 @@
 
   <header class="site-header">
     <div class="wrap header-row">
-      <a class="wordmark" href="#main">agentic-search-discovery</a>
+      <a class="wordmark" href="#main">Agentic Search Discovery</a>
       <nav aria-label="Main">
         <ul class="nav-list">
           <li><a href="#features">Features</a></li>
           <li><a href="#how-it-works">How it works</a></li>
           <li><a href="../../docs/CATALOG_API.md">Docs</a></li>
-          <li><a class="button button-small" href="/signup">Sign up</a></li>
+          <li><a class="button button-small" href="../../docs/QUICKSTART.md">Get started</a></li>
         </ul>
       </nav>
     </div>
   </header>
 
   <main id="main" tabindex="-1">
+    <p class="roadmap-note wrap">
+      <strong>Roadmap note:</strong> agentic features are on the roadmap; today it is hybrid search and merchandising.
+    </p>
+
     <section class="hero" aria-labelledby="hero-title">
       <div class="wrap">
-        <h1 id="hero-title">Product search on OpenSearch, through one API</h1>
+        <h1 id="hero-title">Product search you run yourself, on your own OpenSearch</h1>
         <p class="lede">
-          A self-serve product search API on OpenSearch: hybrid keyword and vector search, merchandising rules,
-          search analytics and click and conversion events, with model use optional and off by default.
+          For teams already on OpenSearch, or who must keep data in their own environment. Run it yourself under the
+          Apache 2.0 licence: hybrid keyword and vector search, merchandising rules, search analytics, and click and
+          conversion events in the open UBI format, with model use optional and off by default. Optional paid support
+          is planned.
         </p>
         <div class="cta-row">
-          <a class="button" href="/signup">Sign up</a>
-          <a class="button button-secondary" href="../../docs/QUICKSTART.md">Read the docs</a>
+          <a class="button" href="../../docs/QUICKSTART.md">Get started</a>
+          <a class="button button-secondary" href="../../docs/CATALOG_API.md">Read the API reference</a>
         </div>
         <p class="model-note">
           <strong>Model use is optional and off by default.</strong>
@@ -55,7 +61,7 @@
         <ul class="cards">
           <li class="card">
             <h3>Catalogue API</h3>
-            <p>Sign up, get an API key and load your products: up to 1000 per call by <code>product_id</code>, with
+            <p>Create an account, get an API key and load your products: up to 1000 per call by <code>product_id</code>, with
               custom attributes. Rotate or revoke keys and delete the account when you are done.</p>
             <a href="../../docs/CATALOG_API.md">Read the catalogue API reference</a>
           </li>
@@ -135,16 +141,19 @@
         <div>
           <h2 id="today-title">Where it stands</h2>
           <ul class="plain-list">
-            <li>You run it yourself: there is no hosted service yet.</li>
+            <li>You run it yourself, on your own OpenSearch. There is no hosted service today.</li>
+            <li>Each install includes a sign-up page, at <code>/signup</code> in the web app.</li>
             <li>Built on standard OpenSearch indexes and analyzers. Apache 2.0 licence.</li>
+            <li>Click and conversion events are accepted and exported in the open UBI 1.3.0 format, so your behaviour data stays portable.</li>
             <li>No end-user identity, IP address or headers are stored with searches or events.</li>
             <li>Events come from your server; every API key is full power, so keep it off the browser.</li>
           </ul>
         </div>
         <div>
           <h2 id="roadmap-title">On the roadmap</h2>
-          <p>The "agentic" in the name is the roadmap, not a current feature. No agent loop ships today, and the
-            intent layer that would interpret queries with a model is off.</p>
+          <p>The "agentic" in the name is the roadmap, not built today. No agent loop ships, and the
+            intent layer that would interpret queries with a model is off. Optional paid support is planned, and a
+            managed service may come later; neither is available now.</p>
         </div>
       </div>
     </section>
@@ -153,8 +162,8 @@
       <div class="wrap">
         <h2 id="cta-title">Try it on your own catalogue</h2>
         <div class="cta-row">
-          <a class="button" href="/signup">Sign up</a>
-          <a class="button button-secondary" href="../../docs/QUICKSTART.md">Read the docs</a>
+          <a class="button" href="../../docs/QUICKSTART.md">Get started</a>
+          <a class="button button-secondary" href="../../docs/CATALOG_API.md">Read the API reference</a>
         </div>
       </div>
     </section>
@@ -162,7 +171,7 @@
 
   <footer class="site-footer">
     <div class="wrap">
-      <p>agentic-search-discovery. <a href="../../LICENSE">Apache 2.0 licence</a>.
+      <p>Agentic Search Discovery. <a href="../../LICENSE">Apache 2.0 licence</a>.
         <a href="../../README.md">README</a>.</p>
       <p class="small">Draft landing page, kept in the repository and not deployed anywhere.</p>
     </div>
