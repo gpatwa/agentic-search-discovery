@@ -8,6 +8,8 @@ OpenSearch and falls back to the in-memory catalog when the cluster is unreachab
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI
@@ -32,6 +34,8 @@ from app.security import TokenVerifier, public_keys, rate_limit
 from app.security.signup_identity import SignupIdentityVerifier
 
 API_PREFIX = "/api/discovery"
+# Every router mounted under API_PREFIX (public_keys.install and the route-guard test read this list).
+API_ROUTERS = (search.router, products.router, catalog.router, merchandising.router, home.router, interactions.router)
 
 
 logger = logging.getLogger(__name__)
@@ -139,13 +143,22 @@ def create_app() -> FastAPI:
     catalog.vector_weight = settings.hybrid_vector_weight
     catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
 
+    rebuild_runner = catalog.rebuild_runner
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        yield
+        if rebuild_runner is not None:
+            # Do not wait for a running rebuild: its job is failed by the stale sweep at the next start.
+            rebuild_runner.shutdown()
+
     application = FastAPI(
-        title="Compass Discovery API", version="0.1.0", dependencies=[Depends(public_keys.key_scope)]
+        title="Compass Discovery API",
+        version="0.1.0",
+        dependencies=[Depends(public_keys.key_scope)],
+        lifespan=lifespan,
     )
     application.state.intent_observer = intent_observer
-    if catalog.rebuild_runner is not None:
-        # Do not wait for a running rebuild: its job is failed by the stale sweep at the next start.
-        application.add_event_handler("shutdown", catalog.rebuild_runner.shutdown)
     rate_limit.install(application)
     application.state.auth_verifier = (
         TokenVerifier(
@@ -166,13 +179,13 @@ def create_app() -> FastAPI:
 
         return {"service": "discovery-api", "status": "ok"}
 
-    for router in (
-        search.router, products.router, catalog.router, merchandising.router, home.router, interactions.router
-    ):
+    for router in API_ROUTERS:
         application.include_router(router, prefix=API_PREFIX)
     public_keys.install(
         application,
         origin_known=lambda origin: catalog.store is not None and catalog.store.public_origin_known(origin),
+        routers=API_ROUTERS,
+        prefix=API_PREFIX,
     )
     return application
 

@@ -13,9 +13,8 @@ from dataclasses import dataclass
 from typing import Callable
 
 import httpx
-from jose import JWTError, jwt
 
-from app.security.auth import ALGORITHMS, AuthError, JwksCache
+from app.security.auth import AuthError, JwksCache, decode_verified_claims
 
 
 @dataclass(frozen=True)
@@ -46,30 +45,11 @@ class SignupIdentityVerifier:
         self._jwks = JwksCache(jwks_url, transport=transport, clock=clock)
 
     def verify(self, token: str) -> SignupIdentity:
-        try:
-            header = jwt.get_unverified_header(token)
-        except JWTError as exc:
-            raise AuthError(401, "malformed token") from exc
-        if header.get("alg") not in ALGORITHMS:
-            raise AuthError(401, "unsupported algorithm")
-        kid = header.get("kid")
-        if not isinstance(kid, str) or not kid:
-            raise AuthError(401, "no key id")
-        key = self._jwks.key_for(kid)
-        try:
-            claims = jwt.decode(
-                token,
-                key,
-                algorithms=ALGORITHMS,
-                audience=self._audience,
-                issuer=self._issuer,
-                # The API receives only the ID token, so there is no access token to check ``at_hash`` against.
-                # Keycloak (and most providers) put ``at_hash`` in the ID token, and python-jose refuses such a
-                # token when no access token is supplied.
-                options={"leeway": self._leeway, "require_exp": True, "require_iat": False, "verify_at_hash": False},
-            )
-        except JWTError as exc:
-            raise AuthError(401, f"invalid token ({type(exc).__name__})") from exc
+        # The API receives only the ID token, so there is no access token to check ``at_hash`` against; Keycloak
+        # (and most providers) put ``at_hash`` in the ID token, so it is accepted here unchecked.
+        claims = decode_verified_claims(
+            token, self._jwks, audience=self._audience, issuer=self._issuer, leeway=self._leeway, allow_at_hash=True
+        )
         if self._required_scope and self._required_scope not in str(claims.get("scp", "")).split():
             raise AuthError(401, "token lacks the required scope")
         sub = claims.get("sub")
