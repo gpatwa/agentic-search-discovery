@@ -9,11 +9,11 @@ import json
 import time
 
 import httpx
+import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
-from jose import jwt
 
 from app.config import DiscoverySettings, settings_from_env
 from app.main import create_app
@@ -23,7 +23,7 @@ TID = "11111111-1111-1111-1111-111111111111"
 AUD = "api-client-id"
 ISS = f"https://login.microsoftonline.com/{TID}/v2.0"
 OID = "22222222-2222-2222-2222-222222222222"
-NOW = float(int(time.time()))  # python-jose checks exp/nbf against real time, so tokens are minted relative to it
+NOW = float(int(time.time()))  # PyJWT checks exp/nbf against real time, so tokens are minted relative to it
 
 
 def _b64(data: bytes) -> str:
@@ -160,6 +160,91 @@ def test_malformed_tokens_are_refused(token: str) -> None:
 
 def test_a_token_with_an_unknown_kid_is_refused() -> None:
     _refuses(_verifier(Jwks(KEYS)), Keys("other-kid").token())
+
+
+# ---- claim edge cases (pinned when python-jose was replaced by PyJWT) ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"aud": None},  # python-jose let a token with no aud through; it must name this API
+        {"aud": []},
+        {"aud": ["someone-else", "another"]},
+        {"iss": None},
+        {"nbf": NOW + 3600},  # not yet valid, far beyond the leeway
+        {"iat": "yesterday"},  # iat, when present, must be a number
+        {"sub": 5},  # sub and jti, when present, must be strings
+        {"jti": 5},
+        {"exp": "soon"},
+        {"at_hash": "Zq0xHh9nQ4vR8K2m1wYb2g"},  # an ID token; an API access token carries no at_hash
+    ],
+)
+def test_more_bad_claims_are_refused(over: dict) -> None:
+    _refuses(_verifier(Jwks(KEYS)), KEYS.token(**over))
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"aud": ["someone-else", AUD]},  # a list of audiences that includes this API
+        {"nbf": NOW + 30},  # within the leeway
+        {"nbf": None, "iat": None},  # both optional
+        {"iat": NOW + 600, "nbf": None},  # a future iat alone is not checked (the python-jose rule, kept)
+        {"exp": NOW + 3600.5},  # NumericDate may be fractional
+        {"jti": "abc"},
+    ],
+)
+def test_claim_variants_that_stay_accepted(over: dict) -> None:
+    assert _verifier(Jwks(KEYS)).verify(KEYS.token(**over)).tenant_id == "tenant-01"
+
+
+@pytest.mark.parametrize("alg", ["RS384", "RS512", "PS256"])
+def test_other_rsa_algorithms_are_refused_even_with_the_right_key(alg: str) -> None:
+    claims = {"iss": ISS, "aud": AUD, "tid": TID, "oid": OID, "exp": NOW + 3600}
+    _refuses(_verifier(Jwks(KEYS)), jwt.encode(claims, KEYS.private_pem, alg, headers={"kid": KEYS.kid}))
+
+
+@pytest.mark.parametrize("kid", [None, "", 5])
+def test_a_missing_empty_or_non_string_kid_is_refused(kid: object) -> None:
+    header = {"alg": "RS256", "typ": "JWT"} | ({} if kid is None else {"kid": kid})
+    payload = {"iss": ISS, "aud": AUD, "tid": TID, "oid": OID, "exp": NOW + 3600}
+    signing_input = f"{_b64(json.dumps(header).encode())}.{_b64(json.dumps(payload).encode())}"
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    signature = KEYS.private.sign(signing_input.encode(), padding.PKCS1v15(), hashes.SHA256())
+    _refuses(_verifier(Jwks(KEYS)), f"{signing_input}.{_b64(signature)}")
+
+
+def test_an_unknown_critical_header_is_refused() -> None:
+    claims = {"iss": ISS, "aud": AUD, "tid": TID, "oid": OID, "exp": NOW + 3600}
+    token = jwt.encode(claims, KEYS.private_pem, "RS256", headers={"kid": KEYS.kid, "crit": ["x-ext"], "x-ext": 1})
+    _refuses(_verifier(Jwks(KEYS)), token)
+
+
+def test_an_unusable_published_key_is_a_401_not_a_crash() -> None:
+    broken = Keys("key-1")
+    broken.jwk = {**broken.jwk, "n": "!!not-base64url!!"}
+    _refuses(_verifier(Jwks(broken)), KEYS.token())
+    no_exponent = Keys("key-1")
+    no_exponent.jwk = {k: v for k, v in no_exponent.jwk.items() if k != "e"}
+    _refuses(_verifier(Jwks(no_exponent)), KEYS.token())
+
+
+def test_an_unknown_kid_refreshes_the_keys_once_and_then_finds_a_new_key() -> None:
+    now = [NOW]
+    jwks = Jwks(KEYS)
+    verifier = _verifier(jwks, clock=lambda: now[0])
+    verifier.verify(KEYS.token())
+    assert jwks.fetches == 1
+    rotated = Keys("key-2")
+    jwks.keys = [KEYS, rotated]
+    now[0] += 61  # past the minimum gap between forced refreshes, well inside the cache TTL
+    assert verifier.verify(rotated.token()).tenant_id == "tenant-01"
+    assert jwks.fetches == 2
+    verifier.verify(KEYS.token())  # a known kid within the TTL needs no fetch
+    assert jwks.fetches == 2
 
 
 # ---- key handling -------------------------------------------------------------------------------------------

@@ -16,8 +16,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 import httpx
+import jwt
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from fastapi import Request
-from jose import JWTError, jwt
+from jwt.algorithms import RSAAlgorithm
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +92,55 @@ class JwksCache:
         return key
 
 
+def decode_verified_claims(
+    token: str, jwks: JwksCache, *, audience: str, issuer: str, leeway: int, allow_at_hash: bool
+) -> dict[str, Any]:
+    """Check an RS256 JWT against the issuer's keys and return its claims, or raise ``AuthError``.
+
+    Checks: the header ``alg`` is RS256 and names a ``kid`` (an unknown ``kid`` forces one rate-limited JWKS
+    refresh); the signature; ``iss`` and ``aud`` match (both required); ``exp`` is present and not past, and ``nbf``
+    (if present) is not in the future, each with ``leeway`` seconds of skew; ``iat`` (if present) is a number, with no
+    future check (python-jose's rule, kept when moving to PyJWT); ``sub`` and ``jti`` are strings when present. A token
+    with ``at_hash`` is refused unless ``allow_at_hash``: there is no access token here to compare it with.
+    """
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError as exc:
+        raise AuthError(401, "malformed token") from exc
+    if header.get("alg") not in ALGORITHMS:
+        raise AuthError(401, "unsupported algorithm")
+    kid = header.get("kid")
+    if not isinstance(kid, str) or not kid:
+        raise AuthError(401, "no key id")
+    jwk = jwks.key_for(kid)
+    try:
+        public_key = RSAAlgorithm.from_jwk(jwk)
+    except (jwt.PyJWTError, ValueError, TypeError, KeyError) as exc:
+        raise AuthError(401, "unusable signing key") from exc
+    if isinstance(public_key, RSAPrivateKey):  # a JWKS should never publish ``d``, but only the public half is used
+        public_key = public_key.public_key()
+    try:
+        claims = jwt.decode(
+            token,
+            public_key,
+            algorithms=ALGORITHMS,
+            audience=audience,
+            issuer=issuer,
+            leeway=leeway,
+            options={"require": ["exp", "iss", "aud"], "verify_iat": False},
+        )
+    except jwt.PyJWTError as exc:
+        raise AuthError(401, f"invalid token ({type(exc).__name__})") from exc
+    if "iat" in claims:
+        try:
+            int(claims["iat"])
+        except (TypeError, ValueError) as exc:
+            raise AuthError(401, "invalid token (InvalidIssuedAtError)") from exc
+    if not allow_at_hash and "at_hash" in claims:
+        raise AuthError(401, "invalid token (at_hash without an access token)")
+    return claims
+
+
 class TokenVerifier:
     def __init__(
         self,
@@ -122,27 +173,10 @@ class TokenVerifier:
         )
 
     def verify(self, token: str) -> Identity:
-        try:
-            header = jwt.get_unverified_header(token)
-        except JWTError as exc:
-            raise AuthError(401, "malformed token") from exc
-        if header.get("alg") not in ALGORITHMS:
-            raise AuthError(401, "unsupported algorithm")
-        kid = header.get("kid")
-        if not isinstance(kid, str) or not kid:
-            raise AuthError(401, "no key id")
-        key = self._jwks.key_for(kid)
-        try:
-            claims = jwt.decode(
-                token,
-                key,
-                algorithms=ALGORITHMS,
-                audience=self._audience,
-                issuer=self._issuer,
-                options={"leeway": self._leeway, "require_exp": True, "require_iat": False},
-            )
-        except JWTError as exc:
-            raise AuthError(401, f"invalid token ({type(exc).__name__})") from exc
+        # An Entra access token carries no ``at_hash``; refusing one that does keeps ID tokens out (as before).
+        claims = decode_verified_claims(
+            token, self._jwks, audience=self._audience, issuer=self._issuer, leeway=self._leeway, allow_at_hash=False
+        )
         if claims.get("tid") != self._entra_tenant:
             raise AuthError(401, "wrong directory")
         if self._required_scope and self._required_scope not in str(claims.get("scp", "")).split():

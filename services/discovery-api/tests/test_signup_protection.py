@@ -10,12 +10,12 @@ import sqlite3
 import time
 
 import httpx
+import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from jose import jwt
 
 from app.accounts import AccountExists, SqliteAccountStore
 from app.config import DiscoverySettings, Environment, settings_from_env
@@ -101,7 +101,10 @@ def test_an_id_token_with_an_at_hash_claim_is_accepted() -> None:
 
 @pytest.mark.parametrize(
     "over",
-    [{"iss": "https://evil.test"}, {"aud": "other"}, {"exp": NOW - 3600}, {"exp": None}, {"sub": None}, {"sub": ""}],
+    [
+        {"iss": "https://evil.test"}, {"aud": "other"}, {"exp": NOW - 3600}, {"exp": None}, {"sub": None}, {"sub": ""},
+        {"aud": None}, {"iss": None}, {"nbf": NOW + 3600}, {"sub": 5}, {"iat": "yesterday"},
+    ],
 )
 def test_bad_claims_are_refused(over: dict) -> None:
     _refuses(_verifier(), KEYS.token(**over))

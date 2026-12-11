@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, APIRouter
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -158,11 +158,24 @@ class PublicCorsMiddleware:
         await response(scope, receive, send)
 
 
-def install(app: FastAPI, origin_known: Callable[[str], bool]) -> None:
-    """Handle ``KeyRefused`` and add CORS for the routes marked ``public_key_allowed``. Call after including routers."""
-    app.add_exception_handler(KeyRefused, key_refused_handler)
-    paths = frozenset(
-        route.path for route in app.routes
+def _public_paths(routes: Sequence[object], prefix: str = "") -> set[str]:
+    return {
+        prefix + route.path for route in routes
         if isinstance(route, APIRoute) and getattr(route.endpoint, "public_key_allowed", False)
-    )
-    app.add_middleware(PublicCorsMiddleware, paths=paths, origin_known=origin_known)
+    }
+
+
+def install(
+    app: FastAPI, origin_known: Callable[[str], bool], *, routers: Sequence[APIRouter] = (), prefix: str = ""
+) -> None:
+    """Handle ``KeyRefused`` and add CORS for the routes marked ``public_key_allowed``.
+
+    ``routers`` are the routers included in ``app`` at ``prefix``. They are named here because current FastAPI (0.167)
+    keeps an included router as one entry in ``app.routes`` instead of copying its routes there, so the app's own
+    route list only shows routes added to the app directly.
+    """
+    app.add_exception_handler(KeyRefused, key_refused_handler)
+    paths = _public_paths(app.routes)
+    for router in routers:
+        paths |= _public_paths(router.routes, prefix)
+    app.add_middleware(PublicCorsMiddleware, paths=frozenset(paths), origin_known=origin_known)

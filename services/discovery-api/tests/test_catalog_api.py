@@ -367,7 +367,9 @@ def api() -> TestClient:
     app.include_router(catalog.router)
     rate_limit.install(app)
     public_keys.install(
-        app, origin_known=lambda origin: catalog.store is not None and catalog.store.public_origin_known(origin)
+        app,
+        origin_known=lambda origin: catalog.store is not None and catalog.store.public_origin_known(origin),
+        routers=(catalog.router,),
     )
     return TestClient(app)
 

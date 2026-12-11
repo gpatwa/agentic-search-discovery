@@ -324,34 +324,49 @@ def real_app():
         setattr(catalog, name, value)
 
 
+def _api_routes(app) -> list[tuple[str, APIRoute]]:
+    """Every API route of the app with its full path.
+
+    FastAPI keeps an included router as one entry in ``app.routes``, so the routes come from ``API_ROUTERS`` (what
+    ``create_app`` mounts) plus those on the app itself; the OpenAPI check in the test catches a router left out.
+    """
+    from app.main import API_PREFIX, API_ROUTERS  # noqa: PLC0415
+
+    routes = [(route.path, route) for route in app.routes if isinstance(route, APIRoute)]
+    routes += [(API_PREFIX + route.path, route) for router in API_ROUTERS for route in router.routes if isinstance(route, APIRoute)]
+    return routes
+
+
 def test_every_route_refuses_public_keys_except_search_and_events(real_app) -> None:
     client = TestClient(real_app)
     headers = {"X-API-Key": "dpk_" + "a" * 43}
     seen_public = set()
-    for route in real_app.routes:
-        if not isinstance(route, APIRoute):
-            assert route.path in DOCS_ROUTES, f"unexpected non-API route {route.path}"
-            continue
-        path = route.path
+    routes = _api_routes(real_app)
+    documented = {(method.upper(), path) for path, item in real_app.openapi()["paths"].items() for method in item}
+    enumerated = {(method, full_path) for full_path, route in routes if route.include_in_schema for method in route.methods}
+    assert enumerated == documented  # no mounted router is missing from API_ROUTERS
+    non_api = {r.path for r in real_app.routes if not isinstance(r, APIRoute) and hasattr(r, "path")}
+    assert non_api == DOCS_ROUTES, f"unexpected non-API routes {non_api - DOCS_ROUTES}"
+    for full_path, route in routes:
+        path = full_path
         while "{" in path:
             start, end = path.index("{"), path.index("}")
             path = path[:start] + "x" + path[end + 1:]
         for method in route.methods:
             response = client.request(method, path, headers=headers)
             code = response.json().get("code") if response.headers.get("content-type", "").startswith("application/json") and isinstance(response.json(), dict) else None
-            if (method, route.path) in PUBLIC_ROUTES:
-                assert code != "key_scope", (method, route.path)
-                seen_public.add((method, route.path))
+            if (method, full_path) in PUBLIC_ROUTES:
+                assert code != "key_scope", (method, full_path)
+                seen_public.add((method, full_path))
             else:
-                assert response.status_code == 403 and code == "key_scope", (method, route.path, response.status_code)
+                assert response.status_code == 403 and code == "key_scope", (method, full_path, response.status_code)
     assert seen_public == PUBLIC_ROUTES
     marked = {
-        (method, route.path)
-        for route in real_app.routes if isinstance(route, APIRoute) and getattr(route.endpoint, "public_key_allowed", False)
+        (method, full_path)
+        for full_path, route in routes if getattr(route.endpoint, "public_key_allowed", False)
         for method in route.methods
     }
     assert marked == PUBLIC_ROUTES
-    assert {r.path for r in real_app.routes if not isinstance(r, APIRoute)} == DOCS_ROUTES
 
 
 # ---- store: deletion, migration, settings ---------------------------------------------------------------------

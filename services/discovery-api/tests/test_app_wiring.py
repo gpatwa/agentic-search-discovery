@@ -127,3 +127,21 @@ def test_catalogue_api_is_mounted_but_off_without_a_database(monkeypatch, tmp_pa
     create_app()
     assert catalog.query_log is None
     assert catalog.client is None  # the in-memory backend has no cluster, so catalogue routes still answer 503
+
+
+def test_shutdown_stops_the_rebuild_runner_without_waiting(monkeypatch, tmp_path) -> None:
+    from app.routes import catalog
+
+    for name in ("store", "client", "signup_mode", "signup_verifier", "embedder", "vector_weight", "cjk_vector_weight",
+                 "query_log", "merchandising", "rebuilds", "rebuild_runner", "usage"):
+        monkeypatch.setattr(catalog, name, getattr(catalog, name))
+    monkeypatch.setenv("DISCOVERY_ACCOUNTS_DB", str(tmp_path / "a.db"))
+    app = create_app()
+    runner = catalog.rebuild_runner
+    assert runner is not None
+    calls = []
+    monkeypatch.setattr(runner, "shutdown", lambda **kw: calls.append(kw))
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+        assert calls == []
+    assert calls == [{}]  # the default: cancel queued work, do not wait for a running job

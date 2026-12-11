@@ -12,10 +12,10 @@ import base64
 import time
 
 import httpx
+import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
 
 from app.config import settings_from_env
 from app.security import AuthError, TokenVerifier
