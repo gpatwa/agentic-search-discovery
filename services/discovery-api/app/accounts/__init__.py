@@ -10,9 +10,13 @@ from app.accounts.rebuilds import (
 )
 from app.accounts.store import (
     KEY_PREFIX,
+    PUBLIC_KEY_PREFIX,
     Account,
     AccountExists,
     AccountStore,
+    AuthenticatedKey,
+    KeyInfo,
+    KeyKind,
     NewKey,
     Plan,
     SqliteAccountStore,
@@ -21,7 +25,7 @@ from app.accounts.store import (
 from app.accounts.usage import SqliteUsageStore, UsageSnapshot, UsageStore
 
 __all__ = [
-    "KEY_PREFIX", "Account", "AccountExists", "AccountStore", "JobStatus", "NewKey", "Plan", "RebuildActive",
+    "KEY_PREFIX", "PUBLIC_KEY_PREFIX", "AuthenticatedKey", "KeyInfo", "KeyKind", "Account", "AccountExists", "AccountStore", "JobStatus", "NewKey", "Plan", "RebuildActive",
     "RebuildJob", "RebuildStore", "SqliteAccountStore", "SqliteRebuildStore", "SqliteUsageStore", "UsageSnapshot",
     "UsageStore", "new_holder", "product_index_for",
 ]

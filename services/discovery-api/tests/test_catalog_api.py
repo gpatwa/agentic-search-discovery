@@ -9,7 +9,7 @@ from concurrent.futures import Executor, Future
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from app.accounts import SqliteAccountStore, SqliteRebuildStore
@@ -19,7 +19,7 @@ from app.merchandising import SqliteMerchandisingStore
 from app.opensearch.client import OpenSearchClient
 from app.routes import catalog
 from app.routes.rebuild_runner import RebuildRunner
-from app.security import rate_limit
+from app.security import public_keys, rate_limit
 
 # Words with the same meaning share a dimension, so the fake model finds "couch" for "sofa" with no shared word.
 _CONCEPTS = {"sofa": 0, "couch": 0, "shoes": 1, "sneakers": 1, "running": 2, "chair": 3, "red": 4, "blue": 5}
@@ -363,9 +363,12 @@ def model(cluster, monkeypatch) -> FakeEmbedder:
 
 @pytest.fixture
 def api() -> TestClient:
-    app = FastAPI()
+    app = FastAPI(dependencies=[Depends(public_keys.key_scope)])
     app.include_router(catalog.router)
     rate_limit.install(app)
+    public_keys.install(
+        app, origin_known=lambda origin: catalog.store is not None and catalog.store.public_origin_known(origin)
+    )
     return TestClient(app)
 
 

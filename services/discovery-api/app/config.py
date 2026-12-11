@@ -79,6 +79,8 @@ class DiscoverySettings(BaseModel):
     signup_rate_limit: str = Field(default="5/hour", max_length=64)
     key_create_rate_limit: str = Field(default="20/hour", max_length=64)
     events_rate_limit: str = Field(default="600/minute", max_length=64)
+    public_key_rate_limit: str = Field(default="600/minute", max_length=64)  # per public key
+    public_ip_rate_limit: str = Field(default="60/minute", max_length=64)  # per client IP, public-key requests only
     rate_limit_storage_uri: str = Field(default="memory://", max_length=512)
     # Free-plan limits on the catalogue API (docs/CATALOG_API.md); 0 means unlimited. The usage plan is never capped.
     free_max_products: int = Field(default=0, ge=0, le=1_000_000_000)
@@ -194,7 +196,10 @@ class DiscoverySettings(BaseModel):
             if self.entra_jwks_url and self.environment in {Environment.STAGING, Environment.PRODUCTION}:
                 if not self.entra_jwks_url.startswith("https://"):
                     raise ValueError("staging and production require an https entra_jwks_url")
-        for limit_name in ("signup_rate_limit", "key_create_rate_limit", "events_rate_limit"):
+        for limit_name in (
+            "signup_rate_limit", "key_create_rate_limit", "events_rate_limit", "public_key_rate_limit",
+            "public_ip_rate_limit",
+        ):
             try:
                 parse_rate_limit(getattr(self, limit_name))
             except ValueError:
@@ -290,6 +295,8 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "SIGNUP_RATE_LIMIT": "signup_rate_limit",
         "KEY_CREATE_RATE_LIMIT": "key_create_rate_limit",
         "EVENTS_RATE_LIMIT": "events_rate_limit",
+        "PUBLIC_KEY_RATE_LIMIT": "public_key_rate_limit",
+        "PUBLIC_IP_RATE_LIMIT": "public_ip_rate_limit",
         "RATE_LIMIT_STORAGE_URI": "rate_limit_storage_uri",
         "FREE_MAX_PRODUCTS": "free_max_products",
         "FREE_MAX_SEARCHES_PER_MONTH": "free_max_searches_per_month",

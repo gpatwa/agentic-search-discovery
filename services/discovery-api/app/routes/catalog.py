@@ -33,6 +33,7 @@ from typing import Literal
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
+from slowapi.util import get_remote_address
 
 from app.accounts import (
     Account,
@@ -46,7 +47,7 @@ from app.accounts import (
     new_holder,
 )
 from app.accounts.deletion import AccountBusy, delete_account
-from app.accounts.store import product_index_for
+from app.accounts.store import PUBLIC_KEY_PREFIX, product_index_for
 from app.analytics import EngagementCount, EventInput, QueryCount, QueryLog, SearchEvent
 from app.embedding.azure_openai import EmbeddingError
 from app.ingest import ProductRecord
@@ -66,7 +67,7 @@ from app.opensearch.products import (
 )
 from app.routes.products import OpenSearchProductService, ProductSearchRequest, ProductSearchResponse
 from app.routes.rebuild_runner import Progress, RebuildResult, RebuildRunner
-from app.security import rate_limit
+from app.security import public_keys, rate_limit
 from app.security.auth import AuthError
 from app.security.signup_identity import SignupIdentityVerifier
 
@@ -121,6 +122,24 @@ class KeyResponse(_Model):
     name: str
     api_key: str = Field(description="Shown once. Store it now; it cannot be read back.")
     key_hint: str
+    kind: str = "secret"
+    allowed_origins: tuple[str, ...] = ()
+
+
+class CreateKeyRequest(_Model):
+    kind: Literal["secret", "public"] = "secret"
+    allowed_origins: list[str] | None = None
+
+
+class KeyInfoResponse(_Model):
+    key_hint: str
+    kind: str
+    created_at: datetime
+    allowed_origins: tuple[str, ...]
+
+
+class KeyListResponse(_Model):
+    keys: tuple[KeyInfoResponse, ...]
 
 
 class AccountResponse(_Model):
@@ -192,11 +211,30 @@ def _store() -> AccountStore:
 
 
 def require_account(x_api_key: str | None = Header(default=None)) -> Account:
+    if x_api_key and x_api_key.startswith(PUBLIC_KEY_PREFIX):  # defence in depth; see app.security.public_keys
+        raise public_keys.KeyRefused(403, "key_scope", public_keys.SCOPE_REFUSAL)
     accounts = _store()
     account = accounts.authenticate(x_api_key) if x_api_key else None
     if account is None:
         raise HTTPException(status_code=401, detail="A valid X-API-Key header is required.")
     return account
+
+
+def require_search_account(
+    request: Request, x_api_key: str | None = Header(default=None), origin: str | None = Header(default=None)
+) -> Account:
+    """Secret key: as ``require_account``. Public key: the request's ``Origin`` must be one the key lists, and the
+    per-key and per-IP public limits apply. Only then is the origin recorded for the CORS headers."""
+    if not x_api_key or not x_api_key.startswith(PUBLIC_KEY_PREFIX):
+        return require_account(x_api_key)
+    key = _store().authenticate_key(x_api_key)
+    if key is None or key.kind != "public":
+        raise HTTPException(status_code=401, detail="A valid X-API-Key header is required.")
+    if origin is None or origin not in key.allowed_origins:
+        raise public_keys.KeyRefused(403, "origin_not_allowed", "This public key is not allowed from this origin.")
+    request.state.public_cors_origin = origin  # set before the limit, so a browser can read a 429 and its Retry-After
+    rate_limit.check_public(key.key_hash, get_remote_address(request))
+    return key.account
 
 
 def _client() -> OpenSearchClient:
@@ -313,16 +351,42 @@ def get_account(account: Account = Depends(require_account)) -> AccountResponse:
 def _account_limit_key(request: Request) -> str:
     """Limiter key for key creation: the account, not the key, so a new key cannot start a fresh count. The route's
     auth dependency has already accepted the key; the raw key never enters the counter storage."""
-    account = _store().authenticate(request.headers.get("x-api-key", ""))
-    return f"account:{account.account_id}" if account else rate_limit.account_key(request)
+    key = _store().authenticate_key(request.headers.get("x-api-key", ""))
+    return f"account:{key.account.account_id}" if key else rate_limit.account_key(request)
 
 
 @router.post("/v1/account/keys", response_model=KeyResponse, status_code=201)
 @rate_limit.limit(rate_limit.key_create_limit_value, key_func=_account_limit_key)
-def create_key(request: Request, account: Account = Depends(require_account)) -> KeyResponse:
-    """Add a key, for example before rotating out an old one."""
-    created = _store().create_key(account.account_id)
-    return KeyResponse(account_id=account.account_id, name=account.name, api_key=created.api_key, key_hint=created.key_hint)
+def create_key(
+    request: Request, body: CreateKeyRequest | None = Body(default=None), account: Account = Depends(require_account)
+) -> KeyResponse:
+    """Add a key, for example before rotating out an old one. With ``kind: public`` and ``allowed_origins`` it makes a
+    browser key that can only search and send events."""
+    if body is None or body.kind == "secret":
+        if body is not None and body.allowed_origins is not None:
+            raise HTTPException(status_code=422, detail="allowed_origins is only for public keys")
+        created = _store().create_key(account.account_id)
+    else:
+        try:
+            origins = public_keys.normalize_origins(body.allowed_origins or [])
+            created = _store().create_public_key(account.account_id, origins)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    return KeyResponse(
+        account_id=account.account_id, name=account.name, api_key=created.api_key, key_hint=created.key_hint,
+        kind=created.kind, allowed_origins=created.allowed_origins,
+    )
+
+
+@router.get("/v1/account/keys", response_model=KeyListResponse)
+def list_keys(account: Account = Depends(require_account)) -> KeyListResponse:
+    """The account's active keys (hint, kind, creation time, allowed origins). Never the keys themselves."""
+    return KeyListResponse(keys=tuple(
+        KeyInfoResponse(
+            key_hint=k.key_hint, kind=k.kind, created_at=k.created_at, allowed_origins=k.allowed_origins
+        )
+        for k in _store().list_keys(account.account_id)
+    ))
 
 
 class DeleteAccountRequest(_Model):
@@ -626,8 +690,9 @@ def _product_quota(
 
 
 @router.post("/v1/catalog/search", response_model=ProductSearchResponse)
+@public_keys.public_key_allowed
 def search_catalog(
-    request: ProductSearchRequest, account: Account = Depends(require_account)
+    request: ProductSearchRequest, account: Account = Depends(require_search_account)
 ) -> ProductSearchResponse | JSONResponse:
     refused = _search_quota(account)
     if refused is not None:
@@ -974,9 +1039,10 @@ class EventsResponse(_Model):
 
 
 @router.post("/v1/catalog/events", response_model=EventsResponse)
+@public_keys.public_key_allowed
 @rate_limit.limit(rate_limit.events_limit_value, key_func=_account_limit_key)
 def record_events(
-    request: Request, body: EventsRequest, account: Account = Depends(require_account)
+    request: Request, body: EventsRequest, account: Account = Depends(require_search_account)
 ) -> EventsResponse:
     """Record clicks, add-to-carts and purchases on products a search returned (UBI 1.3.0 events)."""
     log = _log()
