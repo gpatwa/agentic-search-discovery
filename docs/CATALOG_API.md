@@ -534,7 +534,8 @@ product (an update) is allowed at the limit. Delete products to make room.
 
 These are tracked in [BACKLOG.md](BACKLOG.md).
 
-- No identity provider is connected yet, and there is no sign-up page. Per-key search limits do not exist.
+- Sign-up runs locally only: the web app's `/signup` page with Keycloak as the provider ([KEYCLOAK.md](KEYCLOAK.md)).
+  No hosted identity provider is connected. Per-key search limits do not exist.
 - Rebuild jobs and the account lease work across processes on one host only (they share the SQLite file). Several hosts
   need the Postgres store the `AccountStore` and `RebuildStore` protocols allow. A job cannot be cancelled.
 - No index-size or storage quotas, no usage export or billing, and the counters are SQLite (one host).
