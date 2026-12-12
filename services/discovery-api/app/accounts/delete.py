@@ -2,7 +2,7 @@
 
     python -m app.accounts.delete --account-id ID --confirm
 
-Reads settings from the environment like the API (needs DISCOVERY_ACCOUNTS_DB and the OpenSearch backend). Safe to
+Reads settings from the environment like the API (needs DISCOVERY_ACCOUNTS_DB or DISCOVERY_DATABASE_URL, and the OpenSearch backend). Safe to
 repeat: an unknown account still has leftovers removed (orphaned indexes, stray rows). Exit 0 on success, 2 when the
 account is busy or the command is refused, 1 on any other failure.
 """
@@ -30,22 +30,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     from app.accounts.deletion import AccountBusy, delete_account  # noqa: PLC0415
-    from app.accounts.rebuilds import SqliteRebuildStore  # noqa: PLC0415
     from app.config import settings_from_env  # noqa: PLC0415
     from app.opensearch.client import OpenSearchClient, OpenSearchError  # noqa: PLC0415
+    from app.storage.stores import open_storage  # noqa: PLC0415
 
     settings = settings_from_env()
-    if not settings.accounts_db_path or settings.search_backend != "opensearch":
-        print("needs DISCOVERY_ACCOUNTS_DB and DISCOVERY_SEARCH_BACKEND=opensearch, as the API does")
+    if not settings.has_accounts_database or settings.search_backend != "opensearch":
+        print("needs DISCOVERY_ACCOUNTS_DB or DISCOVERY_DATABASE_URL, and DISCOVERY_SEARCH_BACKEND=opensearch, as the API does")
         return 2
+    storage = open_storage(settings)
+    assert storage is not None
     client = OpenSearchClient(
         settings.opensearch_url or "", username=settings.opensearch_username, password=settings.opensearch_password,
         verify_tls=settings.opensearch_verify_tls, timeout=settings.request_timeout_seconds,
     )
-    leases = SqliteRebuildStore(settings.accounts_db_path)
     try:
         report = delete_account(
-            args.account_id, db_path=settings.accounts_db_path, client=client, leases=leases,
+            args.account_id, purge=storage.purge_account, client=client, leases=storage.rebuilds(),
             lease_seconds=settings.rebuild_lease_seconds,
         )
     except AccountBusy as busy:
@@ -55,7 +56,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"deletion failed: {type(exc).__name__}; nothing in the accounts database was changed")
         return 1
     finally:
-        leases.close()
+        storage.close()
         client.close()
     out = asdict(report)
     out["account_row_found"] = report.rows.get("accounts", 0) > 0

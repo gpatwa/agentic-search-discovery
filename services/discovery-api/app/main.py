@@ -7,6 +7,7 @@ OpenSearch and falls back to the in-memory catalog when the cluster is unreachab
 
 from __future__ import annotations
 
+import atexit
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -14,9 +15,6 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI
 
-from app.accounts import SqliteAccountStore, SqliteRebuildStore, SqliteUsageStore
-from app.accounts.deletion import guard_account_tables
-from app.analytics import SqliteQueryLog
 from app.config import settings_from_env
 from app.demo_data import load_demo_catalog
 from app.embedding import HashingEmbedder, create_embedder
@@ -24,7 +22,6 @@ from app.intelligence.adapter import GuardedIntentGenerator
 from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.precompute import PrecomputedQueryUnderstanding, SnapshotError, load_snapshot
 from app.intelligence.telemetry import InstrumentedIntentProvider
-from app.merchandising import SqliteMerchandisingStore
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
@@ -32,6 +29,7 @@ from app.routes import catalog, home, interactions, merchandising, products, sea
 from app.routes.rebuild_runner import RebuildRunner
 from app.security import TokenVerifier, public_keys, rate_limit
 from app.security.signup_identity import SignupIdentityVerifier
+from app.storage.stores import open_storage
 
 API_PREFIX = "/api/discovery"
 # Every router mounted under API_PREFIX (public_keys.install and the route-guard test read this list).
@@ -96,8 +94,12 @@ def create_app() -> FastAPI:
             cjk_vector_weight=settings.hybrid_vector_weight_cjk,
         )
     home.service = home.LocalHomeService(experiences, users)
-    catalog.store = SqliteAccountStore(settings.accounts_db_path) if settings.accounts_db_path else None
-    catalog.accounts_db_path = settings.accounts_db_path or None
+    storage = open_storage(settings)
+    if storage is not None:
+        # At exit, not at shutdown: a rebuild still running then records its result before the process ends.
+        atexit.register(storage.close)
+    catalog.storage = storage
+    catalog.store = storage.accounts() if storage else None
     catalog.signup_mode = settings.signup_mode
     catalog.signup_verifier = (
         SignupIdentityVerifier(
@@ -118,14 +120,14 @@ def create_app() -> FastAPI:
         public_ip=settings.public_ip_rate_limit,
         storage_uri=settings.rate_limit_storage_uri,
     )
-    catalog.merchandising = SqliteMerchandisingStore(settings.accounts_db_path) if settings.accounts_db_path else None
+    catalog.merchandising = storage.merchandising() if storage else None
     catalog.query_log = (
-        SqliteQueryLog(settings.accounts_db_path, retention_days=settings.query_log_retention_days)
-        if settings.accounts_db_path and settings.query_log_enabled
+        storage.query_log(retention_days=settings.query_log_retention_days)
+        if storage and settings.query_log_enabled
         else None
     )
-    if settings.accounts_db_path:
-        catalog.rebuilds = SqliteRebuildStore(settings.accounts_db_path)
+    if storage:
+        catalog.rebuilds = storage.rebuilds()
         # A job whose process died (no heartbeat for three lease periods) can never finish: fail it so the account can retry.
         catalog.rebuilds.fail_stale(3 * settings.rebuild_lease_seconds)
         catalog.rebuild_runner = RebuildRunner(
@@ -135,11 +137,11 @@ def create_app() -> FastAPI:
     else:
         catalog.rebuilds = None
         catalog.rebuild_runner = None
-    catalog.usage = SqliteUsageStore(settings.accounts_db_path) if settings.accounts_db_path else None
+    catalog.usage = storage.usage() if storage else None
     catalog.free_max_products = settings.free_max_products
     catalog.free_max_searches_per_month = settings.free_max_searches_per_month
-    if settings.accounts_db_path:  # after every store has created its tables
-        guard_account_tables(settings.accounts_db_path)
+    if storage:  # after every store has created its tables
+        storage.guard()
     catalog.vector_weight = settings.hybrid_vector_weight
     catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
 

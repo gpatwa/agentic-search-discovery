@@ -18,7 +18,7 @@ from tests.test_catalog_api import (  # noqa: F401 - fixtures
     query_log,
 )
 
-from app.accounts import SqliteAccountStore, SqliteUsageStore, plan
+from app.accounts import SqliteAccountStore, UsageStore, plan
 from app.config import DiscoverySettings, settings_from_env
 from app.routes import catalog
 
@@ -37,8 +37,8 @@ def clock() -> Clock:
 
 
 @pytest.fixture
-def metered(cluster, clock, tmp_path, monkeypatch) -> SqliteUsageStore:  # noqa: F811
-    store = SqliteUsageStore(tmp_path / "accounts.db", clock=clock)
+def metered(cluster, clock, backend, monkeypatch) -> UsageStore:  # noqa: F811
+    store = backend.usage(clock=clock)
     monkeypatch.setattr(catalog, "usage", store)
     return store
 
@@ -154,8 +154,8 @@ def test_counters_split_by_month_and_the_cap_resets(metered, clock, api, monkeyp
     assert api.get("/v1/usage", headers=key).json()["searches"] == 1  # December kept its own count
 
 
-def test_the_store_enforces_the_cap_atomically_in_one_row(tmp_path, clock) -> None:
-    store = SqliteUsageStore(tmp_path / "u.db", clock=clock)
+def test_the_store_enforces_the_cap_atomically_in_one_row(backend, clock) -> None:
+    store = backend.usage(clock=clock)
     assert [store.record_search("a", 2) for _ in range(4)] == [True, True, False, False]
     assert store.get("a").searches == 2
     assert store.record_search("a", 0) and store.get("a").searches == 3  # no limit: always counted
@@ -220,8 +220,8 @@ def test_usage_is_503_when_opensearch_is_down(metered, cluster, api) -> None:
 
 # The operator command -----------------------------------------------------------------------------------------------
 
-def test_the_plan_command_sets_the_plan_and_reports_the_previous_one(metered, api, tmp_path, monkeypatch, capsys) -> None:
-    monkeypatch.setenv("DISCOVERY_ACCOUNTS_DB", str(tmp_path / "accounts.db"))
+def test_the_plan_command_sets_the_plan_and_reports_the_previous_one(metered, api, backend, monkeypatch, capsys) -> None:
+    backend.setenv(monkeypatch)
     account, key = _account(api)
     aid = account["account_id"]
     assert plan.main(["--account-id", aid, "--plan", "usage"]) == 0
@@ -233,10 +233,11 @@ def test_the_plan_command_sets_the_plan_and_reports_the_previous_one(metered, ap
     assert api.get("/v1/usage", headers=key).json()["plan"] == "free"
 
 
-def test_the_plan_command_refuses_unknown_accounts_a_missing_setting_and_bad_plans(tmp_path, monkeypatch, capsys) -> None:
-    monkeypatch.setenv("DISCOVERY_ACCOUNTS_DB", str(tmp_path / "a.db"))
+def test_the_plan_command_refuses_unknown_accounts_a_missing_setting_and_bad_plans(backend, monkeypatch, capsys) -> None:
+    backend.setenv(monkeypatch)
     assert plan.main(["--account-id", "acct-nope", "--plan", "usage"]) == 2
-    monkeypatch.delenv("DISCOVERY_ACCOUNTS_DB")
+    for name in backend.env:
+        monkeypatch.delenv(name)
     assert plan.main(["--account-id", "acct-x", "--plan", "usage"]) == 2
     with pytest.raises(SystemExit):
         plan.main(["--account-id", "acct-x", "--plan", "enterprise"])

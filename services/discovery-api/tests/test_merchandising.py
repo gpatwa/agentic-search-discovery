@@ -13,7 +13,6 @@ from tests.test_catalog_api import FakeEmbedder, _product, _sign_up, cluster  # 
 from app.merchandising import (
     Rule,
     RuleBody,
-    SqliteMerchandisingStore,
     SynonymBody,
     SynonymSet,
     apply_rules,
@@ -134,8 +133,8 @@ def test_pins_fetch_missing_products_skip_unknown_and_respect_priority() -> None
 
 # Store -----------------------------------------------------------------------------------------------------------
 
-def test_store_is_per_account_and_bounded(tmp_path, monkeypatch) -> None:
-    store = SqliteMerchandisingStore(tmp_path / "m.db")
+def test_store_is_per_account_and_bounded(backend, monkeypatch) -> None:
+    store = backend.merchandising()
     body = RuleBody(name="r", condition={"match": "always"}, hide=["P1"])
     rule = store.create_rule("acct-a", body)
     assert store.get_rule("acct-b", rule.rule_id) is None and not store.delete_rule("acct-b", rule.rule_id)

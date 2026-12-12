@@ -2,8 +2,8 @@
 
 Every route except sign-up needs an ``X-API-Key`` header. The account comes from the key, never from the request
 body, and each account reads and writes only its own product index. Sign-up is off unless ``DISCOVERY_SIGNUP_MODE``
-is ``open`` or ``verified``, and the whole API is off unless ``DISCOVERY_ACCOUNTS_DB`` points at a database file and
-the search backend is OpenSearch.
+is ``open`` or ``verified``, and the whole API is off unless ``DISCOVERY_ACCOUNTS_DB`` or ``DISCOVERY_DATABASE_URL``
+is set and the search backend is OpenSearch.
 
 Search is hybrid when an embedding model is configured and hybrid search is on (``DISCOVERY_FEATURE_HYBRID``, which
 defaults on with a model): an account's index is then created with a vector field, each loaded product is embedded,
@@ -14,8 +14,8 @@ Each account picks a vector profile (``accurate``, ``compact`` or ``exact``; see
 account's index name is an alias over a dated concrete index, so changing the profile or the model rebuilds the index
 behind the alias and swaps it atomically. The rebuild is a background job (``app.routes.rebuild_runner``): the request
 answers 202 with the job, search keeps working, and loads and deletes for that account answer 409 until it ends.
-Loads, deletes and rebuilds for one account are ordered in this process by a lock and across processes on one host by
-a lease in the accounts database (``app.accounts.rebuilds``).
+Loads, deletes and rebuilds for one account are ordered in this process by a lock and across processes by a
+lease in the accounts database (``app.accounts.rebuilds``).
 """
 
 from __future__ import annotations
@@ -70,6 +70,7 @@ from app.routes.rebuild_runner import Progress, RebuildResult, RebuildRunner
 from app.security import public_keys, rate_limit
 from app.security.auth import AuthError
 from app.security.signup_identity import SignupIdentityVerifier
+from app.storage.stores import Storage
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ client: OpenSearchClient | None = None
 signup_mode: str = "off"  # off, open or verified (see docs/CATALOG_API.md)
 signup_verifier: SignupIdentityVerifier | None = None
 query_log: QueryLog | None = None
-accounts_db_path: str | None = None  # the SQLite file account deletion purges rows from
+storage: Storage | None = None  # the accounts database; account deletion purges its rows
 rebuilds: RebuildStore | None = None  # rebuild jobs and the account lease; set with the runner
 rebuild_runner: RebuildRunner | None = None
 merchandising: MerchandisingStore | None = None
@@ -253,7 +254,7 @@ def _spec(profile: VectorProfile) -> EmbeddingSpec | None:
 
 def _fresh(index: str) -> None:
     """Drop this process's cached facts about ``index`` if a rebuild finished since they were read, possibly in
-    another API process. One local SQLite read; no OpenSearch call."""
+    another API process. One read of the accounts database; no OpenSearch call."""
     if rebuilds is None:
         return
     swapped = rebuilds.last_swap(index.removeprefix(product_index_for("")))
@@ -407,12 +408,12 @@ def delete_account_route(
     The body must repeat the account ID. Not undoable."""
     if body is None or body.confirm != account.account_id:
         raise HTTPException(status_code=422, detail="confirm must equal the account ID")
-    if rebuilds is None or accounts_db_path is None:
+    if rebuilds is None or storage is None:
         raise HTTPException(status_code=503, detail="Account deletion is not configured.")
     try:
         with _account_locks[account.account_id]:
             report = delete_account(
-                account.account_id, db_path=accounts_db_path, client=_client(), leases=rebuilds,
+                account.account_id, purge=storage.purge_account, client=_client(), leases=rebuilds,
                 lease_seconds=WRITE_LEASE_SECONDS,
             )
     except AccountBusy as busy:

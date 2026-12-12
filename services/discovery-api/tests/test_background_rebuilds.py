@@ -22,7 +22,7 @@ from tests.test_catalog_api import (  # noqa: F401 - fixtures
     model,
 )
 
-from app.accounts import RebuildActive, SqliteRebuildStore
+from app.accounts import RebuildActive, RebuildStore
 from app.config import DiscoverySettings, settings_from_env
 from app.opensearch import products as product_module
 from app.opensearch.client import OpenSearchClient, OpenSearchError
@@ -213,8 +213,8 @@ def test_a_profile_change_is_refused_before_it_is_stored_while_a_rebuild_is_acti
     assert api.get("/v1/account", headers=key).json()["vector_profile"] == "accurate"
 
 
-def test_the_job_store_refuses_a_second_active_job_across_connections(tmp_path) -> None:
-    first, second = SqliteRebuildStore(tmp_path / "a.db"), SqliteRebuildStore(tmp_path / "a.db")
+def test_the_job_store_refuses_a_second_active_job_across_connections(backend) -> None:
+    first, second = backend.rebuilds(), backend.another().rebuilds()
     job = first.create("acct-1", "accurate")
     with pytest.raises(RebuildActive) as refused:
         second.create("acct-1", "exact")
@@ -225,12 +225,12 @@ def test_the_job_store_refuses_a_second_active_job_across_connections(tmp_path) 
     assert second.create("acct-1", "exact").status == "queued"  # a finished job frees the account
 
 
-def test_many_threads_creating_at_once_leave_exactly_one_job(tmp_path) -> None:
-    stores = [SqliteRebuildStore(tmp_path / "a.db") for _ in range(4)]
+def test_many_threads_creating_at_once_leave_exactly_one_job(backend) -> None:
+    stores = [backend.another().rebuilds() for _ in range(4)]
     created: list[str] = []
     refused: list[str] = []
 
-    def attempt(store: SqliteRebuildStore) -> None:
+    def attempt(store: RebuildStore) -> None:
         try:
             created.append(store.create("acct-1", "accurate").job_id)
         except RebuildActive:
@@ -244,9 +244,9 @@ def test_many_threads_creating_at_once_leave_exactly_one_job(tmp_path) -> None:
     assert len(created) == 1 and len(refused) == 11
 
 
-def test_fail_stale_marks_old_running_and_queued_jobs_interrupted(tmp_path) -> None:
+def test_fail_stale_marks_old_running_and_queued_jobs_interrupted(backend) -> None:
     now = [1000.0]
-    store = SqliteRebuildStore(tmp_path / "a.db", clock=lambda: now[0])
+    store = backend.rebuilds(clock=lambda: now[0])
     running = store.create("acct-1", "accurate")
     assert store.mark_running(running.job_id)
     queued = store.create("acct-2", "accurate")
@@ -267,9 +267,9 @@ def test_fail_stale_marks_old_running_and_queued_jobs_interrupted(tmp_path) -> N
     assert store.active("acct-1") is None  # the account can rebuild again
 
 
-def test_an_interrupted_job_cannot_be_resurrected_by_its_worker(tmp_path) -> None:
+def test_an_interrupted_job_cannot_be_resurrected_by_its_worker(backend) -> None:
     now = [1000.0]
-    store = SqliteRebuildStore(tmp_path / "a.db", clock=lambda: now[0])
+    store = backend.rebuilds(clock=lambda: now[0])
     job = store.create("acct-1", "accurate")
     now[0] += 1000
     assert store.fail_stale(100) == 1
@@ -280,10 +280,10 @@ def test_an_interrupted_job_cannot_be_resurrected_by_its_worker(tmp_path) -> Non
 
 # The lease --------------------------------------------------------------------------------------------------------
 
-def test_lease_is_exclusive_expires_and_can_be_taken_over(tmp_path) -> None:
+def test_lease_is_exclusive_expires_and_can_be_taken_over(backend) -> None:
     now = [100.0]
-    first = SqliteRebuildStore(tmp_path / "a.db", clock=lambda: now[0])
-    second = SqliteRebuildStore(tmp_path / "a.db", clock=lambda: now[0])
+    first = backend.rebuilds(clock=lambda: now[0])
+    second = backend.another().rebuilds(clock=lambda: now[0])
     assert first.acquire("acct", "h1", "rebuild", 10)
     assert not second.acquire("acct", "h2", "write", 10)
     assert second.holder_purpose("acct") == "rebuild"
@@ -301,8 +301,8 @@ def test_lease_is_exclusive_expires_and_can_be_taken_over(tmp_path) -> None:
     assert first.holder_purpose("acct") is None and first.acquire("acct", "h1", "rebuild", 10)
 
 
-def test_leases_are_per_account(tmp_path) -> None:
-    store = SqliteRebuildStore(tmp_path / "a.db")
+def test_leases_are_per_account(backend) -> None:
+    store = backend.rebuilds()
     assert store.acquire("a", "h1", "rebuild", 10) and store.acquire("b", "h2", "write", 10)
 
 
@@ -414,8 +414,8 @@ def test_the_request_returns_while_the_job_runs_in_a_worker_thread(cluster, mode
         runner.shutdown(wait_for_jobs=True)
 
 
-def test_a_job_that_raises_is_recorded_as_failed_with_a_bounded_message(tmp_path) -> None:
-    store = SqliteRebuildStore(tmp_path / "a.db")
+def test_a_job_that_raises_is_recorded_as_failed_with_a_bounded_message(backend) -> None:
+    store = backend.rebuilds()
 
     def boom(job, progress):  # type: ignore[no-untyped-def]
         raise RuntimeError("x" * 1000)
@@ -459,9 +459,9 @@ def test_a_rebuild_in_another_process_reaches_this_processs_cache(cluster, model
     assert (shown["index_vector_profile"], shown["reindex_needed"]) == ("exact", False)
 
 
-def test_a_new_rebuild_clears_only_its_own_accounts_dead_job(tmp_path) -> None:
+def test_a_new_rebuild_clears_only_its_own_accounts_dead_job(backend) -> None:
     now = [1000.0]
-    store = SqliteRebuildStore(tmp_path / "a.db", clock=lambda: now[0])
+    store = backend.rebuilds(clock=lambda: now[0])
     dead = store.create("acct-1", "accurate")
     assert store.mark_running(dead.job_id)  # its process died: no heartbeat from here on
     other = store.create("acct-2", "accurate")  # queued just as long, in a process that is only busy

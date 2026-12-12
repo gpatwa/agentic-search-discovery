@@ -2,8 +2,8 @@
 
     python -m app.accounts.plan --account-id ID --plan {free,usage}
 
-Needs only DISCOVERY_ACCOUNTS_DB (no OpenSearch). Prints JSON with the account ID, the new plan and the previous one.
-Exit 0 on success, 2 for an unknown account or when DISCOVERY_ACCOUNTS_DB is not set.
+Needs only DISCOVERY_ACCOUNTS_DB or DISCOVERY_DATABASE_URL (no OpenSearch). Prints JSON with the account ID, the new plan and the previous one.
+Exit 0 on success, 2 for an unknown account or when neither is set.
 """
 
 from __future__ import annotations
@@ -26,22 +26,23 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
 
-    from app.accounts.store import SqliteAccountStore  # noqa: PLC0415
     from app.config import settings_from_env  # noqa: PLC0415
+    from app.storage.stores import open_storage  # noqa: PLC0415
 
     settings = settings_from_env()
-    if not settings.accounts_db_path:
-        print("needs DISCOVERY_ACCOUNTS_DB, as the API does")
+    storage = open_storage(settings)
+    if storage is None:
+        print("needs DISCOVERY_ACCOUNTS_DB or DISCOVERY_DATABASE_URL, as the API does")
         return 2
-    store = SqliteAccountStore(settings.accounts_db_path)
     try:
+        store = storage.accounts()
         before = store.get(args.account_id)
         if before is None:
             print("no such account")
             return 2
         store.set_plan(args.account_id, args.plan)
     finally:
-        store.close()
+        storage.close()
     print(json.dumps({"account_id": args.account_id, "plan": args.plan, "previous_plan": before.plan}, indent=2))
     return 0
 

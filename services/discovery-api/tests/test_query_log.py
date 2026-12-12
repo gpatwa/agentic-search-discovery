@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.analytics import EventInput, SearchEvent, SqliteQueryLog, normalize_query
+from app.analytics import EventInput, QueryLog, SearchEvent, SqliteQueryLog, normalize_query
 
 NOW = datetime.now(timezone.utc)
 SINCE = NOW - timedelta(days=7)
@@ -23,8 +23,8 @@ def _event(query: str, total: int = 3, *, account: str = "acct-a", page: int = 1
 
 
 @pytest.fixture
-def log(tmp_path) -> SqliteQueryLog:
-    return SqliteQueryLog(tmp_path / "q.db")
+def log(backend) -> QueryLog:
+    return backend.query_log()
 
 
 def test_normalisation_groups_case_width_and_spacing() -> None:
@@ -63,26 +63,22 @@ def test_accounts_and_time_windows_are_separate(log) -> None:
     assert log.summary("acct-c", SINCE).searches == 0 and log.summary("acct-c", SINCE).latency_p50_ms is None
 
 
-def test_retention_removes_old_records_on_open_and_on_purge(tmp_path) -> None:
-    path = tmp_path / "q.db"
-    first = SqliteQueryLog(path, retention_days=30)
+def test_retention_removes_old_records_on_open_and_on_purge(backend) -> None:
+    first = backend.query_log(retention_days=30)
     first.record(_event("ancient", when=NOW - timedelta(days=40)))
     first.record(_event("recent", when=NOW - timedelta(days=2)))
-    first.close()
-    reopened = SqliteQueryLog(path, retention_days=30)
+    reopened = backend.another().query_log(retention_days=30)
     assert [row.query for row in reopened.top_queries("acct-a", NOW - timedelta(days=365), 10)] == ["recent"]
     assert reopened.purge(NOW) == 1
     with pytest.raises(ValueError):
-        SqliteQueryLog(path, retention_days=0)
+        backend.query_log(retention_days=0)
 
 
-def test_hit_ids_are_capped(log) -> None:
+def test_hit_ids_are_capped(log, backend) -> None:
     import json
-    import sqlite3
 
     log.record(_event("sofa", hits=tuple(f"P{i}" for i in range(60))))
-    db = sqlite3.connect(log._db.execute("PRAGMA database_list").fetchone()[2])  # type: ignore[attr-defined]
-    (stored,) = db.execute("SELECT query_response_hit_ids FROM query_log").fetchone()
+    ((stored,),) = backend.query("SELECT query_response_hit_ids FROM query_log")
     assert len(json.loads(stored)) == 50
 
 

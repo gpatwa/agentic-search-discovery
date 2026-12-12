@@ -33,6 +33,8 @@ services:
     environment:
       DISCOVERY_HOST: "0.0.0.0"
       DISCOVERY_ACCOUNTS_DB: /data/accounts.db
+      # Set in .env to use your own Postgres instead of the SQLite file (docs/SELF_RUN.md).
+      DISCOVERY_DATABASE_URL: "${DISCOVERY_DATABASE_URL:-}"
       DISCOVERY_SEARCH_BACKEND: opensearch
       DISCOVERY_OPENSEARCH_URL: http://opensearch:9200
       DISCOVERY_SIGNUP_MODE: "${DISCOVERY_SIGNUP_MODE:-verified}"

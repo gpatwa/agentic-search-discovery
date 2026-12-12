@@ -1,7 +1,6 @@
 """Customer accounts and API keys for the self-serve catalogue API.
 
-Stored in SQLite with Python's built-in ``sqlite3``, behind the ``AccountStore`` protocol so a Postgres store can
-replace it later. API keys are random (256 bits) and only their SHA-256 digest is stored: a key is shown once, when
+Stored in SQLite, or in Postgres for several hosts (``app.storage``), behind the ``AccountStore`` protocol. API keys are random (256 bits) and only their SHA-256 digest is stored: a key is shown once, when
 it is created, and cannot be read back. Each account's products live in their own OpenSearch index, named from the
 account ID, so one account can never search or change another's catalogue. Each account also chooses a vector
 profile (``accurate``, ``compact`` or ``exact``), which decides how its product vectors are indexed.
@@ -12,8 +11,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
-import sqlite3
-import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -27,6 +24,7 @@ from app.opensearch.products import (
     VECTOR_PROFILES,
     VectorProfile,
 )
+from app.storage import Session, SqliteDatabase, SqlStore
 
 KEY_PREFIX = "dsk_"  # secret keys: full power, never in a web page
 PUBLIC_KEY_PREFIX = "dpk_"  # public keys: search and events only, from allowed origins (app/security/public_keys.py)
@@ -35,6 +33,7 @@ MAX_KEY_ORIGINS = 20
 Plan = Literal["free", "usage"]
 PLANS: tuple[str, ...] = get_args(Plan)
 DEFAULT_PLAN: Plan = "free"
+# SQLite's schema. Postgres has its own in app/storage/migrations; change both together.
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     account_id TEXT PRIMARY KEY,
@@ -139,28 +138,8 @@ class AccountStore(Protocol):
     def set_plan(self, account_id: str, plan: Plan) -> Account | None: ...
 
 
-class SqliteAccountStore:
-    def __init__(self, path: str | Path) -> None:
-        self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
-        self._db.execute("PRAGMA foreign_keys = ON")
-        self._db.executescript(_SCHEMA)
-        columns = {row[1] for row in self._db.execute("PRAGMA table_info(accounts)")}
-        if "vector_profile" not in columns:  # a database created before vector profiles existed
-            self._db.execute("ALTER TABLE accounts ADD COLUMN vector_profile TEXT NOT NULL DEFAULT 'accurate'")
-        if "owner_subject" not in columns:  # a database created before sign-up protection existed
-            self._db.execute("ALTER TABLE accounts ADD COLUMN owner_subject TEXT")
-        if "plan" not in columns:  # a database created before plans existed
-            self._db.execute("ALTER TABLE accounts ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'")
-        key_columns = {row[1] for row in self._db.execute("PRAGMA table_info(api_keys)")}
-        if "kind" not in key_columns:  # a database created before public keys existed
-            self._db.execute("ALTER TABLE api_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'secret'")
-        self._db.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS accounts_owner ON accounts(owner_subject) WHERE owner_subject IS NOT NULL"
-        )
-        self._lock = threading.Lock()
-
-    def close(self) -> None:
-        self._db.close()
+class SqlAccountStore(SqlStore):
+    """The store's queries, for any ``Database``."""
 
     def create_account(
         self, name: str, vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE, owner_subject: str | None = None
@@ -172,16 +151,15 @@ class SqliteAccountStore:
         account = Account(
             account_id=f"acct-{secrets.token_hex(8)}", name=clean, created_at=_now(), vector_profile=vector_profile
         )
-        with self._lock:
-            try:
-                self._db.execute(
-                    "INSERT INTO accounts (account_id, name, created_at, vector_profile, owner_subject) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (account.account_id, account.name, account.created_at.isoformat(), account.vector_profile,
-                     owner_subject),
-                )
-            except sqlite3.IntegrityError:
-                raise AccountExists("an account already exists for this owner") from None
+        try:
+            self._db.execute(
+                "INSERT INTO accounts (account_id, name, created_at, vector_profile, owner_subject) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (account.account_id, account.name, account.created_at.isoformat(), account.vector_profile,
+                 owner_subject),
+            )
+        except self._db.IntegrityError:
+            raise AccountExists("an account already exists for this owner") from None
         return self.create_key(account.account_id)
 
     def create_key(self, account_id: str) -> NewKey:
@@ -190,11 +168,10 @@ class SqliteAccountStore:
             raise KeyError(account_id)
         api_key = KEY_PREFIX + secrets.token_urlsafe(32)
         hint = api_key[-6:]
-        with self._lock:
-            self._db.execute(
-                "INSERT INTO api_keys (key_hash, account_id, key_hint, created_at) VALUES (?, ?, ?, ?)",
-                (hash_key(api_key), account_id, hint, _now().isoformat()),
-            )
+        self._db.execute(
+            "INSERT INTO api_keys (key_hash, account_id, key_hint, created_at) VALUES (?, ?, ?, ?)",
+            (hash_key(api_key), account_id, hint, _now().isoformat()),
+        )
         return NewKey(account=account, api_key=api_key, key_hint=hint)
 
     def create_public_key(self, account_id: str, allowed_origins: Sequence[str]) -> NewKey:
@@ -207,21 +184,16 @@ class SqliteAccountStore:
         api_key = PUBLIC_KEY_PREFIX + secrets.token_urlsafe(32)
         hint = api_key[-6:]
         digest = hash_key(api_key)
-        with self._lock:
-            self._db.execute("BEGIN")
-            try:
-                self._db.execute(
-                    "INSERT INTO api_keys (key_hash, account_id, key_hint, created_at, kind) VALUES (?, ?, ?, ?, 'public')",
-                    (digest, account_id, hint, _now().isoformat()),
-                )
-                self._db.executemany(
+        with self._db.transaction() as tx:
+            tx.execute(
+                "INSERT INTO api_keys (key_hash, account_id, key_hint, created_at, kind) VALUES (?, ?, ?, ?, 'public')",
+                (digest, account_id, hint, _now().isoformat()),
+            )
+            for origin in origins:
+                tx.execute(
                     "INSERT INTO api_key_origins (key_hash, account_id, origin) VALUES (?, ?, ?)",
-                    [(digest, account_id, origin) for origin in origins],
+                    (digest, account_id, origin),
                 )
-                self._db.execute("COMMIT")
-            except BaseException:
-                self._db.execute("ROLLBACK")
-                raise
         return NewKey(account=account, api_key=api_key, key_hint=hint, kind="public", allowed_origins=origins)
 
     def authenticate_key(self, api_key: str) -> AuthenticatedKey | None:
@@ -234,21 +206,17 @@ class SqliteAccountStore:
         else:
             return None
         digest = hash_key(api_key)
-        with self._lock:
-            row = self._db.execute(
+        with self._db.session() as db:
+            row = db.execute(
                 "SELECT k.key_hash, k.kind, a.account_id, a.name, a.created_at, a.vector_profile, a.plan FROM api_keys k "
                 "JOIN accounts a ON a.account_id = k.account_id WHERE k.key_hash = ? AND k.revoked_at IS NULL",
                 (digest,),
-            ).fetchone()
+            ).first
             if row is None or not hmac.compare_digest(row[0], digest) or row[1] != kind:
                 return None
             origins: tuple[str, ...] = ()
             if kind == "public":
-                origins = tuple(
-                    o[0] for o in self._db.execute(
-                        "SELECT origin FROM api_key_origins WHERE key_hash = ? ORDER BY rowid", (digest,)
-                    )
-                )
+                origins = self._origins(db, digest)
         return AuthenticatedKey(account=_account(row[2:]), kind=kind, key_hash=digest, allowed_origins=origins)
 
     def authenticate(self, api_key: str) -> Account | None:
@@ -256,21 +224,20 @@ class SqliteAccountStore:
         key = self.authenticate_key(api_key)
         return key.account if key is not None and key.kind == "secret" else None
 
+    def _origins(self, db: Session, digest: str) -> tuple[str, ...]:
+        rows = db.execute(
+            f"SELECT origin FROM api_key_origins WHERE key_hash = ? ORDER BY {self._db.row_order}", (digest,)
+        ).rows
+        return tuple(row[0] for row in rows)
+
     def list_keys(self, account_id: str) -> list[KeyInfo]:
-        with self._lock:
-            rows = self._db.execute(
+        with self._db.session() as db:
+            rows = db.execute(
                 "SELECT key_hash, key_hint, kind, created_at FROM api_keys WHERE account_id = ? AND revoked_at IS NULL "
-                "ORDER BY created_at, rowid",
+                f"ORDER BY created_at, {self._db.row_order}",
                 (account_id,),
-            ).fetchall()
-            found = {
-                digest: tuple(
-                    o[0] for o in self._db.execute(
-                        "SELECT origin FROM api_key_origins WHERE key_hash = ? ORDER BY rowid", (digest,)
-                    )
-                )
-                for digest, _, kind, _ in rows if kind == "public"
-            }
+            ).rows
+            found = {digest: self._origins(db, digest) for digest, _, kind, _ in rows if kind == "public"}
         return [
             KeyInfo(
                 key_hint=hint, kind="public" if kind == "public" else "secret",
@@ -280,41 +247,53 @@ class SqliteAccountStore:
         ]
 
     def public_origin_known(self, origin: str) -> bool:
-        with self._lock:
-            row = self._db.execute(
-                "SELECT 1 FROM api_key_origins o JOIN api_keys k ON k.key_hash = o.key_hash "
-                "WHERE o.origin = ? AND k.revoked_at IS NULL AND k.kind = 'public' LIMIT 1",
-                (origin,),
-            ).fetchone()
-        return row is not None
+        return self._db.execute(
+            "SELECT 1 FROM api_key_origins o JOIN api_keys k ON k.key_hash = o.key_hash "
+            "WHERE o.origin = ? AND k.revoked_at IS NULL AND k.kind = 'public' LIMIT 1",
+            (origin,),
+        ).first is not None
 
     def get(self, account_id: str) -> Account | None:
-        with self._lock:
-            row = self._db.execute(
-                "SELECT account_id, name, created_at, vector_profile, plan FROM accounts WHERE account_id = ?", (account_id,)
-            ).fetchone()
+        row = self._db.execute(
+            "SELECT account_id, name, created_at, vector_profile, plan FROM accounts WHERE account_id = ?", (account_id,)
+        ).first
         return None if row is None else _account(row)
 
     def revoke_key(self, account_id: str, key_hint: str) -> bool:
-        with self._lock:
-            cursor = self._db.execute(
-                "UPDATE api_keys SET revoked_at = ? WHERE account_id = ? AND key_hint = ? AND revoked_at IS NULL",
-                (_now().isoformat(), account_id, key_hint),
-            )
-        return cursor.rowcount > 0
+        return self._db.execute(
+            "UPDATE api_keys SET revoked_at = ? WHERE account_id = ? AND key_hint = ? AND revoked_at IS NULL",
+            (_now().isoformat(), account_id, key_hint),
+        ).rowcount > 0
 
     def set_vector_profile(self, account_id: str, vector_profile: VectorProfile) -> Account | None:
         _check_profile(vector_profile)
-        with self._lock:
-            self._db.execute("UPDATE accounts SET vector_profile = ? WHERE account_id = ?", (vector_profile, account_id))
+        self._db.execute("UPDATE accounts SET vector_profile = ? WHERE account_id = ?", (vector_profile, account_id))
         return self.get(account_id)
 
     def set_plan(self, account_id: str, plan: Plan) -> Account | None:
         if plan not in PLANS:
             raise ValueError(f"plan must be one of {', '.join(PLANS)}")
-        with self._lock:
-            self._db.execute("UPDATE accounts SET plan = ? WHERE account_id = ?", (plan, account_id))
+        self._db.execute("UPDATE accounts SET plan = ? WHERE account_id = ?", (plan, account_id))
         return self.get(account_id)
+
+
+class SqliteAccountStore(SqlAccountStore):
+    def __init__(self, path: str | Path) -> None:
+        db = SqliteDatabase(path)
+        db.script(_SCHEMA)
+        columns = db.columns("accounts")
+        if "vector_profile" not in columns:  # a database created before vector profiles existed
+            db.execute("ALTER TABLE accounts ADD COLUMN vector_profile TEXT NOT NULL DEFAULT 'accurate'")
+        if "owner_subject" not in columns:  # a database created before sign-up protection existed
+            db.execute("ALTER TABLE accounts ADD COLUMN owner_subject TEXT")
+        if "plan" not in columns:  # a database created before plans existed
+            db.execute("ALTER TABLE accounts ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'")
+        if "kind" not in db.columns("api_keys"):  # a database created before public keys existed
+            db.execute("ALTER TABLE api_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'secret'")
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS accounts_owner ON accounts(owner_subject) WHERE owner_subject IS NOT NULL"
+        )
+        super().__init__(db, owns_db=True)
 
 
 def _check_profile(vector_profile: str) -> None:

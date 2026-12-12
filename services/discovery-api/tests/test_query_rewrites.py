@@ -14,7 +14,7 @@ from app.analytics import SearchEvent, SqliteQueryLog
 from app.intelligence.adapter import QueryIntentMiss, ScriptedIntentMode, ScriptedQueryUnderstandingProvider
 from app.intelligence.chat_provider import ChatRefused
 from app.intelligence.intent import IntentRewrite, RewriteKind, build_intent
-from app.merchandising import RewriteBody, SqliteMerchandisingStore
+from app.merchandising import RewriteBody
 from app.merchandising import store as store_module
 from app.merchandising.store import DuplicateRewrite, LimitReached
 from app.merchandising.suggest import main as suggest_main
@@ -44,8 +44,8 @@ def test_body_is_normalised_and_must_differ() -> None:
             RewriteBody(**bad)
 
 
-def test_store_crud_isolation_duplicates_and_limit(tmp_path, monkeypatch) -> None:
-    store = SqliteMerchandisingStore(tmp_path / "m.db")
+def test_store_crud_isolation_duplicates_and_limit(backend, monkeypatch) -> None:
+    store = backend.merchandising()
     one = _add(store, status="suggested")
     assert one.rewrite_id.startswith("rw-") and one.status == "suggested" and one.sample_product_ids == ("P1",)
     with pytest.raises(DuplicateRewrite):
@@ -64,8 +64,8 @@ def test_store_crud_isolation_duplicates_and_limit(tmp_path, monkeypatch) -> Non
     assert store.delete_rewrite("a", one.rewrite_id) and store.get_rewrite("a", one.rewrite_id) is None
 
 
-def test_approved_rewrite_prefers_most_products_then_newest(tmp_path) -> None:
-    store = SqliteMerchandisingStore(tmp_path / "m.db")
+def test_approved_rewrite_prefers_most_products_then_newest(backend) -> None:
+    store = backend.merchandising()
     _add(store, rewrite="settee", found=2)
     _add(store, rewrite="sofa", found=5)
     _add(store, rewrite="lounge", found=5)
@@ -180,7 +180,7 @@ def test_without_a_store_there_is_no_fallback(cluster, api, monkeypatch) -> None
 
 # Analytics -------------------------------------------------------------------------------------------------------
 
-def test_rescued_searches_are_logged_with_final_counts(cluster, query_log, api) -> None:  # noqa: F811
+def test_rescued_searches_are_logged_with_final_counts(cluster, query_log, api, backend) -> None:  # noqa: F811
     key = _catalogue(api)
     _rewrite(api, key, "couch", "sofa")
     _search(api, key, "couch")
@@ -189,9 +189,9 @@ def test_rescued_searches_are_logged_with_final_counts(cluster, query_log, api) 
     assert (summary["searches"], summary["zero_result_searches"], summary["rescued_searches"]) == (2, 1, 1)
     zero = api.get("/v1/analytics/zero-result-queries", headers=key).json()["queries"]
     assert [q["query"] for q in zero] == ["zeppelin"]  # the rescued query left the list
-    (row,) = query_log._db.execute(
+    (row,) = backend.query(
         "SELECT user_query, total_matches, result_count, rewritten_query FROM query_log WHERE user_query = 'couch'"
-    ).fetchall()
+    )
     assert row == ("couch", 2, 2, "sofa")
 
 
@@ -250,11 +250,11 @@ def _search_fake(text: str) -> tuple[int, tuple[str, ...]]:
 
 
 @pytest.fixture
-def account_and_store(tmp_path):  # type: ignore[no-untyped-def]
+def account_and_store(backend):  # type: ignore[no-untyped-def]
     class A:
         account_id = "a"
 
-    return A(), SqliteMerchandisingStore(tmp_path / "m.db")
+    return A(), backend.merchandising()
 
 
 def test_suggestions_are_grounded_capped_and_stored_as_suggested(account_and_store) -> None:  # type: ignore[no-untyped-def]

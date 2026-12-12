@@ -5,7 +5,7 @@ searched: the API has no end-user identity, and no IP address or header is store
 Behavior Insights (``query_id``, ``user_query``, ``query_response_hit_ids``) where they overlap, so the log can later be
 exported in that shape. Records older than the retention period are deleted.
 
-SQLite for one API process, behind the ``QueryLog`` protocol so Postgres can replace it, like the account store.
+In SQLite, or in Postgres for several hosts, behind the ``QueryLog`` protocol like the account store.
 Reports count first pages only, so paging through results does not inflate a query's count.
 
 Click and conversion events (``ubi_events``) follow the UBI 1.3.0 event shape, restricted to ``click``,
@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 import threading
 import unicodedata
 import uuid
@@ -30,13 +29,17 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Protocol
 
+from app.storage import Database, Session, SqliteDatabase, SqlStore
+
 MAX_HIT_IDS = 50  # the largest page the search request allows, so every result of a page is stored
 EVENT_ACTIONS = ("click", "add_to_cart", "purchase")
 CLOCK_SKEW = timedelta(minutes=5)
 APPLICATION = "agentic-search-discovery"
+DEFAULT_RETENTION_DAYS = 90
 PURGE_EVERY = 1000  # writes between retention sweeps
 _SPACE = re.compile(r"\s+")
 
+# SQLite's schema. Postgres has its own in app/storage/migrations; change both together.
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS query_log (
     query_id TEXT PRIMARY KEY,
@@ -188,39 +191,35 @@ class QueryLog(Protocol):
     def purge(self, before: datetime) -> int: ...
 
 
-class SqliteQueryLog:
-    def __init__(self, path: str | Path, *, retention_days: int = 90) -> None:
-        if not 1 <= retention_days <= 365:
-            raise ValueError("retention must be 1 to 365 days")
-        self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
-        self._db.execute("PRAGMA journal_mode = WAL")  # searches write while reports read
-        self._db.executescript(_SCHEMA)
-        columns = {row[1] for row in self._db.execute("PRAGMA table_info(query_log)")}
-        if "rewritten_query" not in columns:  # a log created before rewrites existed
-            self._db.execute("ALTER TABLE query_log ADD COLUMN rewritten_query TEXT")
-        if "page_size" not in columns:  # a log created before event positions existed
-            self._db.execute("ALTER TABLE query_log ADD COLUMN page_size INTEGER")
-        self._lock = threading.Lock()
+_ZERO = "COUNT(CASE WHEN total_matches = 0 THEN 1 END)"  # searches that found nothing
+
+
+class SqlQueryLog(SqlStore):
+    """The log's queries, for any ``Database``."""
+
+    def __init__(
+        self, db: Database, *, retention_days: int = DEFAULT_RETENTION_DAYS, owns_db: bool = False
+    ) -> None:
+        _check_retention(retention_days)
+        super().__init__(db, owns_db=owns_db)
+        self._count_lock = threading.Lock()
         self._retention = timedelta(days=retention_days)
         self._writes = 0
         self.purge(datetime.now(timezone.utc) - self._retention)
 
-    def close(self) -> None:
-        self._db.close()
-
     def record(self, event: SearchEvent) -> None:
-        with self._lock:
-            self._db.execute(
-                "INSERT INTO query_log (query_id, account_id, timestamp, user_query, locale, page, total_matches, "
-                "result_count, retrieval, match, query_response_hit_ids, latency_ms, rewritten_query, page_size) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    event.query_id, event.account_id, _iso(event.timestamp), normalize_query(event.user_query),
-                    event.locale, event.page, event.total_matches, event.result_count, event.retrieval, event.match,
-                    json.dumps(list(event.hit_ids[:MAX_HIT_IDS])), round(event.latency_ms, 2), event.rewritten_query,
-                    event.page_size,
-                ),
-            )
+        self._db.execute(
+            "INSERT INTO query_log (query_id, account_id, timestamp, user_query, locale, page, total_matches, "
+            "result_count, retrieval, match, query_response_hit_ids, latency_ms, rewritten_query, page_size) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                event.query_id, event.account_id, _iso(event.timestamp), normalize_query(event.user_query),
+                event.locale, event.page, event.total_matches, event.result_count, event.retrieval, event.match,
+                json.dumps(list(event.hit_ids[:MAX_HIT_IDS])), round(event.latency_ms, 2), event.rewritten_query,
+                event.page_size,
+            ),
+        )
+        with self._count_lock:
             self._writes += 1
             sweep = self._writes % PURGE_EVERY == 0
         if sweep:
@@ -229,24 +228,25 @@ class SqliteQueryLog:
     def summary(self, account_id: str, since: datetime) -> Summary:
         where = "account_id = ? AND timestamp >= ? AND page = 1"
         args = (account_id, _iso(since))
-        with self._lock:
-            searches, unique, zero, keyword, rescued = self._db.execute(
-                f"SELECT COUNT(*), COUNT(DISTINCT user_query), COALESCE(SUM(total_matches = 0), 0), "
-                f"COALESCE(SUM(retrieval = 'lexical'), 0), COALESCE(SUM(rewritten_query IS NOT NULL), 0) FROM query_log WHERE {where}",
+        with self._db.snapshot() as db:
+            ((searches, unique, zero, keyword, rescued),) = db.execute(
+                f"SELECT COUNT(*), COUNT(DISTINCT user_query), {_ZERO}, "
+                "COUNT(CASE WHEN retrieval = 'lexical' THEN 1 END), COUNT(rewritten_query) "
+                f"FROM query_log WHERE {where}",
                 args,
-            ).fetchone()
-            p50 = self._percentile(where, args, searches, 0.50)
-            p95 = self._percentile(where, args, searches, 0.95)
-            clicked = self._searches_with(where, args, "click")
-            carted = self._searches_with(where, args, "add_to_cart")
-            bought = self._searches_with(where, args, "purchase")
-            mean_position = self._db.execute(
-                "SELECT AVG(e.position) FROM ubi_events e JOIN query_log q "
+            ).rows
+            p50 = self._percentile(db, where, args, searches, 0.50)
+            p95 = self._percentile(db, where, args, searches, 0.95)
+            clicked = self._searches_with(db, where, args, "click")
+            carted = self._searches_with(db, where, args, "add_to_cart")
+            bought = self._searches_with(db, where, args, "purchase")
+            ((mean_position,),) = db.execute(
+                "SELECT AVG(CAST(e.position AS DOUBLE PRECISION)) FROM ubi_events e JOIN query_log q "
                 "ON e.query_id = q.query_id AND e.account_id = q.account_id "
                 "WHERE q.account_id = ? AND q.timestamp >= ? AND q.page = 1 AND e.action_name = 'click'",
                 args,
-            ).fetchone()[0]
-            rescued_clicked = self._searches_with(where + " AND rewritten_query IS NOT NULL", args, "click")
+            ).rows
+            rescued_clicked = self._searches_with(db, where + " AND rewritten_query IS NOT NULL", args, "click")
         return Summary(
             searches=searches, unique_queries=unique, zero_result_searches=zero, keyword_only_searches=keyword,
             latency_p50_ms=p50, latency_p95_ms=p95, rescued_searches=rescued, clicked_searches=clicked,
@@ -255,21 +255,24 @@ class SqliteQueryLog:
             rescued_clicked_searches=rescued_clicked,
         )
 
-    def _searches_with(self, where: str, args: tuple[str, str], action: str) -> int:
-        return self._db.execute(
+    def _searches_with(self, db: Session, where: str, args: tuple[str, str], action: str) -> int:
+        ((count,),) = db.execute(
             f"SELECT COUNT(*) FROM query_log WHERE {where} AND EXISTS (SELECT 1 FROM ubi_events e "
             "WHERE e.query_id = query_log.query_id AND e.account_id = query_log.account_id AND e.action_name = ?)",
             (*args, action),
-        ).fetchone()[0]
+        ).rows
+        return count
 
-    def _percentile(self, where: str, args: tuple[str, str], count: int, q: float) -> float | None:
+    def _percentile(
+        self, db: Session, where: str, args: tuple[str, str], count: int, q: float
+    ) -> float | None:
         if count == 0:
             return None
-        row = self._db.execute(
+        ((latency,),) = db.execute(
             f"SELECT latency_ms FROM query_log WHERE {where} ORDER BY latency_ms LIMIT 1 OFFSET ?",
             (*args, min(count - 1, int(q * count))),
-        ).fetchone()
-        return float(row[0])
+        ).rows
+        return float(latency)
 
     def top_queries(self, account_id: str, since: datetime, limit: int) -> list[QueryCount]:
         return self._grouped(account_id, since, limit, zero_only=False)
@@ -278,15 +281,14 @@ class SqliteQueryLog:
         return self._grouped(account_id, since, limit, zero_only=True)
 
     def _grouped(self, account_id: str, since: datetime, limit: int, *, zero_only: bool) -> list[QueryCount]:
-        having = "HAVING SUM(total_matches = 0) > 0" if zero_only else ""
-        order = "SUM(total_matches = 0) DESC," if zero_only else ""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT user_query, COUNT(*), SUM(total_matches = 0), AVG(total_matches), MAX(timestamp) "
-                "FROM query_log WHERE account_id = ? AND timestamp >= ? AND page = 1 "
-                f"GROUP BY user_query {having} ORDER BY {order} COUNT(*) DESC, user_query LIMIT ?",
-                (account_id, _iso(since), limit),
-            ).fetchall()
+        having = f"HAVING {_ZERO} > 0" if zero_only else ""
+        order = f"{_ZERO} DESC," if zero_only else ""
+        rows = self._db.execute(
+            f"SELECT user_query, COUNT(*), {_ZERO}, AVG(CAST(total_matches AS DOUBLE PRECISION)), MAX(timestamp) "
+            "FROM query_log WHERE account_id = ? AND timestamp >= ? AND page = 1 "
+            f"GROUP BY user_query {having} ORDER BY {order} COUNT(*) DESC, user_query LIMIT ?",
+            (account_id, _iso(since), limit),
+        ).rows
         return [
             QueryCount(
                 query=row[0], searches=row[1], zero_result_searches=row[2], average_results=round(row[3], 2),
@@ -299,16 +301,15 @@ class SqliteQueryLog:
         self, account_id: str, since: datetime, limit: int, min_searches: int
     ) -> list[EngagementCount]:
         """Queries that returned results but are rarely clicked, lowest click-through first."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT user_query, COUNT(*) AS searches, "
-                "SUM(EXISTS (SELECT 1 FROM ubi_events e WHERE e.query_id = query_log.query_id "
-                "AND e.account_id = query_log.account_id AND e.action_name = 'click')) AS clicked "
-                "FROM query_log WHERE account_id = ? AND timestamp >= ? AND page = 1 AND total_matches > 0 "
-                "GROUP BY user_query HAVING COUNT(*) >= ? "
-                "ORDER BY CAST(clicked AS REAL) / COUNT(*) ASC, searches DESC, user_query LIMIT ?",
-                (account_id, _iso(since), min_searches, limit),
-            ).fetchall()
+        rows = self._db.execute(
+            "SELECT user_query, searches, clicked FROM (SELECT user_query, COUNT(*) AS searches, "
+            "COUNT(CASE WHEN EXISTS (SELECT 1 FROM ubi_events e WHERE e.query_id = query_log.query_id "
+            "AND e.account_id = query_log.account_id AND e.action_name = 'click') THEN 1 END) AS clicked "
+            "FROM query_log WHERE account_id = ? AND timestamp >= ? AND page = 1 AND total_matches > 0 "
+            "GROUP BY user_query HAVING COUNT(*) >= ?) AS grouped "
+            "ORDER BY CAST(clicked AS DOUBLE PRECISION) / searches, searches DESC, user_query LIMIT ?",
+            (account_id, _iso(since), min_searches, limit),
+        ).rows
         return [
             EngagementCount(
                 query=row[0], searches=row[1], clicked_searches=row[2], click_through_rate=round(row[2] / row[1], 4)
@@ -320,9 +321,9 @@ class SqliteQueryLog:
         accepted = duplicates = 0
         rejected: list[RejectedEvent] = []
         received = _iso(datetime.now(timezone.utc))
-        with self._lock:
+        with self._db.session() as db:
             for index, event in enumerate(events):
-                reason = self._insert_event(account_id, event, received)
+                reason = self._insert_event(db, account_id, event, received)
                 if reason is None:
                     accepted += 1
                 elif reason == "duplicate":
@@ -331,15 +332,15 @@ class SqliteQueryLog:
                     rejected.append(RejectedEvent(index, reason))
         return EventResult(accepted=accepted, duplicates=duplicates, rejected=tuple(rejected))
 
-    def _insert_event(self, account_id: str, event: EventInput, received: str) -> str | None:
+    def _insert_event(self, db: Session, account_id: str, event: EventInput, received: str) -> str | None:
         if event.action_name not in EVENT_ACTIONS:
             return "unsupported_action"
         row = (
-            self._db.execute(
+            db.execute(
                 "SELECT timestamp, page, page_size, query_response_hit_ids FROM query_log "
                 "WHERE query_id = ? AND account_id = ?",
                 (event.query_id, account_id),
-            ).fetchone()
+            ).first
             if event.query_id
             else None
         )
@@ -356,22 +357,21 @@ class SqliteQueryLog:
             return "bad_timestamp"
         index = hits.index(event.object_id)
         position = ((page - 1) * page_size if page_size else 0) + index + 1
-        inserted = self._db.execute(
-            "INSERT OR IGNORE INTO ubi_events (account_id, query_id, action_name, object_id, position, timestamp, "
-            "received_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        inserted = db.execute(
+            "INSERT INTO ubi_events (account_id, query_id, action_name, object_id, position, timestamp, "
+            "received_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             (account_id, event.query_id, event.action_name, event.object_id, position, _iso(moment), received),
         ).rowcount
         return None if inserted else "duplicate"
 
     def export_queries(self, account_id: str, since: datetime, limit: int) -> list[dict]:
         """Searches as UBI 1.3.0 query objects, oldest first (the newest ``limit`` of the window)."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT query_id, user_query, timestamp, query_response_hit_ids, locale, page, page_size, "
-                "total_matches, retrieval, match, rewritten_query FROM query_log "
-                "WHERE account_id = ? AND timestamp >= ? ORDER BY timestamp DESC, query_id DESC LIMIT ?",
-                (account_id, _iso(since), limit),
-            ).fetchall()
+        rows = self._db.execute(
+            "SELECT query_id, user_query, timestamp, query_response_hit_ids, locale, page, page_size, "
+            "total_matches, retrieval, match, rewritten_query FROM query_log "
+            "WHERE account_id = ? AND timestamp >= ? ORDER BY timestamp DESC, query_id DESC LIMIT ?",
+            (account_id, _iso(since), limit),
+        ).rows
         out = []
         for qid, text, when, hits, locale, page, page_size, total, retrieval, match, rewritten in reversed(rows):
             attributes = {
@@ -387,12 +387,11 @@ class SqliteQueryLog:
 
     def export_events(self, account_id: str, since: datetime, limit: int) -> list[dict]:
         """Events as UBI 1.3.0 event objects, oldest first (the newest ``limit`` of the window)."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT action_name, query_id, timestamp, object_id, position FROM ubi_events "
-                "WHERE account_id = ? AND timestamp >= ? ORDER BY timestamp DESC, event_id DESC LIMIT ?",
-                (account_id, _iso(since), limit),
-            ).fetchall()
+        rows = self._db.execute(
+            "SELECT action_name, query_id, timestamp, object_id, position FROM ubi_events "
+            "WHERE account_id = ? AND timestamp >= ? ORDER BY timestamp DESC, event_id DESC LIMIT ?",
+            (account_id, _iso(since), limit),
+        ).rows
         return [
             {
                 "action_name": action, "query_id": qid, "timestamp": when, "application": APPLICATION,
@@ -405,9 +404,27 @@ class SqliteQueryLog:
         ]
 
     def purge(self, before: datetime) -> int:
-        with self._lock:
-            self._db.execute("DELETE FROM ubi_events WHERE timestamp < ?", (_iso(before),))
-            return self._db.execute("DELETE FROM query_log WHERE timestamp < ?", (_iso(before),)).rowcount
+        self._db.execute("DELETE FROM ubi_events WHERE timestamp < ?", (_iso(before),))
+        return self._db.execute("DELETE FROM query_log WHERE timestamp < ?", (_iso(before),)).rowcount
+
+
+class SqliteQueryLog(SqlQueryLog):
+    def __init__(self, path: str | Path, *, retention_days: int = DEFAULT_RETENTION_DAYS) -> None:
+        _check_retention(retention_days)
+        db = SqliteDatabase(path)
+        db.execute("PRAGMA journal_mode = WAL")  # searches write while reports read
+        db.script(_SCHEMA)
+        columns = db.columns("query_log")
+        if "rewritten_query" not in columns:  # a log created before rewrites existed
+            db.execute("ALTER TABLE query_log ADD COLUMN rewritten_query TEXT")
+        if "page_size" not in columns:  # a log created before event positions existed
+            db.execute("ALTER TABLE query_log ADD COLUMN page_size INTEGER")
+        super().__init__(db, retention_days=retention_days, owns_db=True)
+
+
+def _check_retention(days: int) -> None:
+    if not 1 <= days <= 365:
+        raise ValueError("retention must be 1 to 365 days")
 
 
 def _iso(moment: datetime) -> str:
