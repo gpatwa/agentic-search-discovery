@@ -1,7 +1,6 @@
 # Claude Code Handoff: agentic-search-discovery
 
-Updated: 2026-12-11, after PR #88 (public keys and CORS). No open PRs. Supersedes the 2026-12-10 notes; history is
-in `git log`.
+Updated: 2026-12-12, after PR #93 (Postgres store). Supersedes the 2026-12-11 notes; history is in `git log`.
 
 ## Read first
 
@@ -41,8 +40,8 @@ in `git log`.
 
 ## State
 
-- `origin/main` after PR #88. At #88: `pytest` 1025 passed, 8 skipped; `ruff check` clean. CI green on every merged
-  PR. Nothing is deployed.
+- `origin/main` after PR #93. Its author session reported `pytest` 1054 passed without a Postgres URL and 1285 passed
+  with one (Postgres 16 and 17). Nothing is deployed.
 - Catalogue API (the SaaS track), all merged:
 
 | Area | PRs | What exists |
@@ -61,7 +60,7 @@ in `git log`.
 
 - Go-to-market (2026-12-10/11). Owner decisions on 2026-12-11: launch self-run first; test the "OpenSearch teams"
   customer hypothesis first; keep the name and lead with merchandising and analytics; Keycloak for sign-in; local only
-  (no deploy, domain or Azure); pricing model free tier plus usage, no prices set; landing page claims limited to built
+  (no deploy or Azure; hostname chosen, not set up); pricing model free tier plus usage, no prices set; landing page claims limited to built
   features.
 
 | Item | PR | State |
@@ -72,7 +71,10 @@ in `git log`.
 | Landing page at `/welcome/` in the web app, CSP and security headers | #76, #81, #83 | Built-feature claims only; `noindex`; not deployed |
 | Keycloak 26.8.2 locally (`scripts/keycloak/`) | #84 | Owner approved; API no longer checks `at_hash` (it never receives the access token) |
 | Self-run stack (`deploy/self-run/compose.yaml`, `scripts/self_run.sh`) | #87 | Run from clean volumes: up, smoke, browser sign-up, restart keeps data, reset |
-| Postgres store for several hosts (`DISCOVERY_DATABASE_URL`) | this change | SQLite stays the default; tested on 16 and 17, two local API processes; not deployed |
+| Postgres store for several hosts (`DISCOVERY_DATABASE_URL`) | #93 | SQLite stays the default; tested on 16 and 17, two local API processes; not deployed |
+| Web tooling: Vite 8, Vitest 4, package renamed `discovery-web` | #90 | `npm audit` reported 0 findings |
+| API dependencies: FastAPI 0.167, Pydantic 2.14, PyJWT replaces `python-jose` | #91 | Owner accepted the stricter token checks: no `aud` claim means 401 |
+| Public hostname `discovery.koraiq.dev` | #92 | Decision 13; no DNS, hosting or certificate |
 | Agentic search spike and roadmap | #82 | Research only (`docs/research/agentic-search-spike.md`) |
 
 - Data store: SQLite by default, Postgres when `DISCOVERY_DATABASE_URL` is set (`app/storage`,
@@ -112,7 +114,8 @@ in `git log`.
 - A hosted identity provider: Keycloak runs only locally in `start-dev` with an embedded database.
 - The self-run package: one host, http on 127.0.0.1, keyword search only (the local embedding model is not reachable
   from the containers yet), and its backup commands were not run.
-- Several hosts: the rebuild lease and jobs cover processes on one host only.
+- Postgres store: TLS to the database, separate machines, and the full self-run stack on Postgres. Checked only with two
+  API processes on one machine. With SQLite, leases and jobs still cover one host only.
 - Public keys were checked in a local browser only. Accepted risks (documented): the key is visible in the page, the
   origin check stops other websites but not scripts, fake events can skew analytics, abuse can use the account's quota.
 - Chinese: the CJK vector weight comes from Japanese data only.
@@ -146,9 +149,12 @@ in `git log`.
 
 ## Next actions
 
-1. The owner picks the next item. Candidates: the Postgres store (needed for more than one host); an admin console for
-   merchandisers; autocomplete and query suggestions; Redis for rate limits; making the local embedding model work in
-   the self-run stack; the Meilisearch engine interface and benchmark gate.
-2. Still the owner's: prices, hosting and domain, and any public claim beyond built features. Do not decide or publish.
+1. The owner picks the next item. Candidates: MCP tools over merchandising, rewrites and analytics (agentic roadmap,
+   `docs/BACKLOG.md`); an admin console for merchandisers; autocomplete and query suggestions; Redis for rate limits;
+   making the local embedding model work in the self-run stack; the Meilisearch engine interface and benchmark gate.
+   Smaller follow-ups: copy existing SQLite data to Postgres; a rolling restart can fail a rebuild that has been queued
+   for a long time on another host; the LightGBM trainer always falls back to the linear one, because `_fit_lightgbm`
+   passes a list of tuples instead of a numpy array.
+2. Still the owner's: prices, hosting, and any public claim beyond built features. Do not decide or publish.
 3. On hold until the owner says Azure is fixed: compare with `text-embedding-3-small`; re-check the live pilot.
 4. Deferred by the owner: a full-corpus TREC 2023 run.
