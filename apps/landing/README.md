@@ -7,7 +7,8 @@ keeps the notes on what the page may and may not say.
 It is served by the web app on the same origin, at **`/welcome/`** (`/welcome` redirects there), next to the demo at
 `/` and the sign-up page at `/signup`. "Sign up" links to `/signup`; the docs links point to the files on GitHub
 (`blob/main`), because the repository's `docs/` folder is not part of the web image. Nothing is deployed: the owner's
-decision on 2026-12-11 is local only for now, with no domain and no Azure. The page keeps `noindex` until they decide
+decision on 2026-12-11 is local only for now, with no Azure. The chosen hostname is `discovery.koraiq.dev`
+(positioning doc, decision 13), but no DNS or hosting is set up. The page keeps `noindex` until they decide
 otherwise.
 
 ## Preview

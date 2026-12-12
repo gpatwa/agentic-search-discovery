@@ -267,3 +267,8 @@ Decided on 2026-12-11 (2, 4, 5, 6, 10, 11, 12); the rest are open.
     to a cloud and no live customer environment exists.
 12. **Decided 2026-12-11: landing page claims are limited to built features.** The agentic capability stays described
     as a roadmap item, not as a product.
+13. **Decided 2026-12-11: public hostname `discovery.koraiq.dev`** (the owner's domain `koraiq.dev`). Planned layout:
+    the landing page, sign-up and demo on `discovery.koraiq.dev`; the API on `api.discovery.koraiq.dev` once it is
+    hosted separately. Sibling products may use other subdomains of `koraiq.dev`. Nothing is configured: no DNS
+    record, no hosting and no certificate yet, and decision 11 (local only) still holds. `.dev` is on the browsers'
+    HSTS preload list, so every host under it must serve HTTPS from day one.
