@@ -129,9 +129,26 @@ and start it again. OpenSearch snapshots are out of scope here. The recovery pat
 catalogue again from your own source, or to run an index rebuild from the API (see CATALOG_API.md). Copying the
 OpenSearch volume with the stack stopped is possible but is not tested here.
 
+## Use Postgres instead of SQLite
+
+The package does not include Postgres. To use one you run, set this in `deploy/self-run/.env` and run `up`:
+
+```bash
+DISCOVERY_DATABASE_URL=postgresql://discovery:PASSWORD@db.example.com/discovery
+```
+
+Percent-encode special characters in the password. The address must be reachable from inside the API container (a
+server on this machine is `host.docker.internal` with Docker Desktop, not `127.0.0.1`). The API creates its tables when it
+starts. The SQLite file is then ignored, and its accounts are **not** copied: sign up and load the catalogue again. To go
+back, clear the line and run `up`; the SQLite file is still there.
+
+Back up with `pg_dump --schema=discovery` in place of the SQLite commands above. More settings, TLS and several hosts:
+[CATALOG_API.md](CATALOG_API.md#postgres-for-several-hosts).
+
 ## Limits today
 
-- One host and one process. The accounts database is a single SQLite file.
+- One host and one API process, as packaged. The API itself can run on several hosts with Postgres (above), but this
+  package does not set that up.
 - The API runs with the `local` environment settings, over plain http. Staging and production settings need https and
   authentication, which this package does not provide.
 - Every port is bound to `127.0.0.1`. A team can reach it only through a reverse proxy with TLS, which is not part of

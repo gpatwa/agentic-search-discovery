@@ -35,6 +35,8 @@ The bootstrap is safe to re-run (upserts by stable ID). The index is derived dat
 ```bash
 cd services/discovery-api && PYTHONPATH=.:../.. pytest -q
 DISCOVERY_TEST_OPENSEARCH_URL=http://localhost:9200 PYTHONPATH=.:../.. pytest -q tests/test_opensearch_integration.py
+# The store tests run on SQLite; with a Postgres URL they run on Postgres too (each test makes and drops its own schema).
+DISCOVERY_TEST_POSTGRES_URL=postgresql://postgres:PASSWORD@127.0.0.1:5432/postgres PYTHONPATH=.:../.. pytest -q
 ```
 
 The integration tests are skipped unless the URL is set. The rest run against an in-process fake cluster.

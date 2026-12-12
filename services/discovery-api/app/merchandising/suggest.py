@@ -12,6 +12,7 @@ the query text nor the model's reply is printed with them.
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import logging
 import sys
@@ -182,18 +183,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("--days must be 1 to 365, --limit 1 to 1000 and --max-per-query 1 to 8")
         return 2
 
-    from app.accounts import SqliteAccountStore  # noqa: PLC0415
-    from app.analytics import SqliteQueryLog  # noqa: PLC0415
     from app.config import settings_from_env  # noqa: PLC0415
-    from app.merchandising.store import SqliteMerchandisingStore  # noqa: PLC0415
     from app.routes import catalog  # noqa: PLC0415
     from app.routes.products import ProductSearchRequest  # noqa: PLC0415
+    from app.storage.stores import open_storage  # noqa: PLC0415
 
     settings = settings_from_env()
-    if not settings.accounts_db_path or settings.search_backend != "opensearch":
-        print("needs DISCOVERY_ACCOUNTS_DB and DISCOVERY_SEARCH_BACKEND=opensearch, as the API does")
+    if not settings.has_accounts_database or settings.search_backend != "opensearch":
+        print("needs DISCOVERY_ACCOUNTS_DB or DISCOVERY_DATABASE_URL, and DISCOVERY_SEARCH_BACKEND=opensearch, as the API does")
         return 2
-    account = SqliteAccountStore(settings.accounts_db_path).get(args.account_id)
+    storage = open_storage(settings)
+    assert storage is not None
+    atexit.register(storage.close)
+    account = storage.accounts().get(args.account_id)
     if account is None:
         print("no account with that ID")
         return 2
@@ -208,8 +210,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     report = suggest_rewrites(
         account=account,
-        query_log=SqliteQueryLog(settings.accounts_db_path, retention_days=settings.query_log_retention_days),
-        store=SqliteMerchandisingStore(settings.accounts_db_path),
+        query_log=storage.query_log(retention_days=settings.query_log_retention_days),
+        store=storage.merchandising(),
         provider=provider, search=search, days=args.days, limit=args.limit, max_per_query=args.max_per_query,
         provider_label=label,
     )

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 
 import httpx
 import pytest
@@ -21,8 +20,8 @@ from tests.test_catalog_api import (  # noqa: F401 - fixtures
 )
 from tests.test_signup_protection import KEYS, Jwks, _verifier
 
-from app.accounts import SqliteRebuildStore, SqliteUsageStore, delete
-from app.accounts.deletion import account_indexes, account_tables, purge_rows
+from app.accounts import delete
+from app.accounts.deletion import account_indexes
 from app.accounts.store import product_index_for
 from app.merchandising.models import Condition, Pin, RewriteBody, RuleBody, SynonymBody
 from app.opensearch import client as client_module
@@ -41,13 +40,7 @@ def _remove(api: TestClient, key: dict, confirm: str | None, *, body: bool = Tru
     return api.request("DELETE", "/v1/account", headers=key, **({"json": {"confirm": confirm}} if body else {}))
 
 
-def _rows(db_path, account_id: str) -> dict[str, int]:
-    db = sqlite3.connect(db_path)
-    return {t: db.execute(f'SELECT COUNT(*) FROM "{t}" WHERE account_id = ?', (account_id,)).fetchone()[0]
-            for t in account_tables(db)}
-
-
-def _seed(api, key, account, tmp_path) -> None:
+def _seed(api, key, account, backend) -> None:
     """Rows in every table: products (index), rules, synonyms, rewrites, query log, a rebuild job, an extra key."""
     _sofa_catalogue(api, key)
     found = api.post("/v1/catalog/search", headers=key, json={"query": "sofa"})
@@ -71,16 +64,15 @@ def _seed(api, key, account, tmp_path) -> None:
     job = catalog.rebuilds.create(aid, "accurate")
     catalog.rebuilds.finish(job.job_id, ok=True, documents=1)
     assert api.post("/v1/account/keys", headers=key).status_code == 201
-    usage = SqliteUsageStore(tmp_path / "accounts.db")  # a usage counter row for the month
+    usage = backend.usage()  # a usage counter row for the month
     usage.record_search(aid)
     usage.record_events(aid, 2)
-    usage.close()
 
 
-def test_full_delete_removes_indexes_and_every_row_and_nothing_else(cluster, query_log, api, tmp_path) -> None:  # noqa: F811
+def test_full_delete_removes_indexes_and_every_row_and_nothing_else(cluster, query_log, api, backend) -> None:  # noqa: F811
     account, key = _signed_up(api)
     other, other_key = _signed_up(api)
-    _seed(api, key, account, tmp_path)
+    _seed(api, key, account, backend)
     _sofa_catalogue(api, other_key)
     aid = account["account_id"]
     alias = product_index_for(aid)
@@ -88,11 +80,11 @@ def test_full_delete_removes_indexes_and_every_row_and_nothing_else(cluster, que
     cluster.indexes[alias + "-backup"] = {"x": {}}  # not ours to delete
     cluster.indexes[alias + "-123"] = {"x": {}}  # wrong digit count
     cluster.indexes[f"{alias}-{DATED}9"] = {"x": {}}  # 21 digits
-    before = _rows(tmp_path / "accounts.db", aid)
+    before = backend.counts(aid)
     assert before["usage_counters"] == 1
     assert before["accounts"] == 1 and before["api_keys"] == 2 and before["query_log"] >= 1 and before["ubi_events"] == 1
     assert before["rebuild_jobs"] == 1 and before["merch_rules"] + before["synonym_sets"] + before["query_rewrites"] >= 2
-    other_rows = _rows(tmp_path / "accounts.db", other["account_id"])
+    other_rows = backend.counts(other["account_id"])
 
     response = _remove(api, key, aid)
     assert response.status_code == 200, response.text
@@ -100,13 +92,13 @@ def test_full_delete_removes_indexes_and_every_row_and_nothing_else(cluster, que
     assert body["account_id"] == aid and body["deleted_indexes"] == 2
     assert body["deleted_rows"]["accounts"] == 1 and body["deleted_rows"]["api_keys"] == 2
 
-    assert set(_rows(tmp_path / "accounts.db", aid).values()) == {0}
+    assert set(backend.counts(aid).values()) == {0}
     assert alias not in cluster.indexes and f"{alias}-{DATED}" not in cluster.aliases.values()
     assert not [n for n in cluster.indexes if n.startswith(alias) and n not in (
         alias + "-backup", alias + "-123", f"{alias}-{DATED}9"
     )]
     assert {alias + "-backup", alias + "-123", f"{alias}-{DATED}9"} <= set(cluster.indexes)
-    assert _rows(tmp_path / "accounts.db", other["account_id"]) == other_rows
+    assert backend.counts(other["account_id"]) == other_rows
     assert api.post("/v1/catalog/search", headers=other_key, json={"query": "sofa"}).json()["results"]
     for call in (
         lambda: api.get("/v1/account", headers=key),
@@ -117,7 +109,7 @@ def test_full_delete_removes_indexes_and_every_row_and_nothing_else(cluster, que
         assert call().status_code == 401
 
 
-def test_a_legacy_plain_index_is_deleted_too(cluster, api, tmp_path) -> None:  # noqa: F811
+def test_a_legacy_plain_index_is_deleted_too(cluster, api, backend) -> None:  # noqa: F811
     account, key = _signed_up(api)
     alias = product_index_for(account["account_id"])
     cluster.indexes[alias] = {"P1": {"title": "sofa"}}  # from before aliases: the index has the alias's name
@@ -138,7 +130,7 @@ def test_caches_are_dropped(cluster, api) -> None:  # noqa: F811
     assert alias not in catalog._cached_swap and account["account_id"] not in catalog._account_locks
 
 
-def test_confirm_mismatch_or_missing_is_422_and_deletes_nothing(cluster, api, tmp_path) -> None:  # noqa: F811
+def test_confirm_mismatch_or_missing_is_422_and_deletes_nothing(cluster, api, backend) -> None:  # noqa: F811
     account, key = _signed_up(api)
     _sofa_catalogue(api, key)
     for response in (
@@ -147,11 +139,11 @@ def test_confirm_mismatch_or_missing_is_422_and_deletes_nothing(cluster, api, tm
     ):
         assert response.status_code == 422
     assert _remove(api, key, "acct-wrong").json()["detail"] == "confirm must equal the account ID"
-    assert _rows(tmp_path / "accounts.db", account["account_id"])["accounts"] == 1
+    assert backend.counts(account["account_id"])["accounts"] == 1
     assert api.get("/v1/account", headers=key).json()["product_count"] == 3
 
 
-def test_an_active_rebuild_means_409_with_the_job_and_nothing_deleted(cluster, api, tmp_path) -> None:  # noqa: F811
+def test_an_active_rebuild_means_409_with_the_job_and_nothing_deleted(cluster, api, backend) -> None:  # noqa: F811
     account, key = _signed_up(api)
     _sofa_catalogue(api, key)
     job = catalog.rebuilds.create(account["account_id"], "exact")
@@ -162,7 +154,7 @@ def test_an_active_rebuild_means_409_with_the_job_and_nothing_deleted(cluster, a
     assert catalog.rebuilds.holder_purpose(account["account_id"]) is None  # the delete lease was given back
 
 
-def test_a_held_lease_means_409_and_other_holders_are_untouched(cluster, api, tmp_path) -> None:  # noqa: F811
+def test_a_held_lease_means_409_and_other_holders_are_untouched(cluster, api, backend) -> None:  # noqa: F811
     account, key = _signed_up(api)
     _sofa_catalogue(api, key)
     aid = account["account_id"]
@@ -170,7 +162,7 @@ def test_a_held_lease_means_409_and_other_holders_are_untouched(cluster, api, tm
     response = _remove(api, key, aid)
     assert response.status_code == 409 and "X-Rebuild-Job" not in response.headers
     assert catalog.rebuilds.holder_purpose(aid) == "write"
-    assert _rows(tmp_path / "accounts.db", aid)["accounts"] == 1
+    assert backend.counts(aid)["accounts"] == 1
 
 
 def test_writes_get_409_while_a_deletion_holds_the_lease(cluster, api) -> None:  # noqa: F811
@@ -182,19 +174,19 @@ def test_writes_get_409_while_a_deletion_holds_the_lease(cluster, api) -> None: 
     assert api.delete("/v1/catalog/products/P1", headers=key).status_code == 409
 
 
-def test_an_opensearch_failure_is_503_keeps_every_row_and_a_retry_works(cluster, query_log, api, tmp_path) -> None:  # noqa: F811
+def test_an_opensearch_failure_is_503_keeps_every_row_and_a_retry_works(cluster, query_log, api, backend) -> None:  # noqa: F811
     account, key = _signed_up(api)
-    _seed(api, key, account, tmp_path)
+    _seed(api, key, account, backend)
     aid = account["account_id"]
-    before = _rows(tmp_path / "accounts.db", aid)
+    before = backend.counts(aid)
     cluster.fail = True
     assert _remove(api, key, aid).status_code == 503
     cluster.fail = False
-    assert _rows(tmp_path / "accounts.db", aid) == before
+    assert backend.counts(aid) == before
     assert catalog.rebuilds.holder_purpose(aid) is None
     assert api.get("/v1/account", headers=key).status_code == 200
     assert _remove(api, key, aid).status_code == 200
-    assert set(_rows(tmp_path / "accounts.db", aid).values()) == {0}
+    assert set(backend.counts(aid).values()) == {0}
 
 
 def test_a_rebuild_for_a_deleted_account_is_a_no_op(cluster, model, api) -> None:  # noqa: F811
@@ -220,26 +212,21 @@ def test_the_same_sign_in_can_sign_up_again(cluster, api, monkeypatch) -> None: 
 
 # The helpers --------------------------------------------------------------------------------------------------------
 
-def test_account_tables_finds_new_tables_and_purge_is_generic_and_idempotent(tmp_path) -> None:
-    from app.accounts import SqliteAccountStore  # noqa: PLC0415
-
-    path = tmp_path / "a.db"
-    store = SqliteAccountStore(path)
-    created = store.create_account("Acme")
+def test_account_tables_finds_new_tables_and_purge_is_generic_and_idempotent(backend) -> None:
+    created = backend.accounts().create_account("Acme")
     aid = created.account.account_id
-    db = sqlite3.connect(path)
-    db.execute("CREATE TABLE exports (id INTEGER PRIMARY KEY, account_id TEXT NOT NULL, note TEXT)")
-    db.execute("CREATE TABLE unrelated (id INTEGER, owner TEXT)")
-    db.executemany("INSERT INTO exports (account_id, note) VALUES (?, ?)", [(aid, "x"), (aid, "y"), ("acct-other", "z")])
-    db.commit()
-    SqliteUsageStore(path).close()
-    assert {"accounts", "api_keys", "exports", "usage_counters"} <= set(account_tables(db))
-    assert "unrelated" not in account_tables(db)
+    backend.usage()
+    backend.query("CREATE TABLE exports (id INTEGER PRIMARY KEY, account_id TEXT NOT NULL, note TEXT)")
+    backend.query("CREATE TABLE unrelated (id INTEGER, owner TEXT)")
+    for row in ((1, aid, "x"), (2, aid, "y"), (3, "acct-other", "z")):
+        backend.query("INSERT INTO exports (id, account_id, note) VALUES (?, ?, ?)", row)
+    tables = set(backend.counts(aid))
+    assert {"accounts", "api_keys", "exports", "usage_counters"} <= tables and "unrelated" not in tables
 
-    first = purge_rows(path, aid)
+    first = backend.storage.purge_account(aid)
     assert first["exports"] == 2 and first["accounts"] == 1 and first["api_keys"] == 1
-    assert db.execute("SELECT COUNT(*) FROM exports").fetchone()[0] == 1  # the other account's row stays
-    assert set(purge_rows(path, aid).values()) == {0}
+    assert backend.query("SELECT COUNT(*) FROM exports") == [(1,)]  # the other account's row stays
+    assert set(backend.storage.purge_account(aid).values()) == {0}
 
 
 def test_account_indexes_matches_exact_names_only(cluster) -> None:  # noqa: F811
@@ -255,8 +242,8 @@ def test_account_indexes_matches_exact_names_only(cluster) -> None:  # noqa: F81
 # The operator command -----------------------------------------------------------------------------------------------
 
 @pytest.fixture
-def cli_env(cluster, tmp_path, monkeypatch):  # noqa: F811
-    monkeypatch.setenv("DISCOVERY_ACCOUNTS_DB", str(tmp_path / "accounts.db"))
+def cli_env(cluster, backend, monkeypatch):  # noqa: F811
+    backend.setenv(monkeypatch)
     monkeypatch.setenv("DISCOVERY_SEARCH_BACKEND", "opensearch")
     monkeypatch.setenv("DISCOVERY_OPENSEARCH_URL", "http://fake:9200")
     monkeypatch.setattr(
@@ -273,7 +260,7 @@ def test_the_command_refuses_without_confirm(cluster, api, cli_env, capsys) -> N
     assert api.get("/v1/account", headers=key).status_code == 200
 
 
-def test_the_command_deletes_with_confirm_and_is_idempotent(cluster, api, cli_env, capsys, tmp_path) -> None:  # noqa: F811
+def test_the_command_deletes_with_confirm_and_is_idempotent(cluster, api, cli_env, capsys, backend) -> None:  # noqa: F811
     account, key = _signed_up(api)
     _sofa_catalogue(api, key)
     aid = account["account_id"]
@@ -287,10 +274,10 @@ def test_the_command_deletes_with_confirm_and_is_idempotent(cluster, api, cli_en
     assert again["indexes"] == [] and again["account_row_found"] is False
 
 
-def test_the_command_exit_codes_for_busy_and_failure(cluster, api, cli_env, capsys, tmp_path) -> None:  # noqa: F811
+def test_the_command_exit_codes_for_busy_and_failure(cluster, api, cli_env, capsys, backend) -> None:  # noqa: F811
     account, key = _signed_up(api)
     aid = account["account_id"]
-    leases = SqliteRebuildStore(tmp_path / "accounts.db")
+    leases = backend.another().rebuilds()
     assert leases.acquire(aid, "someone", "write", 60)
     assert delete.main(["--account-id", aid, "--confirm"]) == 2
     leases.release(aid, "someone")
@@ -317,7 +304,7 @@ def test_a_write_that_waited_through_a_deletion_does_not_recreate_the_index(clus
     def the_deletion_finishes_meanwhile(seconds: float) -> None:
         catalog.rebuilds.release(aid, "deleter")
         catalog.delete_account(
-            aid, db_path=catalog.accounts_db_path, client=catalog.client, leases=catalog.rebuilds, lease_seconds=60
+            aid, purge=catalog.storage.purge_account, client=catalog.client, leases=catalog.rebuilds, lease_seconds=60
         )
         monkeypatch.setattr(catalog.time, "sleep", real_sleep)
 
@@ -329,13 +316,11 @@ def test_a_write_that_waited_through_a_deletion_does_not_recreate_the_index(clus
     assert catalog.rebuilds.holder_purpose(aid) is None
 
 
-def test_late_inserts_for_a_deleted_account_are_dropped(cluster, query_log, api, tmp_path) -> None:  # noqa: F811
-    from app.accounts.deletion import guard_account_tables
-
+def test_late_inserts_for_a_deleted_account_are_dropped(cluster, query_log, api, backend) -> None:  # noqa: F811
     account, key = _signed_up(api)
     other, other_key = _signed_up(api)
     aid = account["account_id"]
-    guarded = guard_account_tables(tmp_path / "accounts.db")
+    guarded = backend.storage.guard()
     assert {"query_log", "ubi_events", "merch_rules", "synonym_sets", "query_rewrites", "rebuild_jobs"} <= set(guarded)
     assert _remove(api, key, aid).status_code == 200
 
@@ -343,7 +328,7 @@ def test_late_inserts_for_a_deleted_account_are_dropped(cluster, query_log, api,
     catalog.merchandising.create_synonyms(aid, SynonymBody(kind="two_way", terms=("sofa", "couch")))
     with pytest.raises(LookupError):
         catalog.rebuilds.create(aid, "accurate")
-    assert set(_rows(tmp_path / "accounts.db", aid).values()) == {0}
+    assert set(backend.counts(aid).values()) == {0}
 
     catalog.merchandising.create_synonyms(other["account_id"], SynonymBody(kind="two_way", terms=("a", "b")))
-    assert _rows(tmp_path / "accounts.db", other["account_id"])["synonym_sets"] == 1  # live accounts unaffected
+    assert backend.counts(other["account_id"])["synonym_sets"] == 1  # live accounts unaffected

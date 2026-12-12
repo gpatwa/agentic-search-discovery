@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute, APIRouter
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -145,7 +146,8 @@ class PublicCorsMiddleware:
             return False
 
     async def _preflight(self, headers: Headers, origin: str, scope: Scope, receive: Receive, send: Send) -> None:
-        if not self._allowed(headers, origin):
+        # The store may be a database across the network, so do not block the event loop on it.
+        if not await run_in_threadpool(self._allowed, headers, origin):
             response = Response(status_code=403, headers={"Vary": "Origin"})
         else:
             response = Response(status_code=204, headers={

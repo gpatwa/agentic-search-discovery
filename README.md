@@ -18,6 +18,10 @@ Start with the [five-minute quickstart](docs/QUICKSTART.md); the full reference 
 
 To run the whole stack (OpenSearch, API, web app, sign-up) on one machine with Docker Compose, see [docs/SELF_RUN.md](docs/SELF_RUN.md).
 
+Accounts, keys, jobs and logs live in one SQLite file by default. To run the API on several hosts, set
+`DISCOVERY_DATABASE_URL=postgresql://...` and they live in Postgres instead; see
+[docs/CATALOG_API.md](docs/CATALOG_API.md#postgres-for-several-hosts).
+
 ## Where AI fits
 
 - **Search is lexical by default and becomes hybrid once an embeddings model is configured.** With `embedding_provider=local` or `azure_openai`, lexical and vector results are blended by rank fusion (RRF), with the model weighted 3 to 1 because it ranks better than BM25 on every benchmark. With the default model-free hashing embedder, search stays lexical, because hashing scored below BM25 on every benchmark. `DISCOVERY_FEATURE_VECTOR` and `DISCOVERY_FEATURE_HYBRID` override this. No language-model call is made.

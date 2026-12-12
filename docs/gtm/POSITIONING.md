@@ -31,7 +31,7 @@ queries with a model is off (`intent_provider=none`), and offline tests did not 
 - No connected identity provider yet (a sign-up page exists in the web app, `/signup`, merged in PR #75); no per-account quotas or per-key limits.
 - Events come from the customer's server only. Every API key is full power, so browser-side events and search need a
   scoped public key, which is a security-gated backlog item.
-- One host: accounts, jobs and logs live in SQLite behind protocols meant for Postgres later.
+- One host by default (SQLite). Several hosts need the customer's own Postgres; rate limits are still per process.
 
 ## 2. Ideal customer and use cases (hypotheses)
 

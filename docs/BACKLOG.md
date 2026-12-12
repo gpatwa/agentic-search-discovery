@@ -11,14 +11,15 @@ remove it when the pull request that delivers it merges.
     build a sign-up page or flow that obtains the token and calls `POST /v1/accounts`.
   - Edge rate limiting or a WAF in front of the API (Azure API Management or a Front Door rule).
   - Per-key search rate limits.
-- **Background rebuilds, what remains:** jobs and the account lease live in the accounts SQLite file, so they hold
-  across processes on one host only; several hosts need the Postgres store (`RebuildStore` protocol). A queued or
-  running job cannot be cancelled. A failed or interrupted rebuild can leave an unused dated index behind; nothing
+- **Background rebuilds, what remains:** a queued or running job cannot be cancelled. A starting
+  API process fails jobs queued for more than three lease periods even when another live host holds them, so a rolling
+  restart can interrupt a waiting rebuild (queued jobs have no heartbeat). A failed or interrupted rebuild can leave an unused dated index behind; nothing
   deletes it automatically. A failed poll of the OpenSearch task fails the whole job instead of retrying.
 - **Measure `compact` memory:** the k-NN native memory statistic read 0 on OpenSearch 3.10.1, so the memory saving of
   the `compact` profile is unmeasured. See `docs/CATALOG_API.md`.
-- **Postgres account store:** SQLite suits one API process. Several processes or hosts need a Postgres implementation
-  of the `AccountStore` protocol.
+- **Postgres store, follow-ups:** the store exists (see [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md)). Left: a
+  command that copies an existing SQLite file into Postgres; shared rate limits for several hosts (Redis); and
+  passwordless cloud sign-in to the database (for example Entra tokens).
 - **Account deletion, follow-ups:** deletion exists (see CATALOG_API.md). Left: a grace period or undo; removing an
   account's queries from OpenSearch query-insights data and from backups; and a scheduled sweep for orphaned
   `<alias>-<digits>` indexes across all accounts (today only deletion of that account removes its orphans).
@@ -44,8 +45,7 @@ remove it when the pull request that delivers it merges.
   server-issued tokens); bot detection.
 - **Per-account quotas, what remains:** shipped: plans (`free`, `usage`), monthly search and event counters, and
   free-plan limits on products and searches per month, off by default (see CATALOG_API.md, Plans and usage). Request
-  rate per key already exists. Left: index size and storage quotas, a scoped usage export or billing, and Postgres
-  counters for several hosts (the counters live in the accounts SQLite file).
+  rate per key already exists. Left: index size and storage quotas, and a scoped usage export or billing.
 
 ## Agentic roadmap (spike 2026-12-11, see [research/agentic-search-spike.md](research/agentic-search-spike.md))
 

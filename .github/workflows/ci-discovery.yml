@@ -30,6 +30,16 @@ jobs:
   api:
     name: Discovery API Lint & Test
     runs-on: ubuntu-24.04
+    # The store tests run on SQLite and on this Postgres (tests/conftest.py).
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ci-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     defaults:
       run:
         working-directory: services/discovery-api
@@ -56,6 +66,7 @@ jobs:
       - name: Run tests
         env:
           PYTHONPATH: ${{ github.workspace }}/services/discovery-api
+          DISCOVERY_TEST_POSTGRES_URL: postgresql://postgres:ci-test-only@127.0.0.1:5432/postgres
         run: pytest tests/ -v --tb=short
 
   web:

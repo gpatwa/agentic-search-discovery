@@ -8,14 +8,15 @@ concurrent requests cannot pass the cap together. Counters of a deleted account 
 
 from __future__ import annotations
 
-import sqlite3
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
+from app.storage import Database, SqliteDatabase, SqlStore
+
+# SQLite's schema. Postgres has its own in app/storage/migrations; change both together.
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS usage_counters (
     account_id TEXT NOT NULL,
@@ -43,7 +44,7 @@ class UsageStore(Protocol):
     def get(self, account_id: str) -> UsageSnapshot: ...
 
 
-def _utc_now() -> datetime:
+def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
@@ -57,43 +58,43 @@ def _next_month(moment: datetime) -> datetime:
     return datetime(year, month, 1, tzinfo=timezone.utc)
 
 
-class SqliteUsageStore:
-    def __init__(self, path: str | Path, clock: Callable[[], datetime] = _utc_now) -> None:
-        self._clock = clock
-        self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
-        self._db.executescript(_SCHEMA)
-        self._lock = threading.Lock()
+class SqlUsageStore(SqlStore):
+    """The store's queries, for any ``Database``."""
 
-    def close(self) -> None:
-        self._db.close()
+    def __init__(self, db: Database, clock: Callable[[], datetime] = utc_now, *, owns_db: bool = False) -> None:
+        super().__init__(db, owns_db=owns_db)
+        self._clock = clock
 
     def record_search(self, account_id: str, limit: int = 0) -> bool:
         """Count one search. False, with nothing counted, when ``limit`` (0 = none) searches are already counted."""
-        with self._lock:
-            cursor = self._db.execute(
-                "INSERT INTO usage_counters (account_id, month, searches, events) VALUES (:account, :month, 1, 0) "
-                "ON CONFLICT(account_id, month) DO UPDATE SET searches = searches + 1 "
-                "WHERE :limit = 0 OR searches < :limit",
-                {"account": account_id, "month": _month(self._clock()), "limit": limit},
-            )
-        return cursor.rowcount > 0
+        return self._db.execute(
+            "INSERT INTO usage_counters (account_id, month, searches, events) VALUES (?, ?, 1, 0) "
+            "ON CONFLICT(account_id, month) DO UPDATE SET searches = usage_counters.searches + 1 "
+            "WHERE ? = 0 OR usage_counters.searches < ?",
+            (account_id, _month(self._clock()), limit, limit),
+        ).rowcount > 0
 
     def record_events(self, account_id: str, count: int) -> None:
         if count <= 0:
             return
-        with self._lock:
-            self._db.execute(
-                "INSERT INTO usage_counters (account_id, month, searches, events) VALUES (:account, :month, 0, :count) "
-                "ON CONFLICT(account_id, month) DO UPDATE SET events = events + :count",
-                {"account": account_id, "month": _month(self._clock()), "count": count},
-            )
+        self._db.execute(
+            "INSERT INTO usage_counters (account_id, month, searches, events) VALUES (?, ?, 0, ?) "
+            "ON CONFLICT(account_id, month) DO UPDATE SET events = usage_counters.events + excluded.events",
+            (account_id, _month(self._clock()), count),
+        )
 
     def get(self, account_id: str) -> UsageSnapshot:
         now = self._clock()
         month = _month(now)
-        with self._lock:
-            row = self._db.execute(
-                "SELECT searches, events FROM usage_counters WHERE account_id = ? AND month = ?", (account_id, month)
-            ).fetchone()
+        row = self._db.execute(
+            "SELECT searches, events FROM usage_counters WHERE account_id = ? AND month = ?", (account_id, month)
+        ).first
         searches, events = row if row else (0, 0)
         return UsageSnapshot(month=month, searches=searches, events=events, resets_at=_next_month(now))
+
+
+class SqliteUsageStore(SqlUsageStore):
+    def __init__(self, path: str | Path, clock: Callable[[], datetime] = utc_now) -> None:
+        db = SqliteDatabase(path)
+        db.script(_SCHEMA)
+        super().__init__(db, clock, owns_db=True)

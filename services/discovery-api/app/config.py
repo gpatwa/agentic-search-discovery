@@ -38,10 +38,31 @@ class FeatureFlags(BaseModel):
         return self
 
 
+def _check_database_url(url: str, environment: Environment) -> None:
+    """Messages never quote the URL: it may hold a password."""
+    if not url.startswith(("postgresql://", "postgres://")):
+        raise ValueError("database_url must start with postgresql://")
+    import psycopg  # noqa: PLC0415 - SQLite installs do not load the driver
+    from psycopg.conninfo import conninfo_to_dict  # noqa: PLC0415
+
+    try:
+        options = conninfo_to_dict(url)
+    except psycopg.Error:
+        raise ValueError("database_url is not a valid Postgres URL") from None
+    if str(options.get("host", "")).startswith("/"):
+        return  # a Unix socket on this machine
+    verified = {"verify-ca", "verify-full"}
+    if environment is Environment.PRODUCTION and options.get("sslmode") not in verified:
+        raise ValueError("production requires sslmode=verify-ca or verify-full in database_url")
+    if environment is Environment.STAGING and options.get("sslmode") not in verified | {"require"}:
+        raise ValueError("staging requires sslmode=require or stronger in database_url")
+
+
 class DiscoverySettings(BaseModel):
     """Runtime settings that are safe to construct without external services."""
 
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    # A validation error must not print the settings: they hold passwords.
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 
     environment: Environment = Environment.LOCAL
     profile: str = Field(default="local", min_length=1, max_length=32)
@@ -68,8 +89,11 @@ class DiscoverySettings(BaseModel):
     # The same weight for queries with kana or CJK characters. With bigram BM25 on ESCI ja, both held-out halves chose
     # 2, and 3 trailed equal fusion on short queries. Chinese shares the tokenizer but was not benchmarked.
     hybrid_vector_weight_cjk: float = Field(default=2.0, ge=0.0, le=100.0, allow_inf_nan=False)
-    # Self-serve catalogue API (app/routes/catalog.py): off unless a database file is set. Sign-up is a separate switch.
-    accounts_db_path: str | None = Field(default=None, max_length=1024)
+    # Self-serve catalogue API (app/routes/catalog.py): off unless a database is set. Sign-up is a separate switch.
+    accounts_db_path: str | None = Field(default=None, max_length=1024)  # SQLite, for one host
+    database_url: str | None = Field(default=None, max_length=2048, repr=False)  # Postgres, for several; wins if set
+    database_schema: str = Field(default="discovery", pattern=r"^[a-z_][a-z0-9_]{0,62}$")
+    database_pool_size: int = Field(default=10, ge=1, le=100)
     signup_mode: Literal["off", "open", "verified"] = "off"
     signup_oidc_issuer: str | None = Field(default=None, max_length=512)
     signup_oidc_audience: str | None = Field(default=None, max_length=255)
@@ -155,6 +179,8 @@ class DiscoverySettings(BaseModel):
                     raise ValueError("staging and production require opensearch credentials")
                 if not self.opensearch_verify_tls and self.environment is Environment.PRODUCTION:
                     raise ValueError("production requires TLS verification for opensearch")
+        if self.database_url:
+            _check_database_url(self.database_url, self.environment)
         if self.embedding_provider == "local":
             if self.no_model:
                 raise ValueError("embedding_provider=local is a model call and requires no_model=False")
@@ -237,10 +263,15 @@ class DiscoverySettings(BaseModel):
                 )
         return self
 
+    @property
+    def has_accounts_database(self) -> bool:
+        return bool(self.database_url or self.accounts_db_path)
+
     def redacted_dump(self) -> dict[str, Any]:
         """Return the serializable configuration without secret material."""
 
-        dump = self.model_dump(mode="json", exclude={"opensearch_password", "azure_openai_api_key"})
+        dump = self.model_dump(mode="json", exclude={"opensearch_password", "azure_openai_api_key", "database_url"})
+        dump["database_url_set"] = bool(self.database_url)
         dump["opensearch_password_set"] = bool(self.opensearch_password)
         dump["azure_openai_credential_set"] = bool(self.azure_openai_api_key)
         return dump
@@ -286,6 +317,9 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "HYBRID_VECTOR_WEIGHT_CJK": "hybrid_vector_weight_cjk",
         "CANDIDATE_CAP": "candidate_cap",
         "ACCOUNTS_DB": "accounts_db_path",
+        "DATABASE_URL": "database_url",
+        "DATABASE_SCHEMA": "database_schema",
+        "DATABASE_POOL_SIZE": "database_pool_size",
         "SIGNUP_MODE": "signup_mode",
         "SIGNUP_OIDC_ISSUER": "signup_oidc_issuer",
         "SIGNUP_OIDC_AUDIENCE": "signup_oidc_audience",
@@ -342,7 +376,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
     int_fields = {
         "port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts",
         "query_log_retention_days", "rebuild_workers", "rebuild_lease_seconds", "free_max_products",
-        "free_max_searches_per_month",
+        "free_max_searches_per_month", "database_pool_size",
     }
     float_fields = {"request_timeout_seconds", "hybrid_vector_weight", "hybrid_vector_weight_cjk"}
     for suffix, field_name in names.items():

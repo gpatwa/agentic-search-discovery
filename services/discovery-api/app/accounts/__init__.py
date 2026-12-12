@@ -1,4 +1,4 @@
-"""Self-serve customer accounts and API keys (SQLite now; the store is a protocol so Postgres can replace it)."""
+"""Self-serve customer accounts and API keys (SQLite, or Postgres for several hosts)."""
 
 from app.accounts.rebuilds import (
     JobStatus,

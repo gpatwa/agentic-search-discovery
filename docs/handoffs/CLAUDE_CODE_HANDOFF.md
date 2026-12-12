@@ -72,10 +72,11 @@ in `git log`.
 | Landing page at `/welcome/` in the web app, CSP and security headers | #76, #81, #83 | Built-feature claims only; `noindex`; not deployed |
 | Keycloak 26.8.2 locally (`scripts/keycloak/`) | #84 | Owner approved; API no longer checks `at_hash` (it never receives the access token) |
 | Self-run stack (`deploy/self-run/compose.yaml`, `scripts/self_run.sh`) | #87 | Run from clean volumes: up, smoke, browser sign-up, restart keeps data, reset |
+| Postgres store for several hosts (`DISCOVERY_DATABASE_URL`) | this change | SQLite stays the default; tested on 16 and 17, two local API processes; not deployed |
 | Agentic search spike and roadmap | #82 | Research only (`docs/research/agentic-search-spike.md`) |
 
-- Data store: SQLite now, behind protocols (`AccountStore`, `RebuildStore`, `QueryLog`, `MerchandisingStore`) so
-  Postgres can replace it.
+- Data store: SQLite by default, Postgres when `DISCOVERY_DATABASE_URL` is set (`app/storage`,
+  `docs/POSTGRES_STORE_DESIGN.md`). Store tests run on both with `DISCOVERY_TEST_POSTGRES_URL`.
 - Local development uses OpenSearch 3.10.1. The pilot VM's cloud-init still pins 2.15.0 (Azure on hold).
 - Deployed pilot: last known images `d95a10d` (2026-11-11). Not re-checked; none of the work since is deployed.
 

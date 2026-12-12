@@ -19,7 +19,7 @@ from tests.test_catalog_api import (  # noqa: F401 - fixtures
     query_log,
 )
 
-from app.accounts import SqliteAccountStore, SqliteUsageStore
+from app.accounts import SqliteAccountStore
 from app.config import DiscoverySettings, settings_from_env
 from app.main import create_app
 from app.routes import catalog
@@ -293,8 +293,8 @@ def test_public_limit_storage_holds_no_raw_key(cluster, api) -> None:
 
 # ---- quota ----------------------------------------------------------------------------------------------------
 
-def test_public_searches_count_toward_the_monthly_quota(cluster, api, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(catalog, "usage", SqliteUsageStore(tmp_path / "accounts.db"))
+def test_public_searches_count_toward_the_monthly_quota(cluster, api, backend, monkeypatch) -> None:
+    monkeypatch.setattr(catalog, "usage", backend.usage())
     monkeypatch.setattr(catalog, "free_max_searches_per_month", 2)
     secret = _secret(api)
     key = _public(api, secret)["api_key"]
@@ -316,7 +316,7 @@ def real_app():
     saved = {
         name: getattr(catalog, name)
         for name in ("store", "client", "embedder", "signup_mode", "usage", "rebuilds", "rebuild_runner",
-                     "merchandising", "query_log", "accounts_db_path", "signup_verifier")
+                     "merchandising", "query_log", "storage", "signup_verifier")
     }
     application = create_app()
     yield application
@@ -371,24 +371,19 @@ def test_every_route_refuses_public_keys_except_search_and_events(real_app) -> N
 
 # ---- store: deletion, migration, settings ---------------------------------------------------------------------
 
-def test_account_deletion_removes_origin_rows(tmp_path) -> None:
-    from app.accounts.deletion import account_tables, purge_rows  # noqa: PLC0415
-
-    path = tmp_path / "a.db"
-    store = SqliteAccountStore(path)
+def test_account_deletion_removes_origin_rows(backend) -> None:
+    store = backend.accounts()
     created = store.create_account("Acme")
     other = store.create_account("Other")
     store.create_public_key(created.account.account_id, [SHOP])
     store.create_public_key(other.account.account_id, [SHOP])
-    db = sqlite3.connect(path)
-    assert "api_key_origins" in account_tables(db)
-    purge_rows(path, created.account.account_id)
-    rows = db.execute("SELECT account_id FROM api_key_origins").fetchall()
-    assert rows == [(other.account.account_id,)]
+    assert backend.counts(created.account.account_id)["api_key_origins"] == 1
+    backend.storage.purge_account(created.account.account_id)
+    assert backend.query("SELECT account_id FROM api_key_origins") == [(other.account.account_id,)]
 
 
-def test_store_rejects_bad_origin_counts_and_matches_kind_to_prefix(tmp_path) -> None:
-    store = SqliteAccountStore(tmp_path / "a.db")
+def test_store_rejects_bad_origin_counts_and_matches_kind_to_prefix(backend) -> None:
+    store = backend.accounts()
     created = store.create_account("Acme")
     account_id = created.account.account_id
     for bad in ([], [f"https://s{i}.example.com" for i in range(21)]):
@@ -402,9 +397,7 @@ def test_store_rejects_bad_origin_counts_and_matches_kind_to_prefix(tmp_path) ->
     assert secret is not None and secret.kind == "secret" and secret.allowed_origins == ()
     assert store.public_origin_known(SHOP) is True and store.public_origin_known("https://x.example.com") is False
     # A stored kind that disagrees with the prefix does not authenticate.
-    db = sqlite3.connect(tmp_path / "a.db")
-    db.execute("UPDATE api_keys SET kind = 'secret' WHERE key_hint = ?", (public.key_hint,))
-    db.commit()
+    backend.query("UPDATE api_keys SET kind = 'secret' WHERE key_hint = ?", (public.key_hint,))
     assert store.authenticate_key(public.api_key) is None
 
 

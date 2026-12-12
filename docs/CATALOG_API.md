@@ -9,7 +9,10 @@ searches them, tunes results with merchandising and reads search analytics. Code
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `DISCOVERY_ACCOUNTS_DB` | unset (API off) | Path of the SQLite file that holds accounts and API keys |
+| `DISCOVERY_ACCOUNTS_DB` | unset (API off) | Path of the SQLite file that holds accounts, keys, jobs and logs. One host |
+| `DISCOVERY_DATABASE_URL` | unset | `postgresql://...`: keep the same data in Postgres instead, for several hosts (below). Wins over `DISCOVERY_ACCOUNTS_DB` |
+| `DISCOVERY_DATABASE_SCHEMA` | `discovery` | The Postgres schema that holds the tables; created if missing |
+| `DISCOVERY_DATABASE_POOL_SIZE` | `10` | Most Postgres connections per API process (1 to 100) |
 | `DISCOVERY_SIGNUP_MODE` | `off` | `off` (route answers 404), `open` (anyone; local use only) or `verified` (needs a sign-in token) |
 | `DISCOVERY_SIGNUP_OIDC_ISSUER`, `_AUDIENCE`, `_JWKS_URL` | unset | The identity provider's issuer, the audience of its tokens and its signing-key URL. All three are required for `verified` |
 | `DISCOVERY_SIGNUP_OIDC_REQUIRED_SCOPE` | unset | If set, the token's `scp` claim must include it |
@@ -25,6 +28,30 @@ searches them, tunes results with merchandising and reads search analytics. Code
 | `DISCOVERY_QUERY_LOG_RETENTION_DAYS` | `90` | Log records older than this are deleted (1 to 365) |
 | `DISCOVERY_REBUILD_WORKERS` | `1` | Background rebuild threads per API process (1 to 8) |
 | `DISCOVERY_REBUILD_LEASE_SECONDS` | `60` | How long a rebuild's hold on its account lasts without renewal (15 to 3600). A running rebuild renews it every third of this |
+
+## Postgres for several hosts
+
+SQLite suits one host. To run the API on several, point every host at the same Postgres (tested on 16 and 17):
+
+```bash
+export DISCOVERY_DATABASE_URL='postgresql://discovery@db.example.com/discovery?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem'
+```
+
+- **Password:** put it in the URL, or keep it out of the URL with libpq's `PGPASSWORD` or `PGPASSFILE`. The API never logs the URL.
+- **TLS:** staging refuses to start without `sslmode=require` or stronger, production without `verify-ca` or
+  `verify-full`. A Unix socket (`?host=/path`) is exempt.
+- **Tables** are created and upgraded when the API starts; hosts starting together do it once. If the API's role may
+  not create tables, run `python -m app.storage.migrate` first with a role that may, then grant the API's role `USAGE`
+  on the schema and `SELECT, INSERT, UPDATE, DELETE` on its tables.
+- **Use a schema for this service only.** Account deletion removes rows from every table in the schema that has an
+  `account_id` column.
+- **PgBouncer** must use session pooling. Allow `DISCOVERY_DATABASE_POOL_SIZE` connections per API process.
+- **Rate limits** are counted per process unless `DISCOVERY_RATE_LIMIT_STORAGE_URI` is shared (see Sign-up protection).
+- **Existing SQLite data is not copied.** Switching starts with an empty database: accounts sign up again and load
+  their catalogues again.
+
+The operator commands (`app.accounts.delete`, `app.accounts.plan`, `app.merchandising.suggest`) read the same settings.
+Design and reasons: [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md).
 
 ## Routes (under `/api/discovery`)
 
@@ -225,7 +252,7 @@ so retry it after the job ends. A failed job leaves the old index serving and `r
 **Loads and deletes during a rebuild.** Copying does not carry over writes made to the old index meanwhile, so the
 account is held for the whole job: `PUT /v1/catalog/products` and `DELETE /v1/catalog/products/{product_id}` answer 409
 with `Retry-After: 5` and `X-Rebuild-Job: <job_id>`. Search is not affected. The hold is a lease row in the accounts
-database (`account_leases`), so it works across API processes that share the SQLite file on one host. A load or delete
+database (`account_leases`), so it works across API processes that share the SQLite file on one host, or across hosts with Postgres. A load or delete
 takes the same lease for its own duration (60 s at most, released when it ends); a rebuild that finds one in flight
 waits up to 30 s for it, and a write that finds another process's write waits up to 5 s, then answers 409 with
 `Retry-After: 1`. A running rebuild renews its lease and the job's heartbeat every third of
@@ -297,8 +324,7 @@ events (such as clicks) can refer to it.
   and every 1000 searches.
 - **Counting:** reports count first pages only, so paging through results does not count as another search. Searches
   that failed (cluster unavailable) are not logged. A failure to log never fails the search.
-- **Storage:** the same SQLite file as accounts, in a `query_log` table, behind the `QueryLog` protocol for Postgres
-  later. Field names follow OpenSearch User Behavior Insights where they overlap (`query_id`, `user_query`,
+- **Storage:** the accounts database (SQLite or Postgres), in a `query_log` table. Field names follow OpenSearch User Behavior Insights where they overlap (`query_id`, `user_query`,
   `query_response_hit_ids`) so the log can be exported in that shape.
 
 `GET /v1/analytics/summary` also reports `rescued_searches`: first-page searches answered by an approved rewrite (see
@@ -380,7 +406,7 @@ Routes (`X-API-Key`):
 - `DELETE /v1/merchandising/rewrites/{id}`: 204, or 404.
 
 The suggestion job is a command, not a route; nothing over HTTP can start a model call. Run it from the service
-directory with the same environment as the API (`DISCOVERY_ACCOUNTS_DB`, OpenSearch and embedding settings):
+directory with the same environment as the API (`DISCOVERY_ACCOUNTS_DB` or `DISCOVERY_DATABASE_URL`, OpenSearch and embedding settings):
 
 ```bash
 # No model: the scripted provider proposes the texts you give it, to try the flow end to end.
@@ -405,19 +431,19 @@ is 422 and nothing is touched. Success is 200 with `account_id`, `deleted_indexe
 Afterwards every key answers 401 and the sign-in that owned the account can sign up again.
 
 **Removed:** the account's OpenSearch index (the alias target, an old plain index of the same name, and any orphaned
-`<alias>-<20 digits>` index left by a killed rebuild), and every SQLite row with that `account_id`: the account, keys,
+`<alias>-<20 digits>` index left by a killed rebuild), and every database row with that `account_id`: the account, keys,
 rebuild jobs and lease, merchandising rules, synonyms, rewrites and the search log. The table list is read from the
 database, so tables added later are covered. Indexes are deleted by exact name, never by wildcard.
 
 **Order, and why a retry is safe:** the account lease is taken first (purpose `delete`), then the indexes are deleted,
-then the rows are purged in one transaction. If OpenSearch fails the answer is 503 and nothing in SQLite has changed, so
+then the rows are purged in one transaction. If OpenSearch fails the answer is 503 and no row has changed, so
 the key still works and the same request can be repeated. An index that is already gone is not an error.
 
 **409** (with `Retry-After: 5`) when a rebuild is queued or running (the job is in `X-Rebuild-Job`) or another load, delete or
 deletion holds the account. Loads and deletes that arrive during a deletion also get 409.
 
 **Requests in flight.** A request that authenticated just before the deletion cannot leave data behind: a load or
-delete that waited for the lease re-checks the account and answers 401 rather than recreate the index, and SQLite
+delete that waited for the lease re-checks the account and answers 401 rather than recreate the index, and database
 triggers on every account table (except `accounts`, `api_keys`, which has a foreign key, and `account_leases`) drop any
 insert for an account that no longer exists, such as a search being logged or a rule being saved.
 
@@ -432,7 +458,7 @@ It reads the same `DISCOVERY_*` settings as the API and prints a JSON report. Ex
 `--confirm`, missing settings) or the account is busy, 1 on any other failure.
 
 **Not removed:** OpenSearch query-insights `top_queries-*` indexes, if that plugin is on (cluster-wide; they expire on
-their own schedule), server logs, and backups or snapshots of the cluster or the SQLite file.
+their own schedule), server logs, and backups or snapshots of the cluster or the database.
 
 ## Isolation and keys
 
@@ -555,7 +581,7 @@ Every account has a plan, `free` by default:
 - `free`: subject to the two limits above when they are set (above `0`).
 - `usage`: metered and never capped.
 
-Only the operator changes a plan, with a command that needs just `DISCOVERY_ACCOUNTS_DB` (no OpenSearch). It prints
+Only the operator changes a plan, with a command that needs just the accounts database setting (no OpenSearch). It prints
 `{"account_id", "plan", "previous_plan"}` and exits 0, or exits 2 for an unknown account or a missing setting:
 
 ```bash
@@ -610,6 +636,8 @@ These are tracked in [BACKLOG.md](BACKLOG.md).
 
 - Sign-up runs locally only: the web app's `/signup` page with Keycloak as the provider ([KEYCLOAK.md](KEYCLOAK.md)).
   No hosted identity provider is connected. Per-key search limits do not exist.
-- Rebuild jobs and the account lease work across processes on one host only (they share the SQLite file). Several hosts
-  need the Postgres store the `AccountStore` and `RebuildStore` protocols allow. A job cannot be cancelled.
-- No index-size or storage quotas, no usage export or billing, and the counters are SQLite (one host).
+- With SQLite everything holds on one host only; several hosts need Postgres (above). There is no tool to copy a SQLite
+  file into Postgres.
+- A rebuild job cannot be cancelled. An API process that starts fails every job that has been queued for more than three
+  lease periods, so a rolling restart can interrupt a rebuild that is waiting behind others.
+- No index-size or storage quotas, no usage export or billing.

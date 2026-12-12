@@ -152,10 +152,10 @@ def test_unreachable_jwks_with_no_keys_is_503() -> None:
 
 
 @pytest.fixture
-def signup(tmp_path, monkeypatch):
+def signup(backend, monkeypatch):
     """A bare app with the catalogue router, a real account store and a verifier; yields (client, jwks)."""
     jwks = Jwks(KEYS)
-    monkeypatch.setattr(catalog, "store", SqliteAccountStore(tmp_path / "accounts.db"))
+    monkeypatch.setattr(catalog, "store", backend.accounts())
     monkeypatch.setattr(catalog, "client", object())  # _store() only needs it to be set
     monkeypatch.setattr(catalog, "signup_mode", "verified")
     monkeypatch.setattr(catalog, "signup_verifier", _verifier(jwks))
@@ -176,12 +176,12 @@ def test_off_is_404(signup, monkeypatch) -> None:
     assert _post(client, KEYS.token()).status_code == 404
 
 
-def test_open_needs_no_token_and_stores_no_owner(signup, monkeypatch, tmp_path) -> None:
+def test_open_needs_no_token_and_stores_no_owner(signup, monkeypatch, backend) -> None:
     client, _ = signup
     monkeypatch.setattr(catalog, "signup_mode", "open")
     assert _post(client).status_code == 201
     assert _post(client, name="Second").status_code == 201  # no owner, so no one-per-sign-in rule
-    owners = sqlite3.connect(tmp_path / "accounts.db").execute("SELECT owner_subject FROM accounts").fetchall()
+    owners = backend.query("SELECT owner_subject FROM accounts")
     assert owners == [(None,), (None,)]
 
 
@@ -275,8 +275,8 @@ def test_raw_api_keys_are_not_in_the_limiter_storage(signup, monkeypatch) -> Non
 # ---- the store ----------------------------------------------------------------------------------------------
 
 
-def test_duplicate_owner_raises_account_exists(tmp_path) -> None:
-    store = SqliteAccountStore(tmp_path / "a.db")
+def test_duplicate_owner_raises_account_exists(backend) -> None:
+    store = backend.accounts()
     store.create_account("One", owner_subject="iss|1")
     with pytest.raises(AccountExists):
         store.create_account("Two", owner_subject="iss|1")

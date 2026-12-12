@@ -12,10 +12,8 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
-from app.accounts import SqliteAccountStore, SqliteRebuildStore
-from app.analytics import SqliteQueryLog
+from app.analytics import QueryLog
 from app.embedding.azure_openai import EmbeddingError
-from app.merchandising import SqliteMerchandisingStore
 from app.opensearch.client import OpenSearchClient
 from app.routes import catalog
 from app.routes.rebuild_runner import RebuildRunner
@@ -321,12 +319,12 @@ class InlineExecutor(Executor):
 
 
 @pytest.fixture
-def cluster(tmp_path, monkeypatch) -> FakeCluster:
+def cluster(backend, monkeypatch) -> FakeCluster:
     fake = FakeCluster()
-    monkeypatch.setattr(catalog, "store", SqliteAccountStore(tmp_path / "accounts.db"))
+    monkeypatch.setattr(catalog, "store", backend.accounts())
     monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(fake)))
     monkeypatch.setattr(catalog, "signup_mode", "open")
-    monkeypatch.setattr(catalog, "accounts_db_path", str(tmp_path / "accounts.db"))
+    monkeypatch.setattr(catalog, "storage", backend.storage)
     monkeypatch.setattr(catalog, "embedder", None)
     monkeypatch.setattr(catalog, "_index_specs", {})
     monkeypatch.setattr(catalog, "_attribute_types", {})
@@ -334,8 +332,8 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "usage", None)  # metering and limits are opt-in per test (tests/test_usage_quotas.py)
     monkeypatch.setattr(catalog, "free_max_products", 0)
     monkeypatch.setattr(catalog, "free_max_searches_per_month", 0)
-    monkeypatch.setattr(catalog, "merchandising", SqliteMerchandisingStore(tmp_path / "accounts.db"))
-    rebuilds = SqliteRebuildStore(tmp_path / "accounts.db")
+    monkeypatch.setattr(catalog, "merchandising", backend.merchandising())
+    rebuilds = backend.rebuilds()
     monkeypatch.setattr(catalog, "rebuilds", rebuilds)
     monkeypatch.setattr(catalog, "REBUILD_POLL_SECONDS", 0.0)
     monkeypatch.setattr(catalog, "WRITE_POLL_SECONDS", 0.001)
@@ -348,8 +346,8 @@ def cluster(tmp_path, monkeypatch) -> FakeCluster:
 
 
 @pytest.fixture
-def query_log(cluster, tmp_path, monkeypatch) -> SqliteQueryLog:
-    log = SqliteQueryLog(tmp_path / "accounts.db")
+def query_log(cluster, backend, monkeypatch) -> QueryLog:
+    log = backend.query_log()
     monkeypatch.setattr(catalog, "query_log", log)
     return log
 
@@ -659,11 +657,11 @@ def test_searches_are_logged_per_account_and_reported(cluster, query_log, api) -
     assert [q["query"] for q in other] == ["private query"]
 
 
-def test_analytics_needs_a_key_bounded_windows_and_the_log(cluster, api, monkeypatch, tmp_path) -> None:
+def test_analytics_needs_a_key_bounded_windows_and_the_log(cluster, api, monkeypatch, backend) -> None:
     key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
     assert api.get("/v1/analytics/summary", headers=key).status_code == 503  # logging is off
     assert api.post("/v1/catalog/search", headers=key, json={"query": "sofa"}).json()["query_id"] is None
-    monkeypatch.setattr(catalog, "query_log", SqliteQueryLog(tmp_path / "q.db"))
+    monkeypatch.setattr(catalog, "query_log", backend.query_log())
     assert api.get("/v1/analytics/summary").status_code == 401
     assert api.get("/v1/analytics/summary?days=0", headers=key).status_code == 422
     assert api.get("/v1/analytics/top-queries?limit=101", headers=key).status_code == 422
