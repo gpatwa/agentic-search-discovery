@@ -59,7 +59,7 @@ jobs:
               -H 'Content-Type: application/json' \
               -d "{\"name\": \"$PROJECT\", \"production_branch\": \"main\"}" "$api")
             if [ "$code" != "200" ]; then
-              echo "::error::Creating the Pages project failed (HTTP $code). Does the token have Cloudflare Pages: Edit?"
+              echo "::error::Creating the Pages project failed (HTTP $code). Error 7003 means CLOUDFLARE_ACCOUNT_ID is not a valid account ID (often the Zone ID was used); 403 or 10000 means the token lacks Cloudflare Pages: Edit."
               python3 -c 'import json; print(json.load(open("/tmp/create.json")).get("errors"))' || true
               exit 1
             fi
@@ -100,13 +100,12 @@ jobs:
 
       - name: Check the security headers
         if: steps.gate.outputs.run == 'true'
-        env:
-          DEPLOY_URL: ${{ steps.deploy.outputs.deployment-url }}
         run: |
-          url="${DEPLOY_URL:-https://$PROJECT.pages.dev}"
+          # The production alias, not the per-deployment preview URL, which can take minutes to answer.
+          url="https://$PROJECT.pages.dev"
           echo "Checking $url"
-          for attempt in 1 2 3 4 5 6; do
-            headers=$(curl -sI "$url/" | tr -d '\r' | tr 'A-Z' 'a-z') || headers=""
+          for attempt in $(seq 1 18); do
+            headers=$(curl -sI -m 15 "$url/" | tr -d '\r' | tr 'A-Z' 'a-z') || headers=""
             missing=""
             for h in "content-security-policy: default-src 'self'" "x-content-type-options: nosniff" "strict-transport-security: max-age=31536000" "referrer-policy: no-referrer"; do
               printf '%s\n' "$headers" | grep -qF "$h" || missing="$missing [$h]"
