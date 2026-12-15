@@ -98,6 +98,34 @@ jobs:
             python3 -c 'import json; print([e.get("message") for e in json.load(open("/tmp/domain.json")).get("errors", [])])' || true
           fi
 
+      - name: Point DNS at Pages
+        if: steps.gate.outputs.run == 'true'
+        # Attaching a Pages domain through the API does not create its DNS record (the dashboard does), so add a
+        # proxied CNAME to the Pages project. An existing record for the name is left alone.
+        run: |
+          api="https://api.cloudflare.com/client/v4"
+          auth="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          zone="${DOMAIN#*.}"
+          zid=$(curl -s -H "$auth" "$api/zones?name=$zone" | python3 -c 'import json,sys; r=json.load(sys.stdin).get("result") or []; print(r[0]["id"] if r else "")')
+          if [ -z "$zid" ]; then
+            echo "::warning title=DNS not set::Zone $zone is not visible to this token (needs Zone Read). Add a CNAME for $DOMAIN to $PROJECT.pages.dev."
+            exit 0
+          fi
+          existing=$(curl -s -H "$auth" "$api/zones/$zid/dns_records?name=$DOMAIN" | python3 -c 'import json,sys; r=json.load(sys.stdin).get("result") or []; print(" ".join(x["type"] + ":" + x["content"] for x in r))')
+          if [ -n "$existing" ]; then
+            echo "DNS record for $DOMAIN already exists: $existing"
+            exit 0
+          fi
+          code=$(curl -s -o /tmp/dns.json -w '%{http_code}' -X POST -H "$auth" -H 'Content-Type: application/json' \
+            -d "{\"type\": \"CNAME\", \"name\": \"$DOMAIN\", \"content\": \"$PROJECT.pages.dev\", \"proxied\": true, \"ttl\": 1}" \
+            "$api/zones/$zid/dns_records")
+          if [ "$code" != "200" ]; then
+            echo "::error::Creating the DNS record failed (HTTP $code). Does the token have Zone DNS Edit on $zone?"
+            python3 -c 'import json; print([e.get("message") for e in json.load(open("/tmp/dns.json")).get("errors", [])])' || true
+            exit 1
+          fi
+          echo "Created a proxied CNAME $DOMAIN -> $PROJECT.pages.dev."
+
       - name: Check the security headers
         if: steps.gate.outputs.run == 'true'
         run: |
