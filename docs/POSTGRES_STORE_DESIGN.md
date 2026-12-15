@@ -4,7 +4,7 @@ The API keeps accounts, API keys, rebuild jobs, leases, usage counters, merchand
 file. SQLite holds on one host only. This design adds Postgres for the same data, so several hosts can serve the same
 accounts. SQLite stays the default and API behaviour does not change.
 
-Not covered: shared rate limits (Redis, a separate item), and copying an existing SQLite file into Postgres.
+Not covered: shared rate limits (Redis, a separate item). Copying an existing SQLite file is covered by an operator command (see Copying SQLite data).
 
 ## Choosing the backend
 
@@ -81,6 +81,29 @@ committed would still see the account, and its row would outlive it. So:
 
 An insert already in progress commits first and is purged; a later one waits, then finds no account and is dropped. This is the
 lock a foreign key takes, but a foreign key would raise an error in a search that only wanted to log its query.
+
+## Copying SQLite data
+
+`python -m app.accounts.copy_to_postgres --sqlite PATH [--postgres-url URL] [--schema NAME] [--dry-run]` moves an existing
+SQLite file into an empty Postgres schema, once. The URL defaults to `DISCOVERY_DATABASE_URL` and is never printed. Stop
+the API that uses the SQLite file first, so nothing is written during the copy.
+
+- **Tables are discovered, not listed.** The tables come from the SQLite file and the Postgres schema, so a table added by
+  a later migration is copied without changing the command. A SQLite table or column that Postgres lacks refuses the copy
+  (exit 2). A Postgres table the file lacks stays empty. Tables run in foreign-key order.
+- **Never merges.** If any target table holds rows the command refuses (exit 2); there is no `--force`. It creates the
+  schema through the store's own migrations first.
+- **One transaction.** Any error, or any table whose count differs afterwards, rolls everything back (exit 1). The count
+  check matters because the `needs_account` guard drops, without an error, a row whose account does not exist, so an
+  orphan row in the SQLite file would otherwise vanish silently.
+- **Values are copied as they are.** Timestamps are ISO text and key hashes are text, so both are byte-for-byte equal
+  and every key authenticates as before. The one change is the NUL character, which the store replaces with U+FFFD on
+  every write. Rows are read in `rowid` order so the `seq` tie-break follows the original order.
+- **Identity columns.** `ubi_events.event_id` keeps its value. Last, every identity sequence is moved past the largest
+  copied value, so new rows do not collide. (A sequence move survives a rollback in Postgres, so it runs only after
+  every check has passed.)
+- **Report.** A `table | sqlite | postgres` count table. `--dry-run` prints the SQLite counts and writes nothing; if the
+  schema already has its tables it also runs the checks above, otherwise it says a real run would create them.
 
 ## Tests
 
