@@ -111,7 +111,11 @@ jobs:
             echo "::warning title=DNS not set::Zone $zone is not visible to this token (needs Zone Read). Add a CNAME for $DOMAIN to $PROJECT.pages.dev."
             exit 0
           fi
-          existing=$(curl -s -H "$auth" "$api/zones/$zid/dns_records?name=$DOMAIN" | python3 -c 'import json,sys; r=json.load(sys.stdin).get("result") or []; print(" ".join(x["type"] + ":" + x["content"] for x in r))')
+          existing=$(curl -s -H "$auth" "$api/zones/$zid/dns_records?name=$DOMAIN" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result") or []; print("UNREADABLE" if not d.get("success") else " ".join(x["type"] + ":" + x["content"] for x in r))')
+          if [ "$existing" = "UNREADABLE" ]; then
+            echo "::notice title=DNS not checked::This token cannot read DNS records on $zone, so the record for $DOMAIN is left as it is. It must be a CNAME to $PROJECT.pages.dev; the header check below fails if the site does not answer."
+            exit 0
+          fi
           if [ -n "$existing" ]; then
             echo "DNS record for $DOMAIN already exists: $existing"
             exit 0
