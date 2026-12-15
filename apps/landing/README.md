@@ -1,8 +1,8 @@
 # Landing page
 
-A static site, built for Cloudflare Pages (build output directory `apps/landing`, no build command): `index.html`,
+A static site, built for Cloudflare Pages (output directory `apps/landing`, no build command): `index.html`,
 `styles.css`, `404.html`, `robots.txt` and `_headers` (CSP, `nosniff`, `Referrer-Policy`, HSTS). **Prepared, not
-deployed.** The owner's steps are in [`docs/CLOUDFLARE_LANDING.md`](../../docs/CLOUDFLARE_LANDING.md); the hostname is
+deployed.** A workflow (`.github/workflows/landing-deploy.yml`) deploys it once the owner adds two secrets; see [`docs/CLOUDFLARE_LANDING.md`](../../docs/CLOUDFLARE_LANDING.md); the hostname is
 `discovery.koraiq.dev` (positioning doc, decision 13). Nothing is hosted: the Cloudflare page's calls to action are
 "Run it yourself" ([`docs/SELF_RUN.md`](../../docs/SELF_RUN.md) on GitHub) and the docs, with no `/signup` link.
 
