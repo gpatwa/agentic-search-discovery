@@ -74,10 +74,11 @@ def source(tmp_path: Path) -> Source:
     usage.record_events(aid, 4)
 
     rebuilds = storage.rebuilds()
-    job = rebuilds.create(aid, "accurate")
+    rebuilds.touch_owner("owner-1", "host-1")
+    job = rebuilds.create(aid, "accurate", "owner-1")
     rebuilds.mark_running(job.job_id)
     rebuilds.finish(job.job_id, ok=True, documents=5, reused_vectors=True)
-    rebuilds.create(aid, "fast")
+    rebuilds.create(aid, "fast", "owner-1")
     assert rebuilds.acquire(other, "holder-1", "write", 3600.0)
     storage.close()
 
