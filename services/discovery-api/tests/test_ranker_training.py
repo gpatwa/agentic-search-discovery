@@ -98,6 +98,7 @@ def test_lightgbm_receives_float64_arrays_not_tuples(monkeypatch):
     assert seen["features"].dtype == "float64" and isinstance(seen["features"], _FakeArray)
     assert seen["features"].shape == (rows, len(seen["names"]))
     assert seen["label"].dtype == "float64" and seen["label"].shape == (rows,)
+    assert all(name.isalnum() for name in seen["names"])
     assert seen["predict"].shape == (1, len(seen["names"]))
 
 

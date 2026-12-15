@@ -246,10 +246,11 @@ def _fit_lightgbm(rows: Sequence[_Row], feature_names: Sequence[str], config: Ra
     import lightgbm as lgb  # type: ignore[import-not-found]
     import numpy as np  # type: ignore[import-not-found]
 
+    # LightGBM rejects JSON special characters (such as ':') in feature names, so use index names.
     # LightGBM needs numpy arrays (rows x features, float64), not lists of tuples.
     features = np.asarray([row.values for row in rows], dtype=np.float64).reshape(len(rows), len(feature_names))
     labels = np.asarray([row.label for row in rows], dtype=np.float64)
-    train = lgb.Dataset(features, label=labels, feature_name=list(feature_names), free_raw_data=False)
+    train = lgb.Dataset(features, label=labels, feature_name=[f"f{index}" for index in range(len(feature_names))], free_raw_data=False)
     booster = lgb.train(
         {"objective": "regression", "verbosity": -1, "seed": config.seed, "feature_fraction_seed": config.seed, "bagging_seed": config.seed, "data_random_seed": config.seed, "num_leaves": 7, "learning_rate": config.learning_rate, "feature_fraction": 1.0, "bagging_fraction": 1.0, "deterministic": True},
         train,
