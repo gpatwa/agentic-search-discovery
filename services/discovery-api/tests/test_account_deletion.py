@@ -229,6 +229,19 @@ def test_account_tables_finds_new_tables_and_purge_is_generic_and_idempotent(bac
     assert set(backend.storage.purge_account(aid).values()) == {0}
 
 
+def test_the_owner_table_is_neither_purged_nor_guarded_but_the_jobs_with_owners_are(backend) -> None:
+    aid = backend.accounts().create_account("Acme").account.account_id
+    rebuilds = backend.rebuilds()
+    rebuilds.touch_owner("owner-a", "host-a")
+    rebuilds.create(aid, "accurate", "owner-a")
+    assert "rebuild_owners" not in backend.counts(aid)
+    guarded = backend.storage.guard()
+    assert "rebuild_jobs" in guarded and "rebuild_owners" not in guarded
+    purged = backend.storage.purge_account(aid)
+    assert purged["rebuild_jobs"] == 1 and "rebuild_owners" not in purged
+    assert backend.query("SELECT COUNT(*) FROM rebuild_owners") == [(1,)]  # not tied to an account
+
+
 def test_account_indexes_matches_exact_names_only(cluster) -> None:  # noqa: F811
     client = catalog.client
     alias = "discovery-products-v2-acct-1"

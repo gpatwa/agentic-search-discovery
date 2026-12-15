@@ -261,10 +261,15 @@ waits up to 30 s for it, and a write that finds another process's write waits up
 lease within 30 s fails with `account busy`.
 
 **Restarts.** Jobs live in the accounts database (`rebuild_jobs`) and run in threads of the API process, so stopping the
-process stops the job. A job counts as dead when it is running with no heartbeat, or queued, for three lease periods;
-it is then failed with error `interrupted`. Every API process does this for all accounts when it starts, and for one
-account before each new rebuild of it, so a dead job holds the account for three lease periods at most (writes are
-free again once its lease expires, after one). An interrupted rebuild may leave a dated index
+process stops the job. Each API process has a random owner id and refreshes a heartbeat row (`rebuild_owners`) every
+lease period; a queued job records the owner that will run it. A running job counts as dead when it has no heartbeat for
+three lease periods. A queued job counts as dead when its owner has not been seen for three lease periods, or, with no
+owner row at all (a job from before this table, or an owner already cleaned up), when it was created that long ago. A
+queued job's age alone never fails it while its owner is alive. A dead job is failed with error `interrupted`. Every API
+process does this for all accounts when it starts, and for one account before each new rebuild of it, and deletes owner
+rows older than the same period, so a dead job holds the account for three lease periods at most (writes are free again
+once its lease expires, after one). A process that stops cleanly deletes its owner row; jobs it had still queued are not
+handed to another process, and are failed after the same three lease periods. An interrupted rebuild may leave a dated index
 (`<account index>-<timestamp>`) that nothing points at; delete it by hand.
 
 **Several processes.** Each API process caches what an account's index holds (model, profile, attribute types). Before
@@ -639,6 +644,7 @@ These are tracked in [BACKLOG.md](BACKLOG.md).
   No hosted identity provider is connected. Per-key search limits do not exist.
 - With SQLite everything holds on one host only; several hosts need Postgres (above). There is no tool to copy a SQLite
   file into Postgres.
-- A rebuild job cannot be cancelled. An API process that starts fails every job that has been queued for more than three
-  lease periods, so a rolling restart can interrupt a rebuild that is waiting behind others.
+- A rebuild job cannot be cancelled. A queued job is not handed to another process: if its process stops or is killed,
+  the job is failed as `interrupted` after three lease periods and must be started again. A rolling restart no longer
+  fails jobs that other live processes hold.
 - No index-size or storage quotas, no usage export or billing.

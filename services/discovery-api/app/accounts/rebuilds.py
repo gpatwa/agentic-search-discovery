@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS rebuild_jobs (
     created_at REAL NOT NULL,
     started_at REAL,
     finished_at REAL,
-    heartbeat_at REAL NOT NULL
+    heartbeat_at REAL NOT NULL,
+    owner_id TEXT
 );
 CREATE INDEX IF NOT EXISTS rebuild_jobs_account ON rebuild_jobs(account_id, created_at);
 CREATE TABLE IF NOT EXISTS account_leases (
@@ -46,6 +47,11 @@ CREATE TABLE IF NOT EXISTS account_leases (
     holder TEXT NOT NULL,
     purpose TEXT NOT NULL,
     expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rebuild_owners (
+    owner_id TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    last_seen REAL NOT NULL
 );
 """
 
@@ -83,7 +89,11 @@ class RebuildActive(Exception):
 
 
 class RebuildStore(Protocol):
-    def create(self, account_id: str, vector_profile: str) -> RebuildJob: ...
+    def create(self, account_id: str, vector_profile: str, owner_id: str | None = None) -> RebuildJob: ...
+
+    def touch_owner(self, owner_id: str, host: str) -> None: ...
+
+    def remove_owner(self, owner_id: str) -> None: ...
 
     def get(self, account_id: str, job_id: str) -> RebuildJob | None: ...
 
@@ -147,7 +157,7 @@ class SqlRebuildStore(SqlStore):
 
     # Jobs --------------------------------------------------------------------------------------------------------
 
-    def create(self, account_id: str, vector_profile: str) -> RebuildJob:
+    def create(self, account_id: str, vector_profile: str, owner_id: str | None = None) -> RebuildJob:
         job_id = f"rb-{secrets.token_hex(6)}"
         with self._db.transaction(lock=f"rebuild:{account_id}") as db:
             now = self._now(db)
@@ -159,9 +169,9 @@ class SqlRebuildStore(SqlStore):
             if row is not None:
                 raise RebuildActive(_job(row))
             db.execute(
-                "INSERT INTO rebuild_jobs (job_id, account_id, vector_profile, status, created_at, heartbeat_at) "
-                "VALUES (?, ?, ?, 'queued', ?, ?)",
-                (job_id, account_id, vector_profile, now, now),
+                "INSERT INTO rebuild_jobs (job_id, account_id, vector_profile, status, created_at, heartbeat_at, owner_id) "
+                "VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+                (job_id, account_id, vector_profile, now, now, owner_id),
             )
             db.execute(
                 "DELETE FROM rebuild_jobs WHERE account_id = ? AND status IN ('succeeded', 'failed') AND job_id NOT IN "
@@ -245,18 +255,40 @@ class SqlRebuildStore(SqlStore):
                  None if reused_vectors is None else int(reused_vectors), job_id),
             )
 
+    def touch_owner(self, owner_id: str, host: str) -> None:
+        """Record that the process ``owner_id`` on ``host`` is alive now. Its queued jobs are safe from the sweep."""
+        with self._db.session() as db:
+            db.execute(
+                "INSERT INTO rebuild_owners (owner_id, host, last_seen) VALUES (?, ?, ?) "
+                "ON CONFLICT(owner_id) DO UPDATE SET host = excluded.host, last_seen = excluded.last_seen",
+                (owner_id, host, self._now(db)),
+            )
+
+    def remove_owner(self, owner_id: str) -> None:
+        with self._db.session() as db:
+            db.execute("DELETE FROM rebuild_owners WHERE owner_id = ?", (owner_id,))
+
     def fail_stale(self, older_than_seconds: float, account_id: str | None = None) -> int:
-        """Fail running jobs whose heartbeat, and queued jobs whose creation, is older than the cutoff: their
-        process is gone. Only ``account_id``'s jobs when given. Returns how many were failed."""
+        """Fail the jobs of a dead process. A running job whose heartbeat is older than the cutoff. A queued job whose
+        owner (the process that queued it) has not been seen since the cutoff; one with no owner row (a legacy job, or
+        an owner that was removed) is failed once it was created before the cutoff. A queued job's age alone never
+        fails it while its owner is fresh. Then owner rows not seen since the cutoff are deleted. Only ``account_id``'s
+        jobs when given. Returns how many jobs were failed."""
         scope, args = ("", ()) if account_id is None else (" AND account_id = ?", (account_id,))
         with self._db.session() as db:
             now = self._now(db)
             cutoff = now - older_than_seconds
-            return db.execute(
-                "UPDATE rebuild_jobs SET status = 'failed', error = ?, finished_at = ? WHERE "
-                f"((status = 'running' AND heartbeat_at < ?) OR (status = 'queued' AND created_at < ?)){scope}",
-                (INTERRUPTED, now, cutoff, cutoff, *args),
+            failed = db.execute(
+                "UPDATE rebuild_jobs SET status = 'failed', error = ?, finished_at = ? WHERE ("
+                "(status = 'running' AND heartbeat_at < ?) OR (status = 'queued' AND ("
+                "EXISTS (SELECT 1 FROM rebuild_owners o WHERE o.owner_id = rebuild_jobs.owner_id AND o.last_seen < ?) "
+                "OR (created_at < ? AND NOT EXISTS "
+                "(SELECT 1 FROM rebuild_owners o WHERE o.owner_id = rebuild_jobs.owner_id))"
+                f"))){scope}",
+                (INTERRUPTED, now, cutoff, cutoff, cutoff, *args),
             ).rowcount
+            db.execute("DELETE FROM rebuild_owners WHERE last_seen < ?", (cutoff,))
+            return failed
 
     # Leases ------------------------------------------------------------------------------------------------------
 
@@ -300,4 +332,6 @@ class SqliteRebuildStore(SqlRebuildStore):
     def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time) -> None:
         db = SqliteDatabase(path)
         db.script(_SCHEMA)
+        if "owner_id" not in db.columns("rebuild_jobs"):  # a database created before owners existed
+            db.execute("ALTER TABLE rebuild_jobs ADD COLUMN owner_id TEXT")
         super().__init__(db, clock=clock, owns_db=True)

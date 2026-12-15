@@ -3,14 +3,19 @@
 The runner knows nothing about OpenSearch: it is given ``run(job, progress)`` that does the rebuild and returns the
 result (or None when there was nothing to rebuild). It records the job's life in the store, holds the account's lease
 while ``run`` works, keeps the lease and the job heartbeat alive from a timer thread, and turns any exception into a
-failed job with a short message. A job whose process died is failed by ``RebuildStore.fail_stale``: for every account
-when an API process starts, and for one account before each new rebuild of it, so a dead job never blocks the account
-for longer than the stale cutoff.
+failed job with a short message. The runner is also an owner: it records itself in the store at start and again every
+lease period, and stamps its queued jobs with its id. A job whose process died is failed by
+``RebuildStore.fail_stale``: a running job when its heartbeat stops, a queued job when its owner has not been seen for
+the cutoff. The sweep runs for every account when an API process starts, and for one account before each new rebuild
+of it, so a dead job never blocks the account for longer than the stale cutoff, and a job that waits long behind
+others in a live process is left alone. ``shutdown`` removes the owner; jobs still queued are left for the sweep.
 """
 
 from __future__ import annotations
 
 import logging
+import secrets
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -54,8 +59,11 @@ class RebuildRunner:
         sleep: Callable[[float], None] = time.sleep,
         busy_wait_seconds: float = BUSY_WAIT_SECONDS,
         busy_poll_seconds: float = BUSY_POLL_SECONDS,
+        owner_id: str | None = None,
     ) -> None:
         self._store = store
+        self.owner_id = owner_id or secrets.token_hex(8)
+        self.host = socket.gethostname()
         self._run = run
         self._lease = lease_seconds
         self._executor = executor or ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rebuild")
@@ -64,16 +72,21 @@ class RebuildRunner:
         self._busy_poll = busy_poll_seconds
         self._futures: list[Future[None]] = []
         self._futures_lock = threading.Lock()
+        self._stop_beating = threading.Event()
+        self.beat()
+        self._beater = threading.Thread(target=self._beat_loop, daemon=True, name="rebuild-owner")
+        self._beater.start()
 
     @property
     def stale_after(self) -> float:
-        """A running job with no heartbeat for this long, or a job queued this long ago, belongs to a dead process."""
+        """A running job with no heartbeat for this long, or a queued job whose owner has not been seen for this long,
+        belongs to a dead process."""
         return 3 * self._lease
 
     def submit(self, account_id: str, vector_profile: str) -> RebuildJob:
         """Queue a rebuild. Raises ``RebuildActive`` (with the running job) if the account already has one."""
         self._store.fail_stale(self.stale_after, account_id)
-        job = self._store.create(account_id, vector_profile)
+        job = self._store.create(account_id, vector_profile, self.owner_id)
         future = self._executor.submit(self._work, job)
         with self._futures_lock:
             self._futures = [f for f in self._futures if not f.done()] + [future]
@@ -86,8 +99,26 @@ class RebuildRunner:
         _, not_done = wait(pending, timeout=timeout)
         return not not_done
 
+    def beat(self) -> None:
+        """Tell the store this process is alive (one touch of its owner row)."""
+        self._store.touch_owner(self.owner_id, self.host)
+
+    def _beat_loop(self) -> None:
+        interval = max(self._lease, 0.01)
+        while not self._stop_beating.wait(interval):
+            try:
+                self.beat()
+            except Exception:  # noqa: BLE001 - a transient database error must not kill the owner heartbeat
+                logger.warning("rebuild owner heartbeat failed", exc_info=True)
+
     def shutdown(self, *, wait_for_jobs: bool = False) -> None:
         self._executor.shutdown(wait=wait_for_jobs, cancel_futures=not wait_for_jobs)
+        self._stop_beating.set()
+        self._beater.join(timeout=5)
+        try:
+            self._store.remove_owner(self.owner_id)
+        except Exception:  # noqa: BLE001
+            logger.warning("rebuild owner could not be removed", exc_info=True)
 
     # The job ----------------------------------------------------------------------------------------------------
 

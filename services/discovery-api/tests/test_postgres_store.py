@@ -117,6 +117,22 @@ def test_another_host_takes_over_a_dead_hosts_job_and_lease(postgres) -> None:
 
 
 @needs_postgres
+def test_a_sweep_on_another_host_leaves_a_job_whose_owner_is_beating(postgres) -> None:
+    a, b = postgres.rebuilds(), postgres.another().rebuilds()
+    a.touch_owner("owner-a", "host-a")
+    b.touch_owner("owner-b", "host-b")
+    job = a.create("acct", "accurate", "owner-a")
+    time.sleep(0.5)  # the job is now older than the cutoff, by the database's clock
+    a.touch_owner("owner-a", "host-a")
+    assert b.fail_stale(0.3) == 0  # host B starting up leaves A's long-queued job alone
+    assert b.get("acct", job.job_id).status == "queued"
+    time.sleep(0.5)  # A stops beating
+    assert b.fail_stale(0.3) == 1
+    ended = b.get("acct", job.job_id)
+    assert (ended.status, ended.error) == ("failed", "interrupted")
+
+
+@needs_postgres
 def test_hosts_creating_a_job_at_once_leave_exactly_one(postgres) -> None:
     stores = [postgres.another().rebuilds() for _ in range(6)]
     results = _together(6, lambda i: stores[i].create("acct", "accurate"))
@@ -241,7 +257,7 @@ def test_hosts_starting_together_migrate_once(postgres) -> None:
         return storage.applied
 
     results = _together(4, start)
-    assert sorted(results, key=len) == [[], [], [], ["0001_catalogue_stores"]]
+    assert sorted(results, key=len) == [[], [], [], ["0001_catalogue_stores", "0002_rebuild_owners"]]
     assert postgres.storage.db.migrate() == []
 
 
