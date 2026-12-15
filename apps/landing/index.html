@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Agentic Search Discovery: merchandising and search analytics you run yourself</title>
+  <meta name="description" content="Merchandising rules, synonyms, search analytics and click and conversion events in the open UBI format, run yourself under Apache 2.0, with hybrid keyword and vector search and model use optional and off by default.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-row">
+      <a class="wordmark" href="#main">Agentic Search Discovery</a>
+      <nav aria-label="Main">
+        <ul class="nav-list">
+          <li><a href="#features">Features</a></li>
+          <li><a href="#how-it-works">How it works</a></li>
+          <li><a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Docs</a></li>
+          <li><a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/QUICKSTART.md">Get started</a></li>
+          <!--cta:nav--><li><a class="button button-small" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">Run it yourself</a></li><!--/cta:nav-->
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <h1 id="hero-title">Merchandising and search analytics on a search engine you run yourself</h1>
+        <p class="lede">
+          For teams who run their own search, or must keep data in their own environment. Built on our core search
+          engine, it adds what a search engine alone does not give you: merchandising rules (pin, boost, bury, hide), synonyms and human-approved
+          zero-result rewrites, multi-tenant API keys, search analytics, and click and conversion events in the open
+          UBI format. Hybrid keyword and vector search comes with it, and model use is optional and off by default.
+          Run it yourself under the Apache 2.0 licence.
+        Free tier, then usage-based. Pricing not yet published.
+        </p>
+        <!--cta:hero--><div class="cta-row">
+          <a class="button" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">Run it yourself</a>
+          <a class="button button-secondary" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Read the docs</a>
+        </div><!--/cta:hero-->
+        <p class="model-note">
+          <strong>Model use is optional and off by default.</strong>
+          No model runs at query time. Search is keyword-only until you configure an embedding model.
+        </p>
+      </div>
+    </section>
+
+    <section id="features" class="section" aria-labelledby="features-title">
+      <div class="wrap">
+        <h2 id="features-title">What is built today</h2>
+        <ul class="cards">
+          <li class="card">
+            <h3>Merchandising</h3>
+            <p>Pin, boost, bury and hide rules with query conditions, time windows and priorities, plus one-way and
+              two-way synonyms. Applied on the next search, no re-index, no model involved.</p>
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#merchandising">Read about merchandising<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Analytics and UBI events</h3>
+            <p>Search volume, zero-result rate, latency and top queries. Clicks, add-to-carts and purchases are
+              accepted and exported in the open User Behavior Insights (UBI) 1.3.0 format.</p>
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#click-and-conversion-events">Read about events<span class="visually-hidden"> and analytics in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Zero-result rewrites</h3>
+            <p>Queries that find nothing can be rescued by rewrites. They are suggested offline, checked against the
+              catalogue, and used only after a person approves each one.</p>
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#zero-result-rewrites">Read about zero-result rewrites<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Hybrid search</h3>
+            <p>Keyword (BM25) and vector results fused in our core search engine. The vector side switches on only when a real
+              embedding model is configured; without one, search stays keyword-only.</p>
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#hybrid-search">Read about hybrid search<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Filters and facets</h3>
+            <p>Custom product attributes become filters and facet counts, so shoppers can narrow results by
+              category, brand or price.</p>
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#facets">Read about facets<span class="visually-hidden"> in the reference</span></a>
+          </li>
+          <li class="card">
+            <h3>Catalogue API</h3>
+            <p>Create an account, get an API key and load your products: up to 1000 per call by <code>product_id</code>, with
+              custom attributes. Rotate or revoke keys and delete the account when you are done.</p>
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Read the catalogue API reference</a>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="how-it-works" class="section section-alt" aria-labelledby="how-title">
+      <div class="wrap">
+        <h2 id="how-title">How it works in five minutes</h2>
+        <p>A local run with <code>curl</code>. Everything stays on your machine. Shortened from the
+          <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/QUICKSTART.md">quickstart</a>, which has the full commands.</p>
+        <ol class="steps">
+          <li>
+            <h3>Create an account and key</h3>
+            <pre tabindex="0"><code>curl -X POST "$API/v1/accounts" -d '{"name": "Quickstart shop"}'
+# The response holds your api_key, shown only once. Keep it as $KEY.</code></pre>
+          </li>
+          <li>
+            <h3>Load products</h3>
+            <pre tabindex="0"><code>curl -X PUT "$API/v1/catalog/products" -H "X-API-Key: $KEY" \
+  -d '{"products": [{"product_id": "SKU-1", "locale": "us",
+       "title": "Grey three-seat sofa"}]}'</code></pre>
+          </li>
+          <li>
+            <h3>Search</h3>
+            <pre tabindex="0"><code>curl -X POST "$API/v1/catalog/search" -H "X-API-Key: $KEY" \
+  -d '{"query": "sofa", "locale": "us", "facets": ["category"]}'</code></pre>
+          </li>
+          <li>
+            <h3>Send a click</h3>
+            <pre tabindex="0"><code>curl -X POST "$API/v1/catalog/events" -H "X-API-Key: $KEY" \
+  -d '{"events": [{"action_name": "click", "query_id": "…"}]}'</code></pre>
+          </li>
+          <li>
+            <h3>Read the analytics</h3>
+            <pre tabindex="0"><code>curl "$API/v1/analytics/summary?days=7" -H "X-API-Key: $KEY"</code></pre>
+          </li>
+        </ol>
+        <p class="small">Headers such as <code>Content-Type</code> and some fields are left out above; copy the
+          commands from the quickstart, not from this page.</p>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="today-title">
+      <div class="wrap two-col">
+        <div>
+          <h2 id="today-title">Where it stands</h2>
+          <ul class="plain-list">
+            <li>You run it yourself, in your own environment.</li>
+            <li>One command starts the whole stack on one machine with Docker Compose: <code>scripts/self_run.sh up</code>. See the <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">self-run guide</a>.</li>
+            <li>Each install includes a sign-up page for a catalogue account and API key, with sign-in through Keycloak.</li>
+            <li>Free tier, then usage-based. Pricing not yet published.</li>
+            <li>Built on our core search engine, with standard indexes and analyzers. Apache 2.0 licence.</li>
+            <li>Click and conversion events are accepted and exported in the open UBI 1.3.0 format, so your behaviour data stays portable.</li>
+            <li>No end-user identity, IP address or headers are stored with searches or events.</li>
+            <li>Storefronts can search and send events from the browser with limited public keys (<code>dpk_</code>: search and events only, from the exact origins you list). Secret keys stay on your server.</li>
+            <li>Each account has a plan with monthly limits that you, the operator, set, and a usage endpoint shows the month's searches, events and products. There is no billing.</li>
+            <li>SQLite suits one host. To run the API on several hosts, use Postgres; a command copies existing SQLite data across.</li>
+          </ul>
+        </div>
+        <div>
+          <h2 id="roadmap-title">On the roadmap</h2>
+          <p>The "agentic" in the name is the roadmap, not built today. No agent loop ships, and the
+            intent layer that would interpret queries with a model is off.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-cta" aria-labelledby="cta-title">
+      <div class="wrap">
+        <h2 id="cta-title">Try it on your own catalogue</h2>
+        <!--cta:bottom--><div class="cta-row">
+          <a class="button" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">Run it yourself</a>
+          <a class="button button-secondary" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Read the docs</a>
+        </div><!--/cta:bottom-->
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>Agentic Search Discovery. <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/LICENSE">Apache 2.0 licence</a>.
+        <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/README.md">README</a>.</p>
+
+    </div>
+  </footer>
+</body>
+</html>

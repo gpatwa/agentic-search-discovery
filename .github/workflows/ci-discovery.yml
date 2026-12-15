@@ -8,6 +8,8 @@ on:
     paths:
       - "services/discovery-api/**"
       - "apps/discovery-web/**"
+      - "apps/landing/**"
+      - "scripts/sync_landing.sh"
       - "infra/terraform/azure-discovery-pilot/**"
       - ".github/workflows/ci-discovery.yml"
   pull_request:
@@ -15,6 +17,8 @@ on:
     paths:
       - "services/discovery-api/**"
       - "apps/discovery-web/**"
+      - "apps/landing/**"
+      - "scripts/sync_landing.sh"
       - "infra/terraform/azure-discovery-pilot/**"
       - ".github/workflows/ci-discovery.yml"
 
@@ -84,6 +88,10 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: apps/discovery-web/package-lock.json
+
+      - name: In-app welcome page matches apps/landing
+        working-directory: .
+        run: sh scripts/sync_landing.sh --check
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund

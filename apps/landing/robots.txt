@@ -1,0 +1,3 @@
+# Not launched yet. See docs/CLOUDFLARE_LANDING.md ("Turn on indexing") for the launch edits.
+User-agent: *
+Disallow: /
