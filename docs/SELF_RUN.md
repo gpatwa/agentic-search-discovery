@@ -139,8 +139,19 @@ DISCOVERY_DATABASE_URL=postgresql://discovery:PASSWORD@db.example.com/discovery
 
 Percent-encode special characters in the password. The address must be reachable from inside the API container (a
 server on this machine is `host.docker.internal` with Docker Desktop, not `127.0.0.1`). The API creates its tables when it
-starts. The SQLite file is then ignored, and its accounts are **not** copied: sign up and load the catalogue again. To go
-back, clear the line and run `up`; the SQLite file is still there.
+starts. The SQLite file is then ignored. To keep its accounts, keys, rules and logs, stop the stack and copy them into the
+empty Postgres before you run `up` (the command refuses a database that already has rows). With the API image, which has
+the command:
+
+```bash
+scripts/self_run.sh down
+docker run --rm --entrypoint python -v discovery-self-run_accounts_data:/data discovery-self-run-discovery-api \
+  -m app.accounts.copy_to_postgres --sqlite /data/accounts.db --postgres-url 'postgresql://discovery:PASSWORD@db.example.com/discovery'
+```
+
+It prints a count per table and never the URL; add `--dry-run` to check first. Product indexes are in OpenSearch and
+need no copy. Then run `up`. Without the copy, sign up and load the catalogue again. To go back, clear the line and run `up`; the
+SQLite file is still there.
 
 Back up with `pg_dump --schema=discovery` in place of the SQLite commands above. More settings, TLS and several hosts:
 [CATALOG_API.md](CATALOG_API.md#postgres-for-several-hosts).

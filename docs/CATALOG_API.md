@@ -47,10 +47,11 @@ export DISCOVERY_DATABASE_URL='postgresql://discovery@db.example.com/discovery?s
   `account_id` column.
 - **PgBouncer** must use session pooling. Allow `DISCOVERY_DATABASE_POOL_SIZE` connections per API process.
 - **Rate limits** are counted per process unless `DISCOVERY_RATE_LIMIT_STORAGE_URI` is shared (see Sign-up protection).
-- **Existing SQLite data is not copied.** Switching starts with an empty database: accounts sign up again and load
-  their catalogues again.
+- **Existing SQLite data** is copied once with `python -m app.accounts.copy_to_postgres --sqlite PATH` into an empty
+  schema (see [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md#copying-sqlite-data)). Without it, switching starts with an empty
+  database.
 
-The operator commands (`app.accounts.delete`, `app.accounts.plan`, `app.merchandising.suggest`) read the same settings.
+The operator commands (`app.accounts.delete`, `app.accounts.plan`, `app.merchandising.suggest`, `app.accounts.copy_to_postgres`) read the same settings.
 Design and reasons: [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md).
 
 ## Routes (under `/api/discovery`)
