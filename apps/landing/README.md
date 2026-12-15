@@ -1,28 +1,45 @@
 # Landing page
 
-The page itself now lives in [`apps/discovery-web/public/welcome/`](../discovery-web/public/welcome/) (`index.html`
-and `styles.css`), so the web app's Docker build, whose context is `apps/discovery-web`, can ship it. This folder
-keeps the notes on what the page may and may not say.
+A static site, built for Cloudflare Pages (build output directory `apps/landing`, no build command): `index.html`,
+`styles.css`, `404.html`, `robots.txt` and `_headers` (CSP, `nosniff`, `Referrer-Policy`, HSTS). **Prepared, not
+deployed.** The owner's steps are in [`docs/CLOUDFLARE_LANDING.md`](../../docs/CLOUDFLARE_LANDING.md); the hostname is
+`discovery.koraiq.dev` (positioning doc, decision 13). Nothing is hosted: the Cloudflare page's calls to action are
+"Run it yourself" ([`docs/SELF_RUN.md`](../../docs/SELF_RUN.md) on GitHub) and the docs, with no `/signup` link.
 
-It is served by the web app on the same origin, at **`/welcome/`** (`/welcome` redirects there), next to the demo at
-`/` and the sign-up page at `/signup`. "Sign up" links to `/signup`; the docs links point to the files on GitHub
-(`blob/main`), because the repository's `docs/` folder is not part of the web image. Nothing is deployed: the owner's
-decision on 2026-12-11 is local only for now, with no Azure. The chosen hostname is `discovery.koraiq.dev`
-(positioning doc, decision 13), but no DNS or hosting is set up. The page keeps `noindex` until they decide
-otherwise.
+## One source, two copies
+
+`apps/landing/index.html` and `styles.css` are the source of truth. The web app also serves the page at `/welcome/`
+(next to the demo and `/signup`; the self-run stack's smoke test checks it), but its Docker build context is
+`apps/discovery-web` and cannot see this folder, so that copy is committed in
+`apps/discovery-web/public/welcome/` and **generated**:
+
+```bash
+scripts/sync_landing.sh           # rewrite the in-app copy from apps/landing
+scripts/sync_landing.sh --check   # exit 1 (with a diff) if it is out of date; CI runs this
+```
+
+Edit only `apps/landing/`, then run the script and commit both. The copies differ only in the three
+`<!--cta:...-->` regions (nav button, hero and bottom buttons), which become "Sign up" (`/signup`) in the app, and a
+"generated" comment. Keep those markers when editing.
 
 ## Preview
 
 ```bash
-cd apps/discovery-web && npm run dev      # then open http://localhost:5173/welcome/
-docker build -t discovery-web apps/discovery-web   # the nginx image serves it as well
+python3 -m http.server 8765 -d apps/landing    # then open http://localhost:8765/
 ```
+
+`_headers` and `404.html` are applied by Cloudflare only; a local server shows neither.
+
+## Launch switch
+
+The page is `noindex` until the owner launches: `<meta name="robots" content="noindex, nofollow">` in `index.html` and
+`Disallow: /` in `robots.txt`. The two launch edits are in `docs/CLOUDFLARE_LANDING.md`.
 
 ## Approved on 2026-12-11
 
 The draft banner is gone. The page now makes only claims about built features, each traceable to a merged PR or doc:
 merchandising and synonyms (PR #63), analytics and UBI events (PR #71), zero-result rewrites (PR #65), hybrid search,
-facets (PR #66), the catalogue API and quickstart (PR #73, `docs/CATALOG_API.md`), sign-up (PR #75, `/signup`), and
+facets (PR #66), the catalogue API and quickstart (PR #73, `docs/CATALOG_API.md`), sign-up (PR #75, `/signup`; in the app copy only), and
 "model use is optional and off by default". It leads with merchandising and analytics and calls the engine "our core
 search engine" (PRs #80, #81). Pricing model only, no numbers: "Free tier, then usage-based. Pricing not yet published."
 
@@ -39,7 +56,13 @@ search engine" (PRs #80, #81). Pricing model only, no numbers: "Free tier, then 
 | Scale, performance or relevance-quality claims | Only small catalogues on single hosts were tested. |
 | Hosted or managed service, paid support, SLA | Self-run first (decision 5); none is available. |
 
+## Added since: built features only
+
+The one-command self-run package (PR #87, `docs/SELF_RUN.md`), sign-up through Keycloak (PR #84), limited public keys
+for browsers (PR #88, replacing the old "keep keys off the browser" line), plans and the usage endpoint (PR #85,
+no billing), and Postgres for several hosts with the SQLite copy command (PRs #93, #96).
+
 ## Content-Security-Policy
 
-The web app's nginx sends a CSP, `nosniff` and `Referrer-Policy: no-referrer`; the page uses no inline script or style,
-so it needs no exception. See `apps/discovery-web/nginx.conf.template` and the Dockerfile.
+`_headers` carries the same policy as the web app's nginx (`apps/discovery-web/nginx.conf.template`) minus the API and
+sign-in origins this page never calls. The page uses no inline script or style, so it needs no exception.

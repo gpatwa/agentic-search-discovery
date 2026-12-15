@@ -272,3 +272,4 @@ Decided on 2026-12-11 (2, 4, 5, 6, 10, 11, 12); the rest are open.
     hosted separately. Sibling products may use other subdomains of `koraiq.dev`. Nothing is configured: no DNS
     record, no hosting and no certificate yet, and decision 11 (local only) still holds. `.dev` is on the browsers'
     HSTS preload list, so every host under it must serve HTTPS from day one.
+    Cloudflare Pages is prepared for the landing page, not deployed ([CLOUDFLARE_LANDING.md](../CLOUDFLARE_LANDING.md)).

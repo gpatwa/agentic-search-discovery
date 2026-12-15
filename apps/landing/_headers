@@ -1,0 +1,7 @@
+# Cloudflare Pages custom headers (applied by Pages, not by a local server).
+# Same policy as apps/discovery-web/nginx.conf.template, without the API and sign-in origins this static page never calls.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Strict-Transport-Security: max-age=31536000
