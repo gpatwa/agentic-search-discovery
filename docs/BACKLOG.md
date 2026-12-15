@@ -11,9 +11,8 @@ remove it when the pull request that delivers it merges.
     build a sign-up page or flow that obtains the token and calls `POST /v1/accounts`.
   - Edge rate limiting or a WAF in front of the API (Azure API Management or a Front Door rule).
   - Per-key search rate limits.
-- **Background rebuilds, what remains:** a queued or running job cannot be cancelled. A starting
-  API process fails jobs queued for more than three lease periods even when another live host holds them, so a rolling
-  restart can interrupt a waiting rebuild (queued jobs have no heartbeat). A failed or interrupted rebuild can leave an unused dated index behind; nothing
+- **Background rebuilds, what remains:** a queued or running job cannot be cancelled, and a queued job is not
+  handed to another process when its process stops (it is failed after three lease periods). A failed or interrupted rebuild can leave an unused dated index behind; nothing
   deletes it automatically. A failed poll of the OpenSearch task fails the whole job instead of retrying.
 - **Measure `compact` memory:** the k-NN native memory statistic read 0 on OpenSearch 3.10.1, so the memory saving of
   the `compact` profile is unmeasured. See `docs/CATALOG_API.md`.

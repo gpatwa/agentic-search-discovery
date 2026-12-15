@@ -116,5 +116,7 @@ concurrent key creation and concurrent migration. CI runs both against a Postgre
 
 - The connection settings are per session, so a PgBouncer in front must use session pooling.
 - Rate limits are per process unless `DISCOVERY_RATE_LIMIT_STORAGE_URI` points at shared storage.
-- An API process that starts fails jobs queued for more than three lease periods, on any host. A rolling restart can
-  therefore interrupt a rebuild that is waiting behind others; it can be started again.
+- A queued job is not handed to another process. If the process that holds it stops, the job is failed as
+  `interrupted` once its owner's heartbeat (`rebuild_owners`, refreshed every lease period, on the database's clock) is
+  three lease periods old, and it can be started again. A job's age alone never fails it, so a starting process leaves
+  jobs that other live hosts hold.

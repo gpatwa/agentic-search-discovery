@@ -267,6 +267,153 @@ def test_fail_stale_marks_old_running_and_queued_jobs_interrupted(backend) -> No
     assert store.active("acct-1") is None  # the account can rebuild again
 
 
+def _owners(backend) -> set[str]:
+    return {row[0] for row in backend.query("SELECT owner_id FROM rebuild_owners")}
+
+
+def test_a_job_queued_long_ago_survives_while_its_owner_is_fresh(backend) -> None:
+    now = [1000.0]
+    mine = backend.rebuilds(clock=lambda: now[0])
+    mine.touch_owner("owner-a", "host-a")
+    job = mine.create("acct-1", "accurate", "owner-a")
+    now[0] = 1900.0  # queued 900 s ago, far over 3 leases of 60 s, but its owner beat just now
+    mine.touch_owner("owner-a", "host-a")
+    starting = backend.another().rebuilds(clock=lambda: now[0])  # a new process starting up
+    starting.touch_owner("owner-b", "host-b")
+    assert starting.fail_stale(180) == 0
+    assert mine.get("acct-1", job.job_id).status == "queued"
+    assert _owners(backend) == {"owner-a", "owner-b"}
+
+
+def test_a_queued_job_whose_owner_went_quiet_is_failed(backend) -> None:
+    now = [1000.0]
+    store = backend.rebuilds(clock=lambda: now[0])
+    store.touch_owner("owner-a", "host-a")
+    job = store.create("acct-1", "accurate", "owner-a")
+    now[0] = 1100.0
+    assert store.fail_stale(150) == 0  # last seen 100 s ago
+    now[0] = 1200.0
+    assert store.fail_stale(150) == 1
+    ended = store.get("acct-1", job.job_id)
+    assert (ended.status, ended.error) == ("failed", "interrupted")
+
+
+def test_a_queued_job_without_an_owner_row_falls_back_to_its_age(backend) -> None:
+    now = [1000.0]
+    store = backend.rebuilds(clock=lambda: now[0])
+    legacy = store.create("acct-1", "accurate")  # no owner id at all
+    orphan = store.create("acct-2", "accurate", "owner-gone")  # an owner id with no row
+    now[0] = 1100.0
+    young = store.create("acct-3", "accurate", "owner-gone")
+    now[0] = 1200.0
+    assert store.fail_stale(150) == 2  # the two created at 1000; the one created at 1100 is under 150 s old
+    assert store.get("acct-1", legacy.job_id).status == "failed"
+    assert store.get("acct-2", orphan.job_id).status == "failed"
+    assert store.get("acct-3", young.job_id).status == "queued"
+
+
+def test_running_jobs_are_judged_by_their_heartbeat_not_their_owner(backend) -> None:
+    now = [1000.0]
+    store = backend.rebuilds(clock=lambda: now[0])
+    store.touch_owner("owner-a", "host-a")
+    expired = store.create("acct-1", "accurate", "owner-a")
+    fresh = store.create("acct-2", "accurate", "owner-a")
+    assert store.mark_running(expired.job_id) and store.mark_running(fresh.job_id)
+    now[0] = 1100.0
+    store.heartbeat(fresh.job_id)
+    store.touch_owner("owner-a", "host-a")  # the owner is alive, but one job stopped beating
+    now[0] = 1200.0
+    assert store.fail_stale(150) == 1
+    assert store.get("acct-1", expired.job_id).status == "failed"
+    assert store.get("acct-2", fresh.job_id).status == "running"
+    store.remove_owner("owner-a")  # a missing owner does not matter to a running job
+    assert store.fail_stale(150) == 0
+    assert store.get("acct-2", fresh.job_id).status == "running"
+
+
+def test_the_sweep_deletes_old_owner_rows_and_keeps_fresh_ones(backend) -> None:
+    now = [1000.0]
+    store = backend.rebuilds(clock=lambda: now[0])
+    store.touch_owner("old", "host-a")
+    now[0] = 1100.0
+    store.touch_owner("fresh", "host-b")
+    store.touch_owner("fresh", "host-b")  # touching again updates, never duplicates
+    now[0] = 1200.0
+    store.fail_stale(150)
+    assert _owners(backend) == {"fresh"}
+    store.remove_owner("fresh")
+    assert _owners(backend) == set()
+
+
+def test_a_runner_registers_its_owner_and_shutdown_removes_it(backend) -> None:
+    now = [1000.0]
+    store = backend.rebuilds(clock=lambda: now[0])
+    runner = RebuildRunner(
+        store, lambda job, progress: None, lease_seconds=60, executor=InlineExecutor(), owner_id="runner-1"
+    )
+    try:
+        assert _owners(backend) == {"runner-1"}
+        job = runner.submit("acct-1", "accurate")
+        assert store.get("acct-1", job.job_id).status == "succeeded"  # inline: it ran
+    finally:
+        runner.shutdown()
+    assert _owners(backend) == set()
+
+    queued = store.create("acct-2", "accurate", "runner-1")  # left queued by the runner that stopped
+    now[0] = 1100.0
+    assert store.fail_stale(180) == 0
+    now[0] = 1200.0
+    assert store.fail_stale(180) == 1
+    assert store.get("acct-2", queued.job_id).status == "failed"
+
+
+def test_a_runner_beat_keeps_its_queued_job_alive(backend) -> None:
+    now = [1000.0]
+    store = backend.rebuilds(clock=lambda: now[0])
+    runner = RebuildRunner(store, lambda job, progress: None, lease_seconds=3600, executor=ThreadPoolExecutor(1))
+    try:
+        job = store.create("acct-1", "accurate", runner.owner_id)
+        now[0] = 1500.0
+        runner.beat()
+        assert backend.another().rebuilds(clock=lambda: now[0]).fail_stale(180) == 0
+        assert store.get("acct-1", job.job_id).status == "queued"
+    finally:
+        runner.shutdown()
+
+
+def test_a_sqlite_file_from_before_owners_opens_and_its_queued_job_has_no_owner(tmp_path) -> None:
+    import sqlite3
+
+    from app.accounts.rebuilds import SqliteRebuildStore
+
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE rebuild_jobs (
+                job_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, vector_profile TEXT NOT NULL, status TEXT NOT NULL,
+                documents_total INTEGER, documents_done INTEGER NOT NULL DEFAULT 0, reused_vectors INTEGER, error TEXT,
+                created_at REAL NOT NULL, started_at REAL, finished_at REAL, heartbeat_at REAL NOT NULL
+            );
+            INSERT INTO rebuild_jobs (job_id, account_id, vector_profile, status, created_at, heartbeat_at)
+            VALUES ('rb-old', 'acct-1', 'accurate', 'queued', 1000, 1000);
+            """
+        )
+    connection.close()
+    now = [1100.0]
+    store = SqliteRebuildStore(path, clock=lambda: now[0])
+    try:
+        assert store.get("acct-1", "rb-old").status == "queued"
+        assert store.fail_stale(150) == 0
+        now[0] = 1200.0
+        assert store.fail_stale(150) == 1  # no owner row: judged by age
+        assert store.get("acct-1", "rb-old").error == "interrupted"
+        store.touch_owner("o", "h")
+        store.remove_owner("o")
+    finally:
+        store.close()
+
+
 def test_an_interrupted_job_cannot_be_resurrected_by_its_worker(backend) -> None:
     now = [1000.0]
     store = backend.rebuilds(clock=lambda: now[0])

@@ -128,12 +128,14 @@ def create_app() -> FastAPI:
     )
     if storage:
         catalog.rebuilds = storage.rebuilds()
-        # A job whose process died (no heartbeat for three lease periods) can never finish: fail it so the account can retry.
-        catalog.rebuilds.fail_stale(3 * settings.rebuild_lease_seconds)
+        # The runner registers this process as an owner first, so the sweep sees it as alive.
         catalog.rebuild_runner = RebuildRunner(
             catalog.rebuilds, catalog.run_rebuild, lease_seconds=settings.rebuild_lease_seconds,
             workers=settings.rebuild_workers,
         )
+        # A job whose process died (a running job with no heartbeat, a queued job whose owner has not been seen, for
+        # three lease periods) can never finish: fail it so the account can retry.
+        catalog.rebuilds.fail_stale(3 * settings.rebuild_lease_seconds)
     else:
         catalog.rebuilds = None
         catalog.rebuild_runner = None
