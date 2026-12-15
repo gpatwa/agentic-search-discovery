@@ -47,3 +47,73 @@ def test_versions_and_bounds_are_validated():
         train_offline_ranker(dataset, RankerTrainingConfig(dataset_version="other", use_lightgbm=False))
     with pytest.raises(ValueError, match="max_rows"):
         train_offline_ranker(dataset, RankerTrainingConfig(max_rows=0, use_lightgbm=False))
+
+
+class _FakeArray:
+    def __init__(self, data, dtype):
+        self.data, self.dtype = data, dtype
+        self.shape = (len(data), len(data[0])) if data and isinstance(data[0], (tuple, list)) else (len(data),)
+
+    def reshape(self, *shape):
+        self.shape = shape
+        return self
+
+
+def _install_fakes(monkeypatch):
+    """Stub numpy and lightgbm so the test runs without either installed."""
+    import sys
+    import types
+
+    seen = {}
+    np = types.ModuleType("numpy")
+    np.float64 = "float64"
+    np.asarray = lambda data, dtype=None: _FakeArray(list(data), dtype)
+    np.zeros = lambda shape, dtype=None: _FakeArray([(0.0,) * shape[1]] * shape[0], dtype)
+    lgb = types.ModuleType("lightgbm")
+
+    class _Booster:
+        def feature_importance(self, importance_type="split"):
+            return [1.0] * len(seen["names"])
+
+        def predict(self, data):
+            seen["predict"] = data
+            return [0.25]
+
+    def dataset(features, label=None, feature_name=None, free_raw_data=True):
+        seen.update(features=features, label=label, names=feature_name)
+        return object()
+
+    lgb.Dataset = dataset
+    lgb.train = lambda params, train, num_boost_round=100: _Booster()
+    monkeypatch.setitem(sys.modules, "numpy", np)
+    monkeypatch.setitem(sys.modules, "lightgbm", lgb)
+    return seen
+
+
+def test_lightgbm_receives_float64_arrays_not_tuples(monkeypatch):
+    seen = _install_fakes(monkeypatch)
+    result = train_offline_ranker(_dataset(), RankerTrainingConfig(use_lightgbm=True))
+    assert result.manifest.trainer == "lightgbm" and not result.manifest.fallback
+    rows = seen["features"].shape[0]
+    assert seen["features"].dtype == "float64" and isinstance(seen["features"], _FakeArray)
+    assert seen["features"].shape == (rows, len(seen["names"]))
+    assert seen["label"].dtype == "float64" and seen["label"].shape == (rows,)
+    assert all(name.isalnum() for name in seen["names"])
+    assert seen["predict"].shape == (1, len(seen["names"]))
+
+
+def test_fallback_logs_its_reason(monkeypatch, caplog):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "lightgbm", None)  # makes `import lightgbm` raise ImportError
+    with caplog.at_level("WARNING", logger="app.training.ranker"):
+        result = train_offline_ranker(_dataset(), RankerTrainingConfig(use_lightgbm=True))
+    assert result.manifest.fallback and result.manifest.fallback_reason == "lightgbm_unavailable"
+    assert any("lightgbm_unavailable" in record.getMessage() for record in caplog.records)
+
+
+def test_real_lightgbm_path_is_used_when_installed():
+    pytest.importorskip("numpy")
+    pytest.importorskip("lightgbm")
+    result = train_offline_ranker(_dataset(), RankerTrainingConfig(use_lightgbm=True, epochs=2))
+    assert result.manifest.trainer == "lightgbm" and not result.manifest.fallback

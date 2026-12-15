@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import math
 from dataclasses import dataclass
 from typing import Any, Sequence
@@ -12,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.ranking.contracts import FeatureValue
 from app.training.examples import TimeSplit, TrainingDataset, TrainingExample
+
+logger = logging.getLogger(__name__)
 
 _MAX_ROWS = 50_000
 _MAX_FEATURES = 512
@@ -109,14 +112,16 @@ def train_offline_ranker(dataset: TrainingDataset, config: RankerTrainingConfig 
     if settings.use_lightgbm:
         try:
             coefficients, intercept = _fit_lightgbm(train_rows, feature_names, settings)
-        except ImportError:
+        except ImportError as exc:
             fallback = True
             fallback_reason = "lightgbm_unavailable"
+            logger.warning("ranker training fell back to the linear trainer: %s (%s: %s)", fallback_reason, type(exc).__name__, exc)
             trainer = "deterministic-linear"
             coefficients, intercept = _fit_linear(train_rows, len(feature_names), settings)
-        except Exception as exc:  # pragma: no cover - provider failures vary by install
+        except Exception as exc:  # provider failures vary by install
             fallback = True
             fallback_reason = f"lightgbm_error:{type(exc).__name__}"[:128]
+            logger.warning("ranker training fell back to the linear trainer: %s (%s)", fallback_reason, exc)
             trainer = "deterministic-linear"
             coefficients, intercept = _fit_linear(train_rows, len(feature_names), settings)
     else:
@@ -239,8 +244,13 @@ def _fit_linear(rows: Sequence[_Row], feature_count: int, config: RankerTraining
 
 def _fit_lightgbm(rows: Sequence[_Row], feature_names: Sequence[str], config: RankerTrainingConfig) -> tuple[tuple[float, ...], float]:
     import lightgbm as lgb  # type: ignore[import-not-found]
+    import numpy as np  # type: ignore[import-not-found]
 
-    train = lgb.Dataset([row.values for row in rows], label=[row.label for row in rows], feature_name=list(feature_names), free_raw_data=False)
+    # LightGBM rejects JSON special characters (such as ':') in feature names, so use index names.
+    # LightGBM needs numpy arrays (rows x features, float64), not lists of tuples.
+    features = np.asarray([row.values for row in rows], dtype=np.float64).reshape(len(rows), len(feature_names))
+    labels = np.asarray([row.label for row in rows], dtype=np.float64)
+    train = lgb.Dataset(features, label=labels, feature_name=[f"f{index}" for index in range(len(feature_names))], free_raw_data=False)
     booster = lgb.train(
         {"objective": "regression", "verbosity": -1, "seed": config.seed, "feature_fraction_seed": config.seed, "bagging_seed": config.seed, "data_random_seed": config.seed, "num_leaves": 7, "learning_rate": config.learning_rate, "feature_fraction": 1.0, "bagging_fraction": 1.0, "deterministic": True},
         train,
@@ -249,7 +259,7 @@ def _fit_lightgbm(rows: Sequence[_Row], feature_names: Sequence[str], config: Ra
     values = booster.feature_importance(importance_type="gain")
     total = float(sum(values)) or 1.0
     coefficients = tuple(float(value) / total for value in values)
-    return coefficients, float(booster.predict([tuple(0.0 for _ in feature_names)])[0])
+    return coefficients, float(booster.predict(np.zeros((1, len(feature_names)), dtype=np.float64))[0])
 
 
 def _metrics(rows: Sequence[_Row], coefficients: Sequence[float], intercept: float) -> dict[str, float]:
