@@ -19,6 +19,7 @@ from app.merchandising import (
     MerchandisingStore,
     QueryRewrite,
     RewriteBody,
+    RewriteStatus,
     Rule,
     RuleBody,
     SynonymBody,
@@ -131,6 +132,14 @@ def list_rewrites(
 @router.post("/v1/merchandising/rewrites", response_model=QueryRewrite, status_code=201)
 def create_rewrite(body: RewriteBody, account: Account = Depends(require_account)) -> QueryRewrite:
     """Add a rewrite by hand. A person typed it, so it is approved at once; it must find at least one product."""
+    return add_checked_rewrite(account, body, status="approved", source="manual")
+
+
+def add_checked_rewrite(account: Account, body: RewriteBody, *, status: RewriteStatus, source: str) -> QueryRewrite:
+    """Store a rewrite after checking that it finds at least one product (searched without merchandising).
+
+    Used by the manual route (approved at once) and by MCP proposals (``suggested``, like the offline job's).
+    """
     store = _store()
     found = catalog.run_search(account, ProductSearchRequest(query=body.rewrite, page_size=3), merchandise=False)
     if found.error is not None:
@@ -139,7 +148,7 @@ def create_rewrite(body: RewriteBody, account: Account = Depends(require_account
         raise HTTPException(status_code=422, detail="That rewrite finds no products in this catalogue.")
     try:
         return store.add_rewrite(
-            account.account_id, body, status="approved", source="manual", products_found=found.total_matches,
+            account.account_id, body, status=status, source=source, products_found=found.total_matches,
             sample_product_ids=tuple(result.product_id for result in found.results[:3]),
         )
     except (DuplicateRewrite, LimitReached) as exc:

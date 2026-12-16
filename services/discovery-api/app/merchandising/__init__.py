@@ -7,6 +7,7 @@ from app.merchandising.models import (
     Pin,
     QueryRewrite,
     RewriteBody,
+    RewriteStatus,
     Rule,
     RuleBody,
     SynonymBody,
@@ -16,6 +17,6 @@ from app.merchandising.store import DuplicateRewrite, LimitReached, Merchandisin
 
 __all__ = [
     "Boost", "Condition", "DuplicateRewrite", "LimitReached", "MerchandisingStore", "Pin", "QueryRewrite", "RewriteBody",
-    "Rule", "RuleBody", "SqliteMerchandisingStore",
+    "RewriteStatus", "Rule", "RuleBody", "SqliteMerchandisingStore",
     "SynonymBody", "SynonymSet", "apply_rules", "contains_phrase", "expand", "matching_rules",
 ]

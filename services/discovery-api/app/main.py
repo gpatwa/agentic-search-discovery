@@ -25,7 +25,7 @@ from app.intelligence.telemetry import InstrumentedIntentProvider
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
-from app.routes import catalog, home, interactions, merchandising, products, search
+from app.routes import catalog, home, interactions, mcp, merchandising, products, search
 from app.routes.rebuild_runner import RebuildRunner
 from app.security import TokenVerifier, public_keys, rate_limit
 from app.security.signup_identity import SignupIdentityVerifier
@@ -33,7 +33,9 @@ from app.storage.stores import open_storage
 
 API_PREFIX = "/api/discovery"
 # Every router mounted under API_PREFIX (public_keys.install and the route-guard test read this list).
-API_ROUTERS = (search.router, products.router, catalog.router, merchandising.router, home.router, interactions.router)
+API_ROUTERS = (
+    search.router, products.router, catalog.router, merchandising.router, mcp.router, home.router, interactions.router,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -145,6 +147,7 @@ def create_app() -> FastAPI:
     if storage:  # after every store has created its tables
         storage.guard()
     catalog.vector_weight = settings.hybrid_vector_weight
+    mcp.enabled = settings.mcp_enabled
     catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
 
     rebuild_runner = catalog.rebuild_runner
