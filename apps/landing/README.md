@@ -1,7 +1,8 @@
 # Landing page
 
 A static site, built for Cloudflare Pages (output directory `apps/landing`, no build command): `index.html`,
-`styles.css`, `404.html`, `robots.txt` and `_headers` (CSP, `nosniff`, `Referrer-Policy`, HSTS). **Prepared, not
+`styles.css`, `404.html`, `robots.txt`, `sitemap.xml`, `llms.txt` and `_headers` (CSP, `nosniff`, `Referrer-Policy`,
+HSTS). **Prepared, not
 deployed.** A workflow (`.github/workflows/landing-deploy.yml`) deploys it once the owner adds two secrets; see [`docs/CLOUDFLARE_LANDING.md`](../../docs/CLOUDFLARE_LANDING.md); the hostname is
 `discovery.koraiq.dev` (positioning doc, decision 13). Nothing is hosted: the Cloudflare page's calls to action are
 "Run it yourself" ([`docs/SELF_RUN.md`](../../docs/SELF_RUN.md) on GitHub) and the docs, with no `/signup` link.
@@ -11,7 +12,8 @@ deployed.** A workflow (`.github/workflows/landing-deploy.yml`) deploys it once 
 `apps/landing/index.html` and `styles.css` are the source of truth. The web app also serves the page at `/welcome/`
 (next to the demo and `/signup`; the self-run stack's smoke test checks it), but its Docker build context is
 `apps/discovery-web` and cannot see this folder, so that copy is committed in
-`apps/discovery-web/public/welcome/` and **generated**:
+`apps/discovery-web/public/welcome/` and **generated** (only `index.html` and `styles.css`; `robots.txt`, `sitemap.xml`
+and `llms.txt` belong to the public site alone):
 
 ```bash
 scripts/sync_landing.sh           # rewrite the in-app copy from apps/landing
@@ -19,8 +21,10 @@ scripts/sync_landing.sh --check   # exit 1 (with a diff) if it is out of date; C
 ```
 
 Edit only `apps/landing/`, then run the script and commit both. The copies differ only in the three
-`<!--cta:...-->` regions (nav button, hero and bottom buttons), which become "Sign up" (`/signup`) in the app, and a
-"generated" comment. Keep those markers when editing.
+`<!--cta:...-->` regions (nav button, hero and bottom buttons), which become "Sign up" (`/signup`) in the app; the
+`<!--seo:robots-->` region (the canonical link), which becomes `<meta name="robots" content="noindex, nofollow">` in
+the app so self-run installs do not compete with the public page; and a "generated" comment. Keep those markers when
+editing.
 
 ## Preview
 
@@ -30,17 +34,23 @@ python3 -m http.server 8765 -d apps/landing    # then open http://localhost:8765
 
 `_headers` and `404.html` are applied by Cloudflare only; a local server shows neither.
 
-## Launch switch
+## Indexing
 
-The page is `noindex` until the owner launches: `<meta name="robots" content="noindex, nofollow">` in `index.html` and
-`Disallow: /` in `robots.txt`. The two launch edits are in `docs/CLOUDFLARE_LANDING.md`.
+Indexing is **on since 2026-12-15** (owner's approval). `index.html` has no robots meta and carries a canonical link,
+a meta description, and Open Graph and Twitter tags. There is no `og:image`. `robots.txt` allows every crawler, lists
+explicit `Allow: /` groups for the main search and AI crawlers, and names `sitemap.xml`. `llms.txt` summarises the
+product and links the docs, under the same claim rules as the page. `404.html` and the in-app `/welcome/` copy stay
+`noindex`. Neither `_headers` nor nginx sends an `X-Robots-Tag`. To turn indexing off again, see
+`docs/CLOUDFLARE_LANDING.md`.
 
 ## Approved on 2026-12-11
 
 The draft banner is gone. The page now makes only claims about built features, each traceable to a merged PR or doc:
 merchandising and synonyms (PR #63), analytics and UBI events (PR #71), zero-result rewrites (PR #65), hybrid search,
 facets (PR #66), the catalogue API and quickstart (PR #73, `docs/CATALOG_API.md`), sign-up (PR #75, `/signup`; in the app copy only), and
-"model use is optional and off by default". It leads with merchandising and analytics and calls the engine "our core
+"model use is optional and off by default" (that line left the page on 2026-12-15 at the owner's request: it led with
+plain keyword search and gave no reason to adopt; vector search is still mentioned only with its qualifier, in the
+hybrid search card). It leads with merchandising and analytics and calls the engine "our core
 search engine" (PRs #80, #81). Pricing model only, no numbers: "Free tier, then usage-based. Pricing not yet published."
 
 ## Still left out

@@ -39,15 +39,15 @@ Every step is safe to repeat.
 
 Nothing else is manual. `koraiq.dev` must use Cloudflare DNS for the domain to attach by itself.
 
-## Turn on indexing at launch
+## Indexing (on since 2026-12-15)
 
-While the site is not launched it carries two blockers; the workflow leaves them as they are. At launch, make exactly
-these two edits and merge to `main` (the workflow redeploys):
+The owner approved indexing on 2026-12-15. `apps/landing/index.html` has no robots meta and links its canonical URL.
+`apps/landing/robots.txt` allows all crawlers, with explicit groups for the main search and AI crawlers, and names
+`apps/landing/sitemap.xml`. `apps/landing/llms.txt` gives crawlers a summary and the doc links. `404.html` stays
+`noindex`. The in-app `/welcome/` copy stays `noindex` too: `scripts/sync_landing.sh` turns the canonical link into a
+robots meta there, so self-run installs do not compete with the public page.
 
-1. In `apps/landing/index.html`, delete the line `<meta name="robots" content="noindex, nofollow">`.
-2. In `apps/landing/robots.txt`, replace `Disallow: /` with an empty `Disallow:` (or delete the file).
+To turn indexing off again, put `<meta name="robots" content="noindex, nofollow">` back in `index.html`, set
+`robots.txt` to `User-agent: *` and `Disallow: /`, run `scripts/sync_landing.sh` and merge to `main`.
 
-Then run `scripts/sync_landing.sh` and commit the result: the in-app `/welcome/` copy follows the same edit (CI fails
-if it does not). `404.html` stays `noindex`.
-
-Before launching, re-read what the page may say in [`apps/landing/README.md`](../apps/landing/README.md).
+Before changing the copy, re-read what the page may say in [`apps/landing/README.md`](../apps/landing/README.md).

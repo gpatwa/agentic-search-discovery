@@ -3,9 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light dark">
   <title>Agentic Search Discovery: merchandising and search analytics you run yourself</title>
-  <meta name="description" content="Merchandising rules, synonyms, search analytics and click and conversion events in the open UBI format, run yourself under Apache 2.0, with hybrid keyword and vector search and model use optional and off by default.">
+  <meta name="description" content="Merchandising rules, synonyms, search analytics and click and conversion events in the open UBI format, on a search engine you run yourself.">
+  <!--seo:robots--><link rel="canonical" href="https://discovery.koraiq.dev/"><!--/seo:robots-->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://discovery.koraiq.dev/">
+  <meta property="og:site_name" content="Agentic Search Discovery">
+  <meta property="og:title" content="Agentic Search Discovery: merchandising and search analytics you run yourself">
+  <meta property="og:description" content="Merchandising rules, synonyms, search analytics and click and conversion events in the open UBI format, on a search engine you run yourself.">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Agentic Search Discovery: merchandising and search analytics you run yourself">
+  <meta name="twitter:description" content="Merchandising rules, synonyms, search analytics and click and conversion events in the open UBI format, on a search engine you run yourself.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -13,13 +22,21 @@
 
   <header class="site-header">
     <div class="wrap header-row">
-      <a class="wordmark" href="#main">Agentic Search Discovery</a>
+      <a class="wordmark" href="#main">
+        <svg class="mark" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true" focusable="false">
+          <rect class="mark-bg" x="1" y="1" width="30" height="30" rx="9"/>
+          <circle class="mark-fg" cx="14" cy="14" r="6.5" fill="none" stroke-width="2.6"/>
+          <path class="mark-fg" d="M19 19l5.5 5.5" fill="none" stroke-width="2.6" stroke-linecap="round"/>
+          <path class="mark-dot" d="M11 14h6M14 11v6" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <span>Agentic Search Discovery</span>
+      </a>
       <nav aria-label="Main">
         <ul class="nav-list">
           <li><a href="#features">Features</a></li>
-          <li><a href="#how-it-works">How it works</a></li>
+          <li class="nav-extra"><a href="#how-it-fits">How it fits</a></li>
+          <li class="nav-extra"><a href="#how-it-works">Quickstart</a></li>
           <li><a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Docs</a></li>
-          <li><a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/QUICKSTART.md">Get started</a></li>
           <!--cta:nav--><li><a class="button button-small" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">Run it yourself</a></li><!--/cta:nav-->
         </ul>
       </nav>
@@ -28,113 +45,326 @@
 
   <main id="main" tabindex="-1">
     <section class="hero" aria-labelledby="hero-title">
-      <div class="wrap">
-        <h1 id="hero-title">Merchandising and search analytics on a search engine you run yourself</h1>
-        <p class="lede">
-          For teams who run their own search, or must keep data in their own environment. Built on our core search
-          engine, it adds what a search engine alone does not give you: merchandising rules (pin, boost, bury, hide), synonyms and human-approved
-          zero-result rewrites, multi-tenant API keys, search analytics, and click and conversion events in the open
-          UBI format. Hybrid keyword and vector search comes with it, and model use is optional and off by default.
-          Run it yourself under the Apache 2.0 licence.
-        Free tier, then usage-based. Pricing not yet published.
-        </p>
-        <!--cta:hero--><div class="cta-row">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Self-run · Apache 2.0 · Open UBI events</p>
+          <h1 id="hero-title">Merchandising and search analytics on a search engine <span class="hl">you run yourself</span></h1>
+          <p class="lede">
+            For teams who run their own search, or must keep data in their own environment. Built on our core search
+            engine, it adds what a search engine alone does not give you: merchandising rules (pin, boost, bury, hide),
+            synonyms and human-approved zero-result rewrites, multi-tenant API keys, search analytics, and click and
+            conversion events in the open UBI format.
+          </p>
+          <p class="lede-small">Run it yourself under the Apache 2.0 licence. Free tier, then usage-based. Pricing not
+            yet published.</p>
+          <!--cta:hero--><div class="cta-row">
           <a class="button" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">Run it yourself</a>
           <a class="button button-secondary" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Read the docs</a>
         </div><!--/cta:hero-->
-        <p class="model-note">
-          <strong>Model use is optional and off by default.</strong>
-          No model runs at query time. Search is keyword-only until you configure an embedding model.
-        </p>
+        </div>
+
+        <figure class="console hero-visual" aria-labelledby="console-caption">
+          <div class="console-bar">
+            <span class="dots" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span class="console-title"><span class="method">POST</span> /v1/catalog/search</span>
+          </div>
+          <pre class="console-code" tabindex="0"><code><span class="t-p">{</span>
+  <span class="t-k">"query"</span><span class="t-p">:</span> <span class="t-s">"sofa"</span><span class="t-p">,</span>
+  <span class="t-k">"locale"</span><span class="t-p">:</span> <span class="t-s">"us"</span><span class="t-p">,</span>
+  <span class="t-k">"facets"</span><span class="t-p">:</span> <span class="t-p">[</span><span class="t-s">"category"</span><span class="t-p">]</span>
+<span class="t-p">}</span></code></pre>
+          <div class="console-results">
+            <p class="console-label">Results, after the merchandising rule for “sofa”</p>
+            <ol class="results">
+              <li class="result">
+                <span class="thumb thumb-a" aria-hidden="true"></span>
+                <span class="result-body"><span class="result-title">Grey three-seat sofa</span><span class="result-id">SKU-1</span></span>
+                <span class="tag tag-pin">
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6zM12 14v7" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>
+                  Pinned
+                </span>
+              </li>
+              <li class="result">
+                <span class="thumb thumb-b" aria-hidden="true"></span>
+                <span class="result-body"><span class="result-title">Linen two-seat sofa</span><span class="result-id">SKU-4</span></span>
+                <span class="tag tag-boost">
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>
+                  Boosted
+                </span>
+              </li>
+              <li class="result result-hidden">
+                <span class="thumb thumb-c" aria-hidden="true"></span>
+                <span class="result-body"><span class="result-title">Old corner sofa</span><span class="result-id">SKU-OLD</span></span>
+                <span class="tag tag-hide">
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 9 6 9 6a16 16 0 0 1-2.6 3.2M6.2 7.6C4.2 9.2 3 12 3 12s4 6 9 6a8.6 8.6 0 0 0 3.6-.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>
+                  Hidden
+                </span>
+              </li>
+            </ol>
+            <p class="console-facets"><span class="facet-key">category</span> <span class="chip">Sofas</span> <span class="chip">Sofa beds</span></p>
+          </div>
+          <figcaption id="console-caption">Illustration: a merchandising rule pins one product, boosts another and hides a third. Shortened.</figcaption>
+        </figure>
       </div>
+    </section>
+
+    <section class="facts" aria-label="At a glance">
+      <ul class="wrap facts-list">
+        <li>Built on our core search engine</li>
+        <li>Events in the open UBI 1.3.0 format</li>
+        <li>Apache 2.0 licence</li>
+        <li>Runs in your own environment</li>
+      </ul>
     </section>
 
     <section id="features" class="section" aria-labelledby="features-title">
       <div class="wrap">
-        <h2 id="features-title">What is built today</h2>
+        <div class="section-head">
+          <p class="kicker">Features</p>
+          <h2 id="features-title">What is built today</h2>
+          <p class="section-lede">Every feature below ships in the repository and is described in the catalogue API reference.</p>
+        </div>
         <ul class="cards">
           <li class="card">
+            <span class="icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" focusable="false"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6zM12 14v7"/></svg>
+            </span>
             <h3>Merchandising</h3>
             <p>Pin, boost, bury and hide rules with query conditions, time windows and priorities, plus one-way and
               two-way synonyms. Applied on the next search, no re-index, no model involved.</p>
-            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#merchandising">Read about merchandising<span class="visually-hidden"> in the reference</span></a>
+            <a class="card-link" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#merchandising">Read about merchandising<span class="visually-hidden"> in the reference</span></a>
           </li>
           <li class="card">
+            <span class="icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" focusable="false"><path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/></svg>
+            </span>
             <h3>Analytics and UBI events</h3>
             <p>Search volume, zero-result rate, latency and top queries. Clicks, add-to-carts and purchases are
               accepted and exported in the open User Behavior Insights (UBI) 1.3.0 format.</p>
-            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#click-and-conversion-events">Read about events<span class="visually-hidden"> and analytics in the reference</span></a>
+            <a class="card-link" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#click-and-conversion-events">Read about events<span class="visually-hidden"> and analytics in the reference</span></a>
           </li>
           <li class="card">
+            <span class="icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" focusable="false"><path d="M4 7h10a5 5 0 0 1 0 10H8M11 14l-3 3 3 3"/><path d="M17 4l1.5 1.5L21 3"/></svg>
+            </span>
             <h3>Zero-result rewrites</h3>
             <p>Queries that find nothing can be rescued by rewrites. They are suggested offline, checked against the
               catalogue, and used only after a person approves each one.</p>
-            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#zero-result-rewrites">Read about zero-result rewrites<span class="visually-hidden"> in the reference</span></a>
+            <a class="card-link" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#zero-result-rewrites">Read about zero-result rewrites<span class="visually-hidden"> in the reference</span></a>
           </li>
           <li class="card">
+            <span class="icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" focusable="false"><circle cx="9" cy="12" r="5.5"/><circle cx="15" cy="12" r="5.5"/></svg>
+            </span>
             <h3>Hybrid search</h3>
             <p>Keyword (BM25) and vector results fused in our core search engine. The vector side switches on only when a real
               embedding model is configured; without one, search stays keyword-only.</p>
-            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#hybrid-search">Read about hybrid search<span class="visually-hidden"> in the reference</span></a>
+            <a class="card-link" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#hybrid-search">Read about hybrid search<span class="visually-hidden"> in the reference</span></a>
           </li>
           <li class="card">
+            <span class="icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" focusable="false"><path d="M3 5h18l-7 8v6l-4 2v-8L3 5z"/></svg>
+            </span>
             <h3>Filters and facets</h3>
             <p>Custom product attributes become filters and facet counts, so shoppers can narrow results by
               category, brand or price.</p>
-            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#facets">Read about facets<span class="visually-hidden"> in the reference</span></a>
+            <a class="card-link" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#facets">Read about facets<span class="visually-hidden"> in the reference</span></a>
           </li>
           <li class="card">
+            <span class="icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" focusable="false"><path d="M8 4c-2 0-3 1-3 3v2.5C5 11 4 12 3 12c1 0 2 1 2 2.5V17c0 2 1 3 3 3M16 4c2 0 3 1 3 3v2.5c0 1.5 1 2.5 2 2.5-1 0-2 1-2 2.5V17c0 2-1 3-3 3"/></svg>
+            </span>
             <h3>Catalogue API</h3>
             <p>Create an account, get an API key and load your products: up to 1000 per call by <code>product_id</code>, with
               custom attributes. Rotate or revoke keys and delete the account when you are done.</p>
-            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Read the catalogue API reference</a>
+            <a class="card-link" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Read the catalogue API reference</a>
           </li>
         </ul>
       </div>
     </section>
 
-    <section id="how-it-works" class="section section-alt" aria-labelledby="how-title">
+    <section id="how-it-fits" class="section section-alt" aria-labelledby="fits-title">
       <div class="wrap">
-        <h2 id="how-title">How it works in five minutes</h2>
-        <p>A local run with <code>curl</code>. Everything stays on your machine. Shortened from the
-          <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/QUICKSTART.md">quickstart</a>, which has the full commands.</p>
-        <ol class="steps">
-          <li>
-            <h3>Create an account and key</h3>
-            <pre tabindex="0"><code>curl -X POST "$API/v1/accounts" -d '{"name": "Quickstart shop"}'
-# The response holds your api_key, shown only once. Keep it as $KEY.</code></pre>
-          </li>
-          <li>
-            <h3>Load products</h3>
-            <pre tabindex="0"><code>curl -X PUT "$API/v1/catalog/products" -H "X-API-Key: $KEY" \
-  -d '{"products": [{"product_id": "SKU-1", "locale": "us",
-       "title": "Grey three-seat sofa"}]}'</code></pre>
-          </li>
-          <li>
-            <h3>Search</h3>
-            <pre tabindex="0"><code>curl -X POST "$API/v1/catalog/search" -H "X-API-Key: $KEY" \
-  -d '{"query": "sofa", "locale": "us", "facets": ["category"]}'</code></pre>
-          </li>
-          <li>
-            <h3>Send a click</h3>
-            <pre tabindex="0"><code>curl -X POST "$API/v1/catalog/events" -H "X-API-Key: $KEY" \
-  -d '{"events": [{"action_name": "click", "query_id": "…"}]}'</code></pre>
-          </li>
-          <li>
-            <h3>Read the analytics</h3>
-            <pre tabindex="0"><code>curl "$API/v1/analytics/summary?days=7" -H "X-API-Key: $KEY"</code></pre>
-          </li>
-        </ol>
-        <p class="small">Headers such as <code>Content-Type</code> and some fields are left out above; copy the
-          commands from the quickstart, not from this page.</p>
+        <div class="section-head">
+          <p class="kicker">Architecture</p>
+          <h2 id="fits-title">How it fits</h2>
+          <p class="section-lede">Everything runs in your environment. Storefronts call the API from the browser with a
+            limited public key; your server keeps the secret key. See the
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">self-run guide</a>.</p>
+        </div>
+        <figure class="diagram">
+          <svg class="diagram-wide" viewBox="0 0 880 392" role="img" aria-labelledby="dw-title dw-desc">
+            <title id="dw-title">How the parts fit</title>
+            <desc id="dw-desc">The shopper's browser, with a public key, and your server, with a secret key, call the catalogue API. Inside your environment the API uses our core search engine for product indexes and SQLite or Postgres for accounts, keys, rules and the search log. The web app serves the welcome and sign-up pages and passes API calls to the API; sign-up signs in through Keycloak.</desc>
+            <defs>
+              <marker id="arrow-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path class="d-head" d="M0 0L10 5L0 10z"/>
+              </marker>
+            </defs>
+            <rect class="d-zone" x="246" y="12" width="626" height="372" rx="18"/>
+            <text class="d-zone-label" x="268" y="38">Your environment</text>
+
+            <g class="d-node">
+              <rect x="12" y="84" width="196" height="76" rx="12"/>
+              <text class="d-title" x="28" y="116">Shopper’s browser</text>
+              <text class="d-sub" x="28" y="140">public dpk_ key</text>
+            </g>
+            <g class="d-node">
+              <rect x="12" y="240" width="196" height="76" rx="12"/>
+              <text class="d-title" x="28" y="272">Your server</text>
+              <text class="d-sub" x="28" y="296">secret key</text>
+            </g>
+            <g class="d-node d-core">
+              <rect x="286" y="164" width="212" height="76" rx="12"/>
+              <text class="d-title" x="304" y="196">Catalogue API</text>
+              <text class="d-sub" x="304" y="220">rules, analytics, events</text>
+            </g>
+            <g class="d-node">
+              <rect x="286" y="290" width="212" height="76" rx="12"/>
+              <text class="d-title" x="304" y="322">Web app</text>
+              <text class="d-sub" x="304" y="346">welcome page, sign-up</text>
+            </g>
+            <g class="d-node">
+              <rect x="604" y="56" width="248" height="76" rx="12"/>
+              <text class="d-title" x="622" y="88">Core search engine</text>
+              <text class="d-sub" x="622" y="112">product indexes</text>
+            </g>
+            <g class="d-node">
+              <rect x="604" y="164" width="248" height="76" rx="12"/>
+              <text class="d-title" x="622" y="196">SQLite or Postgres</text>
+              <text class="d-sub" x="622" y="220">accounts, keys, rules, search log</text>
+            </g>
+            <g class="d-node">
+              <rect x="604" y="290" width="248" height="76" rx="12"/>
+              <text class="d-title" x="622" y="322">Keycloak</text>
+              <text class="d-sub" x="622" y="346">sign-in for sign-up</text>
+            </g>
+
+            <path class="d-line" d="M208 122 C 250 122, 246 186, 284 190" marker-end="url(#arrow-w)"/>
+            <path class="d-line" d="M208 278 C 250 278, 246 218, 284 214" marker-end="url(#arrow-w)"/>
+            <path class="d-line" d="M498 186 C 550 186, 556 94, 602 94" marker-end="url(#arrow-w)"/>
+            <path class="d-line" d="M498 202 L 602 202" marker-end="url(#arrow-w)"/>
+            <path class="d-line" d="M392 290 L 392 242" marker-end="url(#arrow-w)"/>
+            <path class="d-line" d="M498 328 L 602 328" marker-end="url(#arrow-w)"/>
+          </svg>
+          <svg class="diagram-narrow" viewBox="0 0 360 512" role="img" aria-labelledby="dn-title dn-desc">
+            <title id="dn-title">How the parts fit</title>
+            <desc id="dn-desc">The shopper's browser, with a public key, and your server, with a secret key, call the catalogue API. Inside your environment the API uses our core search engine for product indexes and SQLite or Postgres for accounts, keys, rules and the search log. The web app serves the welcome and sign-up pages and passes API calls to the API; sign-up signs in through Keycloak.</desc>
+            <defs>
+              <marker id="arrow-n" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path class="d-head" d="M0 0L10 5L0 10z"/>
+              </marker>
+            </defs>
+            <g class="d-node">
+              <rect x="4" y="4" width="168" height="68" rx="10"/>
+              <text class="d-title" x="16" y="32">Shopper’s browser</text>
+              <text class="d-sub" x="16" y="54">public dpk_ key</text>
+            </g>
+            <g class="d-node">
+              <rect x="188" y="4" width="168" height="68" rx="10"/>
+              <text class="d-title" x="200" y="32">Your server</text>
+              <text class="d-sub" x="200" y="54">secret key</text>
+            </g>
+            <rect class="d-zone" x="2" y="100" width="356" height="408" rx="14"/>
+            <text class="d-zone-label" x="16" y="490">Your environment</text>
+            <g class="d-node d-core">
+              <rect x="14" y="140" width="168" height="72" rx="10"/>
+              <text class="d-title" x="26" y="170">Catalogue API</text>
+              <text class="d-sub" x="26" y="192">rules, analytics</text>
+            </g>
+            <g class="d-node">
+              <rect x="206" y="140" width="140" height="72" rx="10"/>
+              <text class="d-title" x="218" y="170">Web app</text>
+              <text class="d-sub" x="218" y="192">welcome, sign-up</text>
+            </g>
+            <g class="d-node">
+              <rect x="14" y="262" width="168" height="72" rx="10"/>
+              <text class="d-title" x="26" y="292">Core search engine</text>
+              <text class="d-sub" x="26" y="314">product indexes</text>
+            </g>
+            <g class="d-node">
+              <rect x="206" y="262" width="140" height="72" rx="10"/>
+              <text class="d-title" x="218" y="292">Keycloak</text>
+              <text class="d-sub" x="218" y="314">sign-in, sign-up</text>
+            </g>
+            <g class="d-node">
+              <rect x="14" y="384" width="168" height="72" rx="10"/>
+              <text class="d-title" x="26" y="414">SQLite or Postgres</text>
+              <text class="d-sub" x="26" y="436">accounts, keys, rules</text>
+            </g>
+            <path class="d-line" d="M88 72 L 88 138" marker-end="url(#arrow-n)"/>
+            <path class="d-line" d="M240 72 C 240 110, 160 104, 156 138" marker-end="url(#arrow-n)"/>
+            <path class="d-line" d="M206 176 L 184 176" marker-end="url(#arrow-n)"/>
+            <path class="d-line" d="M98 212 L 98 260" marker-end="url(#arrow-n)"/>
+            <path class="d-line" d="M276 212 L 276 260" marker-end="url(#arrow-n)"/>
+            <path class="d-line" d="M182 200 L 194 200 L 194 420 L 184 420" marker-end="url(#arrow-n)"/>
+          </svg>
+        </figure>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="today-title">
-      <div class="wrap two-col">
+    <section id="how-it-works" class="section" aria-labelledby="how-title">
+      <div class="wrap quick-grid">
+        <div class="quick-intro">
+          <p class="kicker">Quickstart</p>
+          <h2 id="how-title">How it works in five minutes</h2>
+          <p>A local run with <code>curl</code>. Everything stays on your machine. Shortened from the
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/QUICKSTART.md">quickstart</a>, which has the full commands.</p>
+          <div class="terminal terminal-solo">
+            <div class="terminal-bar"><span class="dots" aria-hidden="true"><span></span><span></span><span></span></span><span class="terminal-title">Start the whole stack</span></div>
+            <pre tabindex="0"><code class="cmd">scripts/self_run.sh up</code></pre>
+          </div>
+          <p class="small">One command starts the whole stack on one machine with Docker Compose. See the
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">self-run guide</a>.</p>
+          <p class="small">Headers such as <code>Content-Type</code> and some fields are left out of the steps; copy the
+            commands from the quickstart, not from this page.</p>
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <h3>Create an account and key</h3>
+            <div class="terminal">
+              <pre tabindex="0"><code class="cmd">curl -X POST "$API/v1/accounts" -d '{"name": "Quickstart shop"}'</code><code class="comment"># The response holds your api_key, shown only once.
+# Keep it as $KEY.</code></pre>
+            </div>
+          </li>
+          <li class="step">
+            <h3>Load products</h3>
+            <div class="terminal">
+              <pre tabindex="0"><code class="cmd">curl -X PUT "$API/v1/catalog/products" -H "X-API-Key: $KEY" \
+  -d '{"products": [{"product_id": "SKU-1", "locale": "us",
+       "title": "Grey three-seat sofa"}]}'</code></pre>
+            </div>
+          </li>
+          <li class="step">
+            <h3>Search</h3>
+            <div class="terminal">
+              <pre tabindex="0"><code class="cmd">curl -X POST "$API/v1/catalog/search" -H "X-API-Key: $KEY" \
+  -d '{"query": "sofa", "locale": "us", "facets": ["category"]}'</code></pre>
+            </div>
+          </li>
+          <li class="step">
+            <h3>Send a click</h3>
+            <div class="terminal">
+              <pre tabindex="0"><code class="cmd">curl -X POST "$API/v1/catalog/events" -H "X-API-Key: $KEY" \
+  -d '{"events": [{"action_name": "click", "query_id": "…"}]}'</code></pre>
+            </div>
+          </li>
+          <li class="step">
+            <h3>Read the analytics</h3>
+            <div class="terminal">
+              <pre tabindex="0"><code class="cmd">curl "$API/v1/analytics/summary?days=7" -H "X-API-Key: $KEY"</code></pre>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section section-alt" aria-labelledby="today-title">
+      <div class="wrap stand-grid">
         <div>
+          <p class="kicker">Today</p>
           <h2 id="today-title">Where it stands</h2>
-          <ul class="plain-list">
+          <ul class="checks">
             <li>You run it yourself, in your own environment.</li>
             <li>One command starts the whole stack on one machine with Docker Compose: <code>scripts/self_run.sh up</code>. See the <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">self-run guide</a>.</li>
             <li>Each install includes a sign-up page for a catalogue account and API key, with sign-in through Keycloak.</li>
@@ -147,30 +377,69 @@
             <li>SQLite suits one host. To run the API on several hosts, use Postgres; a command copies existing SQLite data across.</li>
           </ul>
         </div>
-        <div>
+        <aside class="roadmap" aria-labelledby="roadmap-title">
+          <p class="roadmap-tag">Not built today</p>
           <h2 id="roadmap-title">On the roadmap</h2>
           <p>The "agentic" in the name is the roadmap, not built today. No agent loop ships, and the
             intent layer that would interpret queries with a model is off.</p>
-        </div>
+        </aside>
       </div>
     </section>
 
     <section class="section section-cta" aria-labelledby="cta-title">
       <div class="wrap">
-        <h2 id="cta-title">Try it on your own catalogue</h2>
-        <!--cta:bottom--><div class="cta-row">
+        <div class="cta-panel">
+          <h2 id="cta-title">Try it on your own catalogue</h2>
+          <p>Run the stack yourself, load a few products and send your first search.</p>
+          <!--cta:bottom--><div class="cta-row">
           <a class="button" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">Run it yourself</a>
           <a class="button button-secondary" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Read the docs</a>
         </div><!--/cta:bottom-->
+        </div>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
-    <div class="wrap">
-      <p>Agentic Search Discovery. <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/LICENSE">Apache 2.0 licence</a>.
-        <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/README.md">README</a>.</p>
-
+    <div class="wrap footer-grid">
+      <div class="footer-brand">
+        <p class="wordmark wordmark-footer">
+          <svg class="mark" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true" focusable="false">
+            <rect class="mark-bg" x="1" y="1" width="30" height="30" rx="9"/>
+            <circle class="mark-fg" cx="14" cy="14" r="6.5" fill="none" stroke-width="2.6"/>
+            <path class="mark-fg" d="M19 19l5.5 5.5" fill="none" stroke-width="2.6" stroke-linecap="round"/>
+            <path class="mark-dot" d="M11 14h6M14 11v6" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span>Agentic Search Discovery</span>
+        </p>
+        <p class="small">Merchandising and search analytics you run yourself.
+          <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/LICENSE">Apache 2.0 licence</a>.</p>
+      </div>
+      <nav class="footer-nav" aria-label="Footer">
+        <div>
+          <h2 class="footer-head">Product</h2>
+          <ul>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#how-it-fits">How it fits</a></li>
+            <li><a href="#how-it-works">Quickstart</a></li>
+          </ul>
+        </div>
+        <div>
+          <h2 class="footer-head">Docs</h2>
+          <ul>
+            <li><a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/QUICKSTART.md">Get started</a></li>
+            <li><a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md">Catalogue API</a></li>
+            <li><a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">Self-run guide</a></li>
+          </ul>
+        </div>
+        <div>
+          <h2 class="footer-head">Project</h2>
+          <ul>
+            <li><a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/README.md">README</a></li>
+            <li><a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/LICENSE">Licence</a></li>
+          </ul>
+        </div>
+      </nav>
     </div>
   </footer>
 </body>
