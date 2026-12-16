@@ -26,6 +26,7 @@ searches them, tunes results with merchandising and reads search analytics. Code
 | `DISCOVERY_SEARCH_BACKEND` | `memory` | Must be `opensearch`; otherwise the catalogue routes answer 503 |
 | `DISCOVERY_QUERY_LOG_ENABLED` | `true` | Logs catalogue searches for search analytics (below) |
 | `DISCOVERY_QUERY_LOG_RETENTION_DAYS` | `90` | Log records older than this are deleted (1 to 365) |
+| `DISCOVERY_MCP_ENABLED` | `false` | Turns on the MCP tools for AI agents at `POST /v1/mcp` (below). While off, the route answers 404 |
 | `DISCOVERY_REBUILD_WORKERS` | `1` | Background rebuild threads per API process (1 to 8) |
 | `DISCOVERY_REBUILD_LEASE_SECONDS` | `60` | How long a rebuild's hold on its account lasts without renewal (15 to 3600). A running rebuild renews it every third of this |
 
@@ -80,6 +81,7 @@ Design and reasons: [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md).
 | `GET`/`POST /v1/merchandising/rules`, `GET`/`PUT`/`DELETE /v1/merchandising/rules/{rule_id}` | Pinning, boosting, burying and hiding rules (below) |
 | `GET`/`POST /v1/merchandising/synonyms`, `DELETE /v1/merchandising/synonyms/{synonym_id}` | Synonym sets |
 | `POST /v1/merchandising/preview` | The same search with and without merchandising; not logged |
+| `POST /v1/mcp` | MCP tools for a customer's own AI agent, when `DISCOVERY_MCP_ENABLED` is on (see MCP tools) |
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
 
 Every route except sign-up needs an `X-API-Key` header. A product has `product_id`, `locale` and `title` (required),
@@ -430,6 +432,86 @@ printed with it. The job prints a JSON report: `queries_seen`, `skipped_existing
 `provider_failures`, `candidates`, `suggested` and `search_failures`. `azure_openai_chat` uses the existing
 `DISCOVERY_INTENT_PROVIDER=azure_openai_chat` settings.
 
+## MCP tools
+
+A customer's own AI agent (Claude Code, Claude Desktop, an IDE agent and so on) can read the account's search
+analytics and work with its merchandising through the [Model Context Protocol](https://modelcontextprotocol.io). **No
+model runs on our side**: the agent and its model are the customer's, and the API only answers tool calls. Nothing
+here changes how search runs. Code: `app/routes/mcp.py`.
+
+Off by default. Set `DISCOVERY_MCP_ENABLED=true` to turn it on; while off, `/v1/mcp` answers 404.
+
+**Endpoint:** `POST /api/discovery/v1/mcp`, the MCP Streamable HTTP transport, protocol revision 2025-11-25 (2025-06-18
+and 2025-03-26 are accepted too). One JSON-RPC 2.0 message per request; the answer is always `application/json`. The
+server is stateless: no session ID and no event stream, and `GET` answers 405. Batches are refused. A client that asks
+for a newer revision in the `MCP-Protocol-Version` header gets 400, which tells it to fall back to `initialize`.
+
+**Authentication:** the account's secret API key, as `X-API-Key: <key>` or `Authorization: Bearer <key>`. Public
+(`dpk_`) keys are refused (403, `key_scope`). Every tool sees only the key's account, exactly as the REST routes do. A
+request that carries an `Origin` header is refused (403): this endpoint is for agents, not web pages. Monthly search
+limits apply (below).
+
+| Tool | Reads or writes | Same as |
+|---|---|---|
+| `analytics_summary` `{days?}` | Reads | `GET /v1/analytics/summary` |
+| `top_queries` `{days?, limit?}` | Reads | `GET /v1/analytics/top-queries` |
+| `zero_result_queries` `{days?, limit?}` | Reads | `GET /v1/analytics/zero-result-queries` |
+| `low_engagement_queries` `{days?, limit?, min_searches?}` | Reads | `GET /v1/analytics/low-engagement-queries` |
+| `list_rules`, `get_rule` `{rule_id}` | Reads | `GET /v1/merchandising/rules`, `.../rules/{rule_id}` |
+| `list_synonyms` | Reads | `GET /v1/merchandising/synonyms` |
+| `list_rewrites` `{status?}` | Reads | `GET /v1/merchandising/rewrites` |
+| `search_preview` (a search request) | Reads | `POST /v1/merchandising/preview`: results with and without merchandising. Not logged for analytics, but counts as one search toward the plan's monthly limit |
+| `propose_rewrite` `{query, rewrite}` | Proposes | Like `POST /v1/merchandising/rewrites`, but stored as `suggested` with source `mcp` |
+| `create_rule` (a rule body) | Proposes | Like `POST /v1/merchandising/rules`, but always created with `enabled: false` |
+
+Arguments are validated by the same models as the REST routes, and each tool's input schema comes from them.
+
+**Writes are proposals only.** `propose_rewrite` checks the rewrite against the catalogue (it must find at least one
+product) and stores it as `suggested`, like the offline suggestion job; search ignores it until a person approves it
+with `POST /v1/merchandising/rewrites/{id}/approve`. `create_rule` stores a disabled rule; it changes no search until a
+person enables it with `PUT /v1/merchandising/rules/{rule_id}`. No tool approves, rejects, enables, replaces or deletes
+anything, and there is no tool that writes synonyms, because a synonym set has no inactive state: it would apply to the
+next search. Proposed rewrites carry `source: "mcp"`, so a reviewer can tell them apart, and each write is logged by the
+API with the account and the ID it created.
+
+A tool that cannot do what was asked (bad arguments, an unknown rule ID, a duplicate rewrite, the monthly limit) answers
+with a normal result marked `isError: true` and a message the agent can read. An unknown method is JSON-RPC error
+-32601; an unknown tool or malformed `params` is -32602.
+
+Connect Claude Code (replace the URL with your API's address and the key with a secret key of the account):
+
+```bash
+claude mcp add --transport http catalogue http://127.0.0.1:8110/api/discovery/v1/mcp --header "Authorization: Bearer $DISCOVERY_API_KEY"
+```
+
+Or in a client's JSON configuration (the `mcpServers` form that Claude Code's `.mcp.json` and many IDE agents read):
+
+```json
+{
+  "mcpServers": {
+    "catalogue": {
+      "type": "http",
+      "url": "http://127.0.0.1:8110/api/discovery/v1/mcp",
+      "headers": {"Authorization": "Bearer ${DISCOVERY_API_KEY}"}
+    }
+  }
+}
+```
+
+Try it by hand with `curl` (the handshake, then a tool call):
+
+```bash
+MCP=http://127.0.0.1:8110/api/discovery/v1/mcp
+curl -s "$MCP" -H "Authorization: Bearer $DISCOVERY_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+curl -s "$MCP" -H "Authorization: Bearer $DISCOVERY_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zero_result_queries","arguments":{"days":30}}}'
+```
+
+A remote client run by a hosted service (for example a connector added in the Claude apps) calls the API from that
+service's servers, so the API must be reachable from the internet over https. The self-run package binds to
+`127.0.0.1` and does not set that up.
+
 ## Deleting an account
 
 `DELETE /v1/account` with body `{"confirm": "<account_id>"}` deletes the account for good. A missing body or a wrong ID
@@ -648,3 +730,5 @@ These are tracked in [BACKLOG.md](BACKLOG.md).
   the job is failed as `interrupted` after three lease periods and must be started again. A rolling restart no longer
   fails jobs that other live processes hold.
 - No index-size or storage quotas, no usage export or billing.
+- MCP tools: no OAuth (the secret key is the credential), no tool that writes synonyms, no per-key rate limit on tool
+  calls, and no MCP revision newer than 2025-11-25.
