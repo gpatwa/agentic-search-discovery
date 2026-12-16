@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# One-command self-run install: OpenSearch, the API, the web app and (verified sign-up) Keycloak, with Docker Compose.
-#   scripts/self_run.sh up|down|status|smoke|reset [--yes]
+# One-command self-run install: OpenSearch, the API, the web app, the embedder (hybrid search) and (verified sign-up)
+# Keycloak, with Docker Compose.
+#   scripts/self_run.sh up|down|status|smoke|reset [--yes] [--with-model]
 # Settings live in deploy/self-run/.env (created from .env.example on the first `up`, with generated passwords).
 # See docs/SELF_RUN.md. Local use only: http, ports bound to 127.0.0.1.
 set -euo pipefail
@@ -9,6 +10,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 DIR="$ROOT/deploy/self-run"
 COMPOSE_FILE="$DIR/compose.yaml"
+HYBRID_FILE="$DIR/compose.hybrid.yaml"
 ENV_FILE="$DIR/.env"
 ENV_EXAMPLE="$DIR/.env.example"
 PROJECT="discovery-self-run"
@@ -24,10 +26,13 @@ env_get() {
   if [ -n "$v" ]; then printf '%s' "$v"; else printf '%s' "$2"; fi
 }
 
-# dc [args]: docker compose for this package. Keycloak's profile is on unless sign-up is open (down, status and reset
-# always include it, so nothing is left behind after a mode change).
+# dc [args]: docker compose for this package. Keycloak's profile is on unless sign-up is open, and the embedder overlay
+# is on unless search is keyword-only (down, status and reset always include both, so nothing is left behind after a
+# mode change).
 dc() {
-  COMPOSE_PROFILES="${PROFILES-verified}" docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"
+  local files=(-f "$COMPOSE_FILE")
+  [ "${HYBRID-1}" != "1" ] || files+=(-f "$HYBRID_FILE")
+  COMPOSE_PROFILES="${PROFILES-verified}" docker compose "${files[@]}" --env-file "$ENV_FILE" "$@"
 }
 
 need_docker() {
@@ -89,6 +94,16 @@ mode() {
   esac
 }
 
+# search_mode: hybrid (default; keyword plus vector, with the embedder) or keyword (no model).
+search_mode() {
+  local m
+  m="$(env_get SEARCH_MODE hybrid | tr 'A-Z' 'a-z')"
+  case "$m" in
+    hybrid|keyword) printf '%s' "$m" ;;
+    *) die "SEARCH_MODE must be 'hybrid' or 'keyword' in deploy/self-run/.env (got '$m')." ;;
+  esac
+}
+
 cid() { dc ps -a -q "$1" 2>/dev/null | head -n 1; }
 
 # wait_healthy SERVICE SECONDS
@@ -101,13 +116,13 @@ wait_healthy() {
       state="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || true)"
       case "$state" in
         healthy) echo " ok"; return 0 ;;
-        exited|dead) echo " failed"; die "$svc stopped; see: docker compose -f deploy/self-run/compose.yaml logs $svc" ;;
+        exited|dead) echo " failed"; die "$svc stopped; see: $0 logs $svc" ;;
       esac
     fi
     printf '.'; sleep 3; waited=$((waited + 3))
   done
   echo " timed out"
-  die "$svc did not become healthy in ${limit}s; see: docker compose -f deploy/self-run/compose.yaml logs $svc"
+  die "$svc did not become healthy in ${limit}s; see: $0 logs $svc"
 }
 
 wait_init() {
@@ -139,15 +154,30 @@ cmd_up() {
   # The passwords are generated once and kept; the compose file requires them even in open mode.
   set_blank KEYCLOAK_ADMIN_PASSWORD
   set_blank KEYCLOAK_TEST_PASSWORD
-  local m; m="$(mode)"
+  local m sm; m="$(mode)"; sm="$(search_mode)"
   port_check WEB_PORT 8280
   port_check API_PORT 8110
   port_check OPENSEARCH_PORT 9200
   [ "$m" = "open" ] || port_check KEYCLOAK_PORT 8180
   if [ "$m" = "open" ]; then PROFILES=""; else PROFILES="verified"; fi
-  export PROFILES
-  echo "Starting (sign-up mode: $m). The first run builds two images and pulls OpenSearch${PROFILES:+ and Keycloak}; this takes a few minutes."
-  dc up -d --build
+  if [ "$sm" = "hybrid" ]; then HYBRID=1; else HYBRID=0; fi
+  export PROFILES HYBRID
+  if [ "$sm" = "hybrid" ]; then
+    echo "Starting (sign-up mode: $m, search: hybrid). The first run builds three images (the embedder installs CPU-only"
+    echo "PyTorch) and pulls OpenSearch${PROFILES:+ and Keycloak}; the embedder then downloads its model (about 1.2 GB)"
+    echo "once. Later starts reuse the cache. For keyword-only search on a small machine, set SEARCH_MODE=keyword."
+  else
+    echo "Starting (sign-up mode: $m, search: keyword-only). The first run builds two images and pulls OpenSearch${PROFILES:+ and Keycloak}; this takes a few minutes."
+  fi
+  # Build every image once, then start without building, so no image is rebuilt (or container recreated) mid-start.
+  dc build
+  if [ "$sm" = "hybrid" ]; then
+    # The embedder first, so its model download is visible here; the API waits for it to be healthy.
+    dc up -d --no-build embedder
+    printf '(model download and load: %s logs -f embedder)\n' "$0"
+    wait_healthy embedder 1800
+  fi
+  dc up -d --no-build --remove-orphans
   wait_healthy opensearch 300
   wait_healthy discovery-api 300
   wait_healthy discovery-web 120
@@ -158,7 +188,7 @@ cmd_up() {
   local web api kc
   web="$(env_get WEB_PORT 8280)"; api="$(env_get API_PORT 8110)"; kc="$(env_get KEYCLOAK_PORT 8180)"
   echo
-  echo "Ready."
+  echo "Ready (search: $sm)."
   echo "  Welcome page: http://127.0.0.1:$web/welcome/"
   echo "  Sign up:      http://127.0.0.1:$web/signup"
   echo "  API:          http://127.0.0.1:$api/health"
@@ -175,7 +205,7 @@ cmd_down() {
   need_docker
   need_env
   dc down
-  echo "Stopped. Data volumes are kept; '$0 reset' deletes them."
+  echo "Stopped. Data volumes and the model cache are kept; '$0 reset' deletes the data."
 }
 
 cmd_status() {
@@ -184,7 +214,7 @@ cmd_status() {
   dc ps -a
   echo
   local svc id state
-  for svc in opensearch discovery-api discovery-web keycloak keycloak-init; do
+  for svc in opensearch embedder discovery-api discovery-web keycloak keycloak-init; do
     id="$(cid "$svc")"
     if [ -z "$id" ]; then printf '%-15s %s\n' "$svc" "not created"; continue; fi
     state="$(docker inspect -f '{{.State.Status}}{{if .State.Health}} / {{.State.Health.Status}}{{end}}' "$id" 2>/dev/null || echo unknown)"
@@ -195,19 +225,31 @@ cmd_status() {
 cmd_reset() {
   need_docker
   need_env
-  local yes=0 a
+  local yes=0 model=0 a
   for a in "$@"; do
-    case "$a" in --yes|-y) yes=1 ;; *) die "unknown option '$a' (use --yes)." ;; esac
+    case "$a" in
+      --yes|-y) yes=1 ;;
+      --with-model) model=1 ;;
+      *) die "unknown option '$a' (use --yes, --with-model)." ;;
+    esac
   done
   if [ "$yes" -ne 1 ]; then
     [ -t 0 ] || die "refusing to delete data without a terminal; pass --yes to confirm."
     local answer=""
-    printf 'Delete all self-run data volumes (OpenSearch index, accounts database, Keycloak realm)? [y/N] '
+    printf 'Delete all self-run data volumes (OpenSearch index, accounts database, Keycloak realm%s)? [y/N] ' \
+      "$([ "$model" -eq 1 ] && echo ', model cache')"
     read -r answer || answer=""
     case "$answer" in y|Y) ;; *) echo "Cancelled."; return 0 ;; esac
   fi
-  dc down -v
-  echo "Removed the containers and data volumes."
+  dc down --remove-orphans
+  # Named volumes, not `down -v`, so the model cache (a 1.2 GB download) survives unless --with-model is given.
+  local vol vols=(opensearch_data accounts_data keycloak_data)
+  [ "$model" -eq 0 ] || vols+=(embedder_models)
+  for vol in "${vols[@]}"; do
+    docker volume rm "${PROJECT}_$vol" >/dev/null 2>&1 || true
+  done
+  if [ "$model" -eq 1 ]; then echo "Removed the containers, the data volumes and the model cache."
+  else echo "Removed the containers and the data volumes. The model cache is kept ('reset --with-model' removes it)."; fi
 }
 
 # ---- smoke ----------------------------------------------------------------------------------------------------------
@@ -250,8 +292,8 @@ cmd_smoke() {
   need_env
   command -v curl >/dev/null 2>&1 || die "curl is required."
   command -v python3 >/dev/null 2>&1 || die "python3 is required."
-  local m web_port api_port api web
-  m="$(mode)"; web_port="$(env_get WEB_PORT 8280)"; api_port="$(env_get API_PORT 8110)"
+  local m sm web_port api_port api web
+  m="$(mode)"; sm="$(search_mode)"; web_port="$(env_get WEB_PORT 8280)"; api_port="$(env_get API_PORT 8110)"
   api="http://127.0.0.1:$api_port"; web="http://127.0.0.1:$web_port"
   local base="$api/api/discovery"
 
@@ -290,13 +332,29 @@ cmd_smoke() {
     case "$e0" in ''|*[!0-9]*) e0=0 ;; esac
 
     call PUT "$base/v1/catalog/products" "$products"
-    if [ "$HTTP_CODE" = "200" ]; then pass "loaded 3 sample products"; else fail "product load answered HTTP $HTTP_CODE: $(jget 'd.get("detail")')"; fi
+    if [ "$HTTP_CODE" = "200" ]; then
+      if [ "$sm" = "hybrid" ]; then
+        if [ "$(jget 'd["vectors"]')" = "True" ]; then pass "loaded 3 sample products, embedded by the model for hybrid search"
+        else fail "loaded 3 sample products without vectors; the account's index was made without them (reindex it, or check the embedder)"; fi
+      else
+        pass "loaded 3 sample products"
+      fi
+    else
+      fail "product load answered HTTP $HTTP_CODE: $(jget 'd.get("detail")')"
+    fi
 
     local qid=""
     call POST "$base/v1/catalog/search" '{"query": "sofa", "locale": "us"}'
     if [ "$HTTP_CODE" = "200" ]; then
-      local total; total="$(jget 'd["total_matches"]')"; qid="$(jget 'd.get("query_id") or ""')"
+      local total retrieval; total="$(jget 'd["total_matches"]')"; qid="$(jget 'd.get("query_id") or ""')"
+      retrieval="$(jget 'd.get("retrieval")')"
       if [ "${total:-0}" -ge 1 ] 2>/dev/null; then pass "search for 'sofa' found $total product(s)"; else fail "search for 'sofa' found nothing (index may still be refreshing; run smoke again)"; fi
+      if [ "$sm" = "hybrid" ]; then
+        if [ "$retrieval" = "hybrid" ]; then pass "search retrieval is hybrid (keyword plus vector)"
+        else fail "search retrieval is '$retrieval', expected hybrid (SEARCH_MODE=hybrid)"; fi
+      else
+        pass "search retrieval is '$retrieval' (SEARCH_MODE=keyword)"
+      fi
     else
       fail "search answered HTTP $HTTP_CODE: $(jget 'd.get("detail")')"
     fi
@@ -343,7 +401,13 @@ cmd_smoke() {
   if [ "$FAILS" -eq 0 ]; then echo "Smoke test: all checks passed."; else echo "Smoke test: $FAILS check(s) failed."; exit 1; fi
 }
 
-usage() { echo "usage: $0 up|down|status|smoke|reset [--yes]" >&2; exit 2; }
+cmd_logs() {
+  need_docker
+  need_env
+  dc logs "$@"
+}
+
+usage() { echo "usage: $0 up|down|status|smoke|logs [-f] [service]|reset [--yes] [--with-model]" >&2; exit 2; }
 
 case "${1:-}" in
   up) shift; cmd_up "$@" ;;
@@ -351,5 +415,6 @@ case "${1:-}" in
   status) shift; cmd_status "$@" ;;
   smoke) shift; cmd_smoke "$@" ;;
   reset) shift; cmd_reset "$@" ;;
+  logs) shift; cmd_logs "$@" ;;
   *) usage ;;
 esac

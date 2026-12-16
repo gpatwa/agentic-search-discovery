@@ -70,6 +70,9 @@ services:
     depends_on:
       discovery-api:
         condition: service_healthy
+        # nginx resolves the API's address once at start; restart it when Compose recreates the API (for example
+        # after a SEARCH_MODE change), or /api answers 502.
+        restart: true
     ports:
       - "127.0.0.1:${WEB_PORT:-8280}:80"
     healthcheck:

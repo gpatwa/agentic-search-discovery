@@ -1,7 +1,9 @@
 """Embeddings from a model served on this machine through an OpenAI-compatible ``/v1/embeddings`` endpoint.
 
 Works with Ollama, vLLM, llama.cpp and Text Embeddings Inference. The endpoint must be loopback and plain HTTP: no
-key is sent and no text leaves the machine, so there is no cost. The model is named in settings and the vector size
+key is sent and no text leaves the machine, so there is no cost. The one exception is a Compose service name the
+settings allow explicitly in the local environment (``local_embedding_service_host``): the self-run stack's embedder
+container, on the same machine. The model is named in settings and the vector size
 is checked on every response, so a model with a different size fails loudly instead of corrupting an index.
 Queries and documents can use different prefixes, as some models (the Arctic Embed family, E5) require.
 Construction makes no network call. Error messages carry the HTTP status only, never text or response bodies.
@@ -27,9 +29,11 @@ DEFAULT_MODEL = "Snowflake/snowflake-arctic-embed-m-v2.0"
 DEFAULT_QUERY_PREFIX = "query: "
 
 
-def is_loopback_http(endpoint: str) -> bool:
+def is_loopback_http(endpoint: str, service_hosts: frozenset[str] = frozenset()) -> bool:
+    """Plain http, no credentials, on loopback or on one of ``service_hosts`` (explicitly allowed Compose services)."""
     parts = urlsplit(endpoint)
-    return parts.scheme == "http" and (parts.hostname or "") in LOOPBACK_HOSTS and not parts.username
+    host = parts.hostname or ""
+    return parts.scheme == "http" and (host in LOOPBACK_HOSTS or host in service_hosts) and not parts.username
 
 
 class LocalModelEmbedder:
@@ -49,8 +53,9 @@ class LocalModelEmbedder:
         cache_size: int = 256,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        service_hosts: frozenset[str] = frozenset(),
     ) -> None:
-        if not is_loopback_http(endpoint):
+        if not is_loopback_http(endpoint, service_hosts):
             raise ValueError("the local embedding endpoint must be http on localhost, 127.0.0.1 or ::1")
         if not model.strip():
             raise ValueError("model is required")

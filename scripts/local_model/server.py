@@ -1,6 +1,7 @@
 """Serve an embedding model on this machine through an OpenAI-compatible /v1/embeddings endpoint.
 
-Local development only. It binds to 127.0.0.1, sends nothing off the machine once the model is on disk, and is what
+Local development only. It binds to 127.0.0.1 (the self-run embedder container passes --host 0.0.0.0, reachable
+only on the Compose network, with no published port), sends nothing off the machine once the model is on disk, and is what
 `embedding_provider=local` talks to (point DISCOVERY_LOCAL_EMBEDDING_ENDPOINT at it). Needs numpy and sentence-transformers; the
 `scripts/local_model.sh` wrapper installs them into a private virtual environment.
 
@@ -87,6 +88,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default=DEFAULT_MODEL, help="hub id or local directory")
     parser.add_argument("--revision", default=None,
                         help=f"hub commit to load; defaults to {DEFAULT_REVISION[:12]} for the default model")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="address to bind; keep the default outside a container")
     parser.add_argument("--port", type=int, default=11435)
     parser.add_argument("--max-seq", type=int, default=256)
     args = parser.parse_args(argv)
@@ -101,9 +104,9 @@ def main(argv: list[str] | None = None) -> int:
         config_kwargs={"use_memory_efficient_attention": False, "unpad_inputs": False},
     )
     model.max_seq_length = args.max_seq
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), build_handler(model, args.model))
+    server = ThreadingHTTPServer((args.host, args.port), build_handler(model, args.model))
     pinned = f" at {revision[:12]}" if revision else ""
-    print(f"serving {args.model}{pinned} ({dimensions_of(model)} dimensions) on http://127.0.0.1:{args.port}", flush=True)
+    print(f"serving {args.model}{pinned} ({dimensions_of(model)} dimensions) on http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
