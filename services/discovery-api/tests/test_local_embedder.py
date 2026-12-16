@@ -146,3 +146,75 @@ def test_embed_documents_batches_with_the_document_prefix_and_skips_the_query_ca
     assert len(vectors) == 40
     assert [len(json.loads(r.content)["input"]) for r in fake.requests] == [16, 16, 8]
     assert all(t.startswith("doc: ") for r in fake.requests for t in json.loads(r.content)["input"])
+
+
+SERVICE_BASE = {
+    "embedding_provider": "local",
+    "search_backend": "opensearch",
+    "opensearch_url": "http://opensearch:9200",
+    "no_model": False,
+    "embedding_dimensions": 768,
+}
+
+
+def test_a_named_compose_service_is_allowed_only_when_configured() -> None:
+    with pytest.raises(ValueError, match="localhost"):
+        DiscoverySettings(**SERVICE_BASE, local_embedding_endpoint="http://embedder:11435")
+    settings = DiscoverySettings(
+        **SERVICE_BASE, local_embedding_endpoint="http://embedder:11435", local_embedding_service_host="embedder"
+    )
+    assert isinstance(create_embedder(settings), LocalModelEmbedder)
+    # Allowing the service does not allow any other host.
+    with pytest.raises(ValueError, match="localhost"):
+        DiscoverySettings(
+            **SERVICE_BASE, local_embedding_endpoint="http://example.com", local_embedding_service_host="embedder"
+        )
+    with pytest.raises(ValueError, match="localhost"):
+        DiscoverySettings(
+            **SERVICE_BASE, local_embedding_endpoint="https://embedder:11435", local_embedding_service_host="embedder"
+        )
+
+
+@pytest.mark.parametrize("host", ["example.com", "10.0.0.5", "Embedder", "-embedder", "embedder:11435", ""])
+def test_the_service_host_must_be_a_single_lowercase_label(host: str) -> None:
+    with pytest.raises(ValueError):
+        DiscoverySettings(local_embedding_service_host=host)
+
+
+@pytest.mark.parametrize("environment", ["test", "staging", "production"])
+def test_the_service_host_is_refused_outside_the_local_environment(environment: str) -> None:
+    with pytest.raises(ValueError, match="local environment"):
+        settings_from_env(
+            {
+                "DISCOVERY_ENVIRONMENT": environment,
+                "DISCOVERY_PROFILE": "test" if environment == "test" else "cloud",
+                "DISCOVERY_LOCAL_EMBEDDING_SERVICE_HOST": "embedder",
+            }
+        )
+
+
+def test_the_embedder_itself_refuses_a_service_it_was_not_given() -> None:
+    with pytest.raises(ValueError):
+        LocalModelEmbedder("http://embedder:11435", MODEL, dimensions=DIMS)
+    LocalModelEmbedder("http://embedder:11435", MODEL, dimensions=DIMS, service_hosts=frozenset({"embedder"}))
+
+
+def test_a_blank_service_host_in_the_environment_means_none() -> None:
+    settings = settings_from_env({"DISCOVERY_LOCAL_EMBEDDING_SERVICE_HOST": "  "})
+    assert settings.local_embedding_service_host is None
+    assert settings.local_embedding_service_hosts == frozenset()
+
+
+def test_the_self_run_environment_validates() -> None:
+    settings = settings_from_env(
+        {
+            "DISCOVERY_SEARCH_BACKEND": "opensearch",
+            "DISCOVERY_OPENSEARCH_URL": "http://opensearch:9200",
+            "DISCOVERY_NO_MODEL": "false",
+            "DISCOVERY_EMBEDDING_PROVIDER": "local",
+            "DISCOVERY_EMBEDDING_DIMENSIONS": "768",
+            "DISCOVERY_LOCAL_EMBEDDING_ENDPOINT": "http://embedder:11435",
+            "DISCOVERY_LOCAL_EMBEDDING_SERVICE_HOST": "embedder",
+        }
+    )
+    assert settings.features.hybrid and settings.features.vector

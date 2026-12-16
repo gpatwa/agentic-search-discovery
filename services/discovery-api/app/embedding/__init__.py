@@ -39,5 +39,6 @@ def create_embedder(settings: DiscoverySettings):  # type: ignore[no-untyped-def
             document_prefix=settings.embedding_document_prefix,
             max_texts=settings.embedding_max_texts,
             timeout=max(settings.request_timeout_seconds, 30.0),
+            service_hosts=settings.local_embedding_service_hosts,
         )
     return HashingEmbedder(settings.embedding_dimensions)

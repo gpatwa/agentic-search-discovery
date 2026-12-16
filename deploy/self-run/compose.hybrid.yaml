@@ -1,0 +1,41 @@
+# Hybrid (keyword plus vector) search for the self-run stack: adds the embedder service and points the API at it.
+# scripts/self_run.sh adds this file unless SEARCH_MODE=keyword in deploy/self-run/.env. See docs/SELF_RUN.md.
+# The embedder publishes no port: only containers on the Compose network reach it, and the API names it explicitly
+# (DISCOVERY_LOCAL_EMBEDDING_SERVICE_HOST, accepted only in the local environment).
+
+services:
+  embedder:
+    image: discovery-self-run-embedder
+    build:
+      context: ../../scripts/local_model
+      dockerfile: ../../deploy/self-run/embedder/Dockerfile
+    environment:
+      OMP_NUM_THREADS: "${EMBEDDER_THREADS:-2}"
+    volumes:
+      - embedder_models:/models
+    expose:
+      - "11435"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:11435/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      # The first start downloads the model before the server listens.
+      start_period: 30m
+      start_interval: 5s
+    restart: unless-stopped
+
+  discovery-api:
+    environment:
+      DISCOVERY_NO_MODEL: "false"
+      DISCOVERY_EMBEDDING_PROVIDER: local
+      DISCOVERY_LOCAL_EMBEDDING_ENDPOINT: http://embedder:11435
+      DISCOVERY_LOCAL_EMBEDDING_SERVICE_HOST: embedder
+      DISCOVERY_LOCAL_EMBEDDING_MODEL: Snowflake/snowflake-arctic-embed-m-v2.0
+      DISCOVERY_EMBEDDING_DIMENSIONS: "768"
+    depends_on:
+      embedder:
+        condition: service_healthy
+
+volumes:
+  embedder_models:

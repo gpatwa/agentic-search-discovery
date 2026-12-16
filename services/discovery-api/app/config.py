@@ -119,6 +119,9 @@ class DiscoverySettings(BaseModel):
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
     local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
     local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)
+    # One Compose service name (a single DNS label, so never a public host) that local_embedding_endpoint may name
+    # besides loopback: the self-run stack's embedder container on the same machine. Local environment only.
+    local_embedding_service_host: str | None = Field(default=None, pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
     embedding_query_prefix: str = Field(default="query: ", max_length=64)
     embedding_document_prefix: str = Field(default="", max_length=64)
     azure_openai_endpoint: str | None = Field(default=None, max_length=512)
@@ -169,6 +172,9 @@ class DiscoverySettings(BaseModel):
         elif self.profile in {"local", "test"}:
             raise ValueError("staging and production require a non-local profile")
 
+        if self.local_embedding_service_host and self.environment is not Environment.LOCAL:
+            raise ValueError("local_embedding_service_host is only allowed in the local environment")
+
         if self.search_backend == "opensearch":
             if not self.opensearch_url:
                 raise ValueError("search_backend=opensearch requires opensearch_url")
@@ -188,8 +194,11 @@ class DiscoverySettings(BaseModel):
                 raise ValueError("embedding_provider=local requires search_backend=opensearch")
             from app.embedding.local_model import is_loopback_http  # noqa: PLC0415
 
-            if not is_loopback_http(self.local_embedding_endpoint):
-                raise ValueError("local_embedding_endpoint must be http on localhost, 127.0.0.1 or ::1")
+            if not is_loopback_http(self.local_embedding_endpoint, self.local_embedding_service_hosts):
+                raise ValueError(
+                    "local_embedding_endpoint must be http on localhost, 127.0.0.1 or ::1"
+                    " (or on local_embedding_service_host in the local environment)"
+                )
         if self.embedding_provider == "azure_openai":
             if self.no_model:
                 raise ValueError("embedding_provider=azure_openai is a model call and requires no_model=False")
@@ -262,6 +271,11 @@ class DiscoverySettings(BaseModel):
                     "production requires real providers and auth, TLS, and audit safeguards: " + ", ".join(unsafe)
                 )
         return self
+
+    @property
+    def local_embedding_service_hosts(self) -> frozenset[str]:
+        """Hosts besides loopback that the local embedding endpoint may name (none unless configured)."""
+        return frozenset({self.local_embedding_service_host}) if self.local_embedding_service_host else frozenset()
 
     @property
     def has_accounts_database(self) -> bool:
@@ -348,6 +362,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "EMBEDDING_MAX_TEXTS": "embedding_max_texts",
         "LOCAL_EMBEDDING_ENDPOINT": "local_embedding_endpoint",
         "LOCAL_EMBEDDING_MODEL": "local_embedding_model",
+        "LOCAL_EMBEDDING_SERVICE_HOST": "local_embedding_service_host",
         "EMBEDDING_QUERY_PREFIX": "embedding_query_prefix",
         "EMBEDDING_DOCUMENT_PREFIX": "embedding_document_prefix",
         "AZURE_OPENAI_ENDPOINT": "azure_openai_endpoint",
@@ -395,6 +410,8 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
             values[field_name] = Environment(raw.strip().lower())
         elif field_name in {"search_backend", "azure_openai_auth", "signup_mode"}:
             values[field_name] = raw.strip().lower()
+        elif field_name == "local_embedding_service_host":
+            values[field_name] = raw.strip().lower() or None
         else:
             values[field_name] = raw
 
