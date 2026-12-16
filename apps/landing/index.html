@@ -157,8 +157,8 @@
               <svg viewBox="0 0 24 24" width="24" height="24" focusable="false"><circle cx="9" cy="12" r="5.5"/><circle cx="15" cy="12" r="5.5"/></svg>
             </span>
             <h3>Hybrid search</h3>
-            <p>Keyword (BM25) and vector results fused in our core search engine. The vector side switches on only when a real
-              embedding model is configured; without one, search stays keyword-only.</p>
+            <p>Keyword (BM25) and vector results fused in our core search engine. The self-run stack includes a local
+              embedding model that runs on CPU, so hybrid search is on by default; set <code>SEARCH_MODE=keyword</code> on small machines.</p>
             <a class="card-link" href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md#hybrid-search">Read about hybrid search<span class="visually-hidden"> in the reference</span></a>
           </li>
           <li class="card">
