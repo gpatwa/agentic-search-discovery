@@ -6,7 +6,9 @@
 #
 # Source of truth: apps/landing/ (the Cloudflare Pages site). The in-app copy is committed because the web image's
 # Docker build context is apps/discovery-web and cannot see apps/landing. It differs only in the three
-# <!--cta:NAME-->...<!--/cta:NAME--> regions (calls to action), which become /signup links, plus a banner comment.
+# <!--cta:NAME-->...<!--/cta:NAME--> regions (calls to action), which become /signup links, in the
+# <!--seo:robots-->...<!--/seo:robots--> region (the public canonical link), which becomes a noindex meta so self-run
+# installs do not compete with the public page in search results, plus a banner comment.
 # Needs only python3 (standard library).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -32,6 +34,9 @@ def sub(m):
 out = re.sub(r"<!--cta:(\w+)-->.*?<!--/cta:\1-->", sub, html, flags=re.S)
 if used != set(APP):
     sys.exit("cta regions in apps/landing/index.html do not match: found %s, expected %s" % (sorted(used), sorted(APP)))
+out, n = re.subn(r"<!--seo:robots-->.*?<!--/seo:robots-->", '<meta name="robots" content="noindex, nofollow">', out, flags=re.S)
+if n != 1:
+    sys.exit("expected exactly one <!--seo:robots--> region in apps/landing/index.html, found %d" % n)
 out = out.replace("<!DOCTYPE html>\n", "<!DOCTYPE html>\n" + BANNER, 1)
 want = {"index.html": out, "styles.css": (src / "styles.css").read_text()}
 bad = False

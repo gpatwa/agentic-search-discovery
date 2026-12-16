@@ -484,22 +484,6 @@ pre {
   color: var(--muted);
 }
 
-.model-note {
-  max-width: 40rem;
-  margin: 0;
-  padding: 0.85rem 1rem;
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--surface) 80%, transparent);
-  font-size: 0.95rem;
-  color: var(--ink-2);
-}
-
-.model-note strong {
-  color: var(--ink);
-}
-
 /* ---------- Console (hero visual) and terminals ---------- */
 
 .console,
