@@ -709,8 +709,8 @@ def test_events_are_recorded_validated_and_reported(cluster, query_log, api) -> 
     first = found["results"][0]["product_id"]
     other = _searched(api, kb, "private")
     batch = [
-        _event(found["query_id"], first, client_id="c1", session_id="s1", user_id="u1", message="hi", user_query="sofa",
-               application="shop"),
+        _event(found["query_id"], first, client_id="client-zqx7", session_id="session-zqx7", user_id="user-zqx7",
+               message="message-zqx7", user_query="sofa", application="app-zqx7"),
         _event(found["query_id"], first, "add_to_cart"),
         _event(found["query_id"], first, "purchase"),
         _event(found["query_id"], first, "view"),
@@ -729,7 +729,8 @@ def test_events_are_recorded_validated_and_reported(cluster, query_log, api) -> 
     assert (again["accepted"], again["duplicates"]) == (0, 1)
     # Identity fields are accepted and dropped.
     stored = api.get("/v1/analytics/ubi-export?kind=events", headers=ka).text
-    assert "c1" not in stored and "u1" not in stored and "shop" not in stored
+    # Distinctive sentinels: short values like "c1" can occur by chance inside a random query_id.
+    assert "zqx7" not in stored
 
     summary = api.get("/v1/analytics/summary", headers=ka).json()
     assert summary["clicked_searches"] == 1 and summary["click_through_rate"] == 1.0
