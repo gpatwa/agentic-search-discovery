@@ -49,6 +49,8 @@ from app.accounts import (
 from app.accounts.deletion import AccountBusy, delete_account
 from app.accounts.store import PUBLIC_KEY_PREFIX, product_index_for
 from app.analytics import EngagementCount, EventInput, QueryCount, QueryLog, SearchEvent
+from app.analytics.query_log import EVENT_ACTIONS
+from app.dataplane.writer import BackgroundWriter
 from app.embedding.azure_openai import EmbeddingError
 from app.ingest import ProductRecord
 from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
@@ -90,6 +92,7 @@ storage: Storage | None = None  # the accounts database; account deletion purges
 rebuilds: RebuildStore | None = None  # rebuild jobs and the account lease; set with the runner
 rebuild_runner: RebuildRunner | None = None
 merchandising: MerchandisingStore | None = None
+writer: BackgroundWriter | None = None  # data role only: write-behind for the query log and events
 usage: UsageStore | None = None  # monthly search and event counters; None means no metering and no limits
 free_max_products: int = 0  # free-plan limits, 0 = unlimited (docs/CATALOG_API.md)
 free_max_searches_per_month: int = 0
@@ -781,6 +784,10 @@ def _logged(
         page_size=request.page_size,
         latency_ms=(time.perf_counter() - started) * 1000,
     )
+    if writer is not None:
+        if not writer.submit_search(event):
+            return response
+        return response.model_copy(update={"query_id": event.query_id})
     try:
         query_log.record(event)
     except Exception as exc:  # noqa: BLE001 - analytics must never break search
@@ -1037,14 +1044,40 @@ class EventsResponse(_Model):
     accepted: int
     duplicates: int
     rejected: tuple[RejectedEventResponse, ...]
+    queued: bool | None = Field(
+        default=None,
+        description="True on a data-plane process: the events are written in the background; only rejections that "
+        "need no database are reported.",
+    )
 
 
-@router.post("/v1/catalog/events", response_model=EventsResponse)
+def _queue_events(account: Account, events: list[EventInput]) -> EventsResponse | JSONResponse:
+    """Data plane: reject what needs no database, hand the rest to the background writer."""
+    assert writer is not None
+    rejected: list[RejectedEventResponse] = []
+    kept: list[EventInput] = []
+    for index, event in enumerate(events):
+        if event.action_name not in EVENT_ACTIONS:
+            rejected.append(RejectedEventResponse(index=index, reason="unsupported_action"))
+        elif not event.query_id:
+            rejected.append(RejectedEventResponse(index=index, reason="unknown_query"))
+        else:
+            kept.append(event)
+    if kept and not writer.submit_events(account.account_id, kept):
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Events cannot be accepted right now; retry shortly.", "code": "events_overloaded"},
+            headers={"Retry-After": "1"},
+        )
+    return EventsResponse(accepted=len(kept), duplicates=0, rejected=tuple(rejected), queued=True)
+
+
+@router.post("/v1/catalog/events", response_model=EventsResponse, response_model_exclude_none=True)
 @public_keys.public_key_allowed
 @rate_limit.limit(rate_limit.events_limit_value, key_func=_account_limit_key)
 def record_events(
     request: Request, body: EventsRequest, account: Account = Depends(require_search_account)
-) -> EventsResponse:
+) -> EventsResponse | JSONResponse:
     """Record clicks, add-to-carts and purchases on products a search returned (UBI 1.3.0 events)."""
     log = _log()
     events = []
@@ -1056,6 +1089,8 @@ def record_events(
                 object_id=None if found is None else str(found),
             )
         )
+    if writer is not None:
+        return _queue_events(account, events)
     result = log.record_events(account.account_id, events)
     if usage is not None:
         usage.record_events(account.account_id, result.accepted)

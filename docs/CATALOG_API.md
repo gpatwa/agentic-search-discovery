@@ -29,6 +29,10 @@ searches them, tunes results with merchandising and reads search analytics. Code
 | `DISCOVERY_MCP_ENABLED` | `false` | Turns on the MCP tools for AI agents at `POST /v1/mcp` (below). While off, the route answers 404 |
 | `DISCOVERY_REBUILD_WORKERS` | `1` | Background rebuild threads per API process (1 to 8) |
 | `DISCOVERY_REBUILD_LEASE_SECONDS` | `60` | How long a rebuild's hold on its account lasts without renewal (15 to 3600). A running rebuild renews it every third of this |
+| `DISCOVERY_ROLE` | `all` | `all` (every route, one process), `control` (everything but search and events) or `data` (search and events only). See [PLANES.md](PLANES.md) |
+| `DISCOVERY_CONFIG_POLL_SECONDS` | `2` | `data` only: how often a data process checks for changed rules, synonyms and rewrites (0.2 to 60) |
+| `DISCOVERY_CONFIG_MAX_STALE_SECONDS` | `86400` | `data` only: the oldest snapshot or verified key used while the database is unreachable (60 to 604800) |
+| `DISCOVERY_WRITE_QUEUE_SIZE` | `10000` | `data` only: search-log and event records waiting to be written; more are dropped and counted |
 
 ## Postgres for several hosts
 
@@ -54,6 +58,15 @@ export DISCOVERY_DATABASE_URL='postgresql://discovery@db.example.com/discovery?s
 
 The operator commands (`app.accounts.delete`, `app.accounts.plan`, `app.merchandising.suggest`, `app.accounts.copy_to_postgres`) read the same settings.
 Design and reasons: [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md).
+
+## Control and data planes
+
+By default one process serves every route below. With `DISCOVERY_ROLE=data` a process serves only
+`POST /v1/catalog/search` and `POST /v1/catalog/events` (every other route answers 404), works from an in-memory snapshot
+of each account's rules, synonyms and approved rewrites, and keeps searching while the database is unreachable.
+`DISCOVERY_ROLE=control` serves every other route. Data-plane events are queued: the response says `"queued": true`
+and reports only the rejections it can decide at once. Bounds, readiness and the reasons:
+[PLANES.md](PLANES.md).
 
 ## Routes (under `/api/discovery`)
 

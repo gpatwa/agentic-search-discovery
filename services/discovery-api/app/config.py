@@ -125,6 +125,9 @@ class DiscoverySettings(BaseModel):
     # configuration it can no longer verify (database unreachable) before it refuses.
     config_poll_seconds: float = Field(default=2.0, ge=0.2, le=60)
     config_max_stale_seconds: int = Field(default=86400, ge=60, le=604800)
+    # Data plane: query-log and event writes wait in a queue of this size for one background writer; when it is full
+    # they are dropped (search is never slowed) and counted.
+    write_queue_size: int = Field(default=10_000, ge=100, le=1_000_000)
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
     local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
     local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)
@@ -365,6 +368,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "ROLE": "role",
         "CONFIG_POLL_SECONDS": "config_poll_seconds",
         "CONFIG_MAX_STALE_SECONDS": "config_max_stale_seconds",
+        "WRITE_QUEUE_SIZE": "write_queue_size",
         "SEARCH_BACKEND": "search_backend",
         "OPENSEARCH_URL": "opensearch_url",
         "OPENSEARCH_USERNAME": "opensearch_username",
@@ -406,6 +410,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts",
         "query_log_retention_days", "rebuild_workers", "rebuild_lease_seconds", "free_max_products",
         "free_max_searches_per_month", "database_pool_size", "config_max_stale_seconds",
+        "write_queue_size",
     }
     float_fields = {
         "request_timeout_seconds", "hybrid_vector_weight", "hybrid_vector_weight_cjk", "config_poll_seconds",

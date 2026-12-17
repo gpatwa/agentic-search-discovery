@@ -316,7 +316,7 @@ def real_app():
     saved = {
         name: getattr(catalog, name)
         for name in ("store", "client", "embedder", "signup_mode", "usage", "rebuilds", "rebuild_runner",
-                     "merchandising", "query_log", "storage", "signup_verifier")
+                     "merchandising", "query_log", "storage", "signup_verifier", "writer")
     }
     application = create_app()
     yield application

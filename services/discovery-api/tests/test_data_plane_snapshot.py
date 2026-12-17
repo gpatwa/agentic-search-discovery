@@ -422,3 +422,61 @@ def test_control_seen_within_uses_the_owner_heartbeat(backend) -> None:
     assert rebuilds.control_seen_within(60) is False
     rebuilds.touch_owner("control-1", "host")
     assert rebuilds.control_seen_within(60) is True
+
+
+# A database that stops answering ------------------------------------------------------------------------------------
+
+def test_a_database_that_stops_answering_is_given_up_on_and_search_serves_from_cache() -> None:
+    """A hung call (not a refused one) is abandoned after the deadline; the cache answers and health goes down."""
+    import threading as _threading  # noqa: PLC0415
+    import time as _time  # noqa: PLC0415
+
+    from app.dataplane.health import DatabaseHealth as _Health  # noqa: PLC0415
+    from app.dataplane.poller import Poller as _Poller  # noqa: PLC0415
+    from app.dataplane.resilient import CachedAccountStore as _Store  # noqa: PLC0415
+
+    release = _threading.Event()
+    hung = [False]
+
+    class Accounts:
+        def authenticate(self, api_key):  # type: ignore[no-untyped-def]
+            if hung[0]:
+                release.wait(30)
+            return "account-a"
+
+    class Snapshot:
+        def refresh(self) -> bool:
+            if hung[0]:
+                release.wait(30)
+            return True
+
+        def status(self) -> dict:
+            return {}
+
+    class Rebuilds:
+        def control_seen_within(self, seconds):  # type: ignore[no-untyped-def]
+            return True
+
+    health = _Health(deadline_seconds=0.2)
+    store = _Store(Accounts(), health, 3600)
+    assert store.authenticate("dsk_x") == "account-a"
+    hung[0] = True
+    started = _time.monotonic()
+    assert store.authenticate("dsk_x") == "account-a"  # from the cache, after the deadline
+    assert _time.monotonic() - started < 2 and not health.up
+    started = _time.monotonic()
+    assert store.authenticate("dsk_x") == "account-a"  # while down: no database call at all
+    assert _time.monotonic() - started < 0.1
+
+    poller = _Poller(Snapshot(), Rebuilds(), health, interval=60, control_stale_seconds=60)  # type: ignore[arg-type]
+    health.succeeded()
+    started = _time.monotonic()
+    poller._guarded_tick()  # the poll hangs: given up on, database marked down
+    assert _time.monotonic() - started < 2 and not health.up
+    poller._guarded_tick()  # the previous poll is still stuck: no second one starts
+    assert not health.up
+    hung[0] = False
+    release.set()
+    _time.sleep(0.1)
+    poller._guarded_tick()
+    assert health.up

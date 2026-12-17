@@ -66,7 +66,7 @@ class ConfigSnapshot:
                 return entry.config
         if self._health.up:
             try:
-                config = self._store.load_config(account_id)
+                config = self._health.call(lambda: self._store.load_config(account_id))
             except Exception as exc:  # noqa: BLE001 - any failure to read means the database is not usable now
                 self._health.failed(exc)
             else:

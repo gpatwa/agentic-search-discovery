@@ -60,7 +60,7 @@ class CachedAccountStore(_Delegating):
         slot = (kind, hashlib.sha256(secret.encode()).hexdigest())
         if self._health.up:
             try:
-                value = call()
+                value = self._health.call(call)
             except Exception as exc:  # noqa: BLE001
                 self._health.failed(exc)
             else:
@@ -89,7 +89,7 @@ class FailOpenUsage(_Delegating):
         if not self._health.up:
             return True
         try:
-            return bool(self._inner.record_search(account_id, limit))
+            return bool(self._health.call(lambda: self._inner.record_search(account_id, limit)))
         except Exception as exc:  # noqa: BLE001
             self._health.failed(exc)
             return True
@@ -106,7 +106,7 @@ class ResilientRebuilds(_Delegating):
     def last_swap(self, account_id: str) -> float:
         if self._health.up:
             try:
-                value = self._inner.last_swap(account_id)
+                value = self._health.call(lambda: self._inner.last_swap(account_id))
             except Exception as exc:  # noqa: BLE001
                 self._health.failed(exc)
             else:

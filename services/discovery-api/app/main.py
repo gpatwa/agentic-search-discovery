@@ -20,6 +20,7 @@ from app.dataplane.health import DatabaseHealth
 from app.dataplane.poller import Poller
 from app.dataplane.resilient import CachedAccountStore, FailOpenUsage, ResilientRebuilds
 from app.dataplane.snapshot import ConfigSnapshot
+from app.dataplane.writer import BackgroundWriter
 from app.demo_data import load_demo_catalog
 from app.embedding import HashingEmbedder, create_embedder
 from app.intelligence.adapter import GuardedIntentGenerator
@@ -156,11 +157,16 @@ def create_app() -> FastAPI:
     if storage:  # after every store has created its tables
         storage.guard()
     poller: Poller | None = None
+    writer: BackgroundWriter | None = None
     if storage and settings.role == "data":
         # The data plane serves from memory and keeps serving when the database is unreachable (app/dataplane).
         health = DatabaseHealth()
         max_stale = settings.config_max_stale_seconds
         catalog.store = CachedAccountStore(catalog.store, health, max_stale)
+        if catalog.query_log is not None:
+            # The writer gets the store itself, not FailOpenUsage: it already survives and logs its own failures, and
+            # FailOpenUsage only changes record_search.
+            writer = BackgroundWriter(catalog.query_log, catalog.usage, capacity=settings.write_queue_size)
         if catalog.usage is not None:
             catalog.usage = FailOpenUsage(catalog.usage, health)
         catalog.rebuilds = ResilientRebuilds(catalog.rebuilds, health)
@@ -170,6 +176,7 @@ def create_app() -> FastAPI:
             snapshot, storage.rebuilds(), health, interval=settings.config_poll_seconds,
             control_stale_seconds=3 * settings.rebuild_lease_seconds,
         )
+    catalog.writer = writer  # None in every role but data
     catalog.vector_weight = settings.hybrid_vector_weight
     mcp.enabled = settings.mcp_enabled
     catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
@@ -180,7 +187,11 @@ def create_app() -> FastAPI:
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if poller is not None:
             poller.start()
+        if writer is not None:
+            writer.start()
         yield
+        if writer is not None:
+            writer.close(timeout=5.0)  # drains before the poller stops and before storage closes at exit
         if poller is not None:
             poller.stop()
         if rebuild_runner is not None:
@@ -223,7 +234,10 @@ def create_app() -> FastAPI:
         control plane and its config snapshot; it answers 200 even when degraded, since it keeps serving."""
 
         if poller is not None:
-            return {"service": "discovery-api", "role": role, **poller.status()}
+            status: dict[str, object] = {"service": "discovery-api", "role": role, **poller.status()}
+            if writer is not None:
+                status["writes"] = writer.stats()
+            return status
         return {"service": "discovery-api", "status": "ok", "role": role}
 
     mounted = plane_routers(API_ROUTERS, role)

@@ -4,8 +4,8 @@
 self-run, including on-premises (POSITIONING.md, decision 14). So this plan now covers the hosted side, and self-run
 stays as it is. The section "What hosted-only changes" below records the original analysis; with both offered, decision
 4's customer remains the self-run and on-premises customer. The other decisions it needs are open in
-[POSITIONING.md](POSITIONING.md), section 7, decisions 15 to 19. Nothing here is built, deployed or published, and the
-Azure hold still applies.
+[POSITIONING.md](POSITIONING.md), section 7, decisions 15 to 19. Apart from section 3, item 1 (built and
+tested locally), nothing here is built, deployed or published, and the Azure hold still applies.
 
 ## What hosted-only changes
 
@@ -53,8 +53,9 @@ Every item must also work self-run and on-premises: hosted-only parts (region pi
 status page) stay off by default, and a single self-run container keeps working with no Redis, queue or payment
 provider.
 
-1. **Control and data plane roles:** `DISCOVERY_ROLE=all|control|data`, defaulting to `all`, with a versioned config
-   snapshot on the data plane.
+1. **Done (2026-12-17). Control and data plane roles:** `DISCOVERY_ROLE=all|control|data`, defaulting to `all`, with a
+   versioned config snapshot on the data plane and background query-log and event writes. See
+   [../PLANES.md](../PLANES.md).
 2. **Redis** for rate limits and the config-version signal.
 3. **Region pinning** on accounts, with region-aware hostnames.
 4. **A rebuild job queue** with separate workers.

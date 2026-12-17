@@ -208,6 +208,13 @@ SQLite file is still there.
 Back up with `pg_dump --schema=discovery` in place of the SQLite commands above. More settings, TLS and several hosts:
 [CATALOG_API.md](CATALOG_API.md#postgres-for-several-hosts).
 
+## One process or two roles
+
+The package runs one API process with `DISCOVERY_ROLE=all` (the default), which serves every route. The same image can
+also run as a `control` process (accounts, keys, merchandising, product loads, analytics) and several `data` processes
+(search and events only, which keep searching while the control process or the database is down). That setup needs
+Postgres; an example is in `deploy/planes/compose.yaml`, separate from this package. See [PLANES.md](PLANES.md).
+
 ## Limits today
 
 - One host and one API process, as packaged. The API itself can run on several hosts with Postgres (above), but this
