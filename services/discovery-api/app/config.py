@@ -119,6 +119,8 @@ class DiscoverySettings(BaseModel):
     # rebuild lease lasts without renewal (a rebuild renews it every third of this).
     rebuild_workers: int = Field(default=1, ge=1, le=8)
     rebuild_lease_seconds: int = Field(default=60, ge=15, le=3600)
+    # Control and data plane roles (docs/PLANES.md): all (one process, self-run), control or data.
+    role: Literal["all", "control", "data"] = "all"
     embedding_max_texts: int = Field(default=1000, ge=1, le=1_000_000)
     local_embedding_endpoint: str = Field(default="http://localhost:11434", max_length=512)
     local_embedding_model: str = Field(default="Snowflake/snowflake-arctic-embed-m-v2.0", min_length=1, max_length=255)
@@ -356,6 +358,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "QUERY_LOG_RETENTION_DAYS": "query_log_retention_days",
         "REBUILD_WORKERS": "rebuild_workers",
         "REBUILD_LEASE_SECONDS": "rebuild_lease_seconds",
+        "ROLE": "role",
         "SEARCH_BACKEND": "search_backend",
         "OPENSEARCH_URL": "opensearch_url",
         "OPENSEARCH_USERNAME": "opensearch_username",
@@ -413,7 +416,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
             values[field_name] = float(raw)
         elif field_name == "environment":
             values[field_name] = Environment(raw.strip().lower())
-        elif field_name in {"search_backend", "azure_openai_auth", "signup_mode"}:
+        elif field_name in {"search_backend", "azure_openai_auth", "signup_mode", "role"}:
             values[field_name] = raw.strip().lower()
         elif field_name == "local_embedding_service_host":
             values[field_name] = raw.strip().lower() or None

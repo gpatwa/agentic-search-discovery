@@ -25,6 +25,7 @@ from app.intelligence.telemetry import InstrumentedIntentProvider
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
+from app.planes import plane_routers
 from app.routes import catalog, home, interactions, mcp, merchandising, products, search
 from app.routes.rebuild_runner import RebuildRunner
 from app.security import TokenVerifier, public_keys, rate_limit
@@ -128,7 +129,11 @@ def create_app() -> FastAPI:
         if storage and settings.query_log_enabled
         else None
     )
-    if storage:
+    if storage and settings.role == "data":
+        # The data plane never runs rebuilds; it only reads when one finished (catalog._fresh).
+        catalog.rebuilds = storage.rebuilds()
+        catalog.rebuild_runner = None
+    elif storage:
         catalog.rebuilds = storage.rebuilds()
         # The runner registers this process as an owner first, so the sweep sees it as alive.
         catalog.rebuild_runner = RebuildRunner(
@@ -186,12 +191,21 @@ def create_app() -> FastAPI:
 
         return {"service": "discovery-api", "status": "ok"}
 
-    for router in API_ROUTERS:
+    role = settings.role
+
+    @application.get("/ready")
+    async def ready() -> dict[str, str]:
+        """Readiness: the process is configured and serving its role."""
+
+        return {"service": "discovery-api", "status": "ok", "role": role}
+
+    mounted = plane_routers(API_ROUTERS, role)
+    for router in mounted:
         application.include_router(router, prefix=API_PREFIX)
     public_keys.install(
         application,
         origin_known=lambda origin: catalog.store is not None and catalog.store.public_origin_known(origin),
-        routers=API_ROUTERS,
+        routers=mounted,
         prefix=API_PREFIX,
     )
     return application
