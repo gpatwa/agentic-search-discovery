@@ -124,6 +124,8 @@ class RebuildStore(Protocol):
 
     def holder_purpose(self, account_id: str) -> str | None: ...
 
+    def control_seen_within(self, seconds: float) -> bool: ...
+
 
 def new_holder() -> str:
     """A fresh lease holder token; one per acquisition, so a token is never shared between threads."""
@@ -267,6 +269,14 @@ class SqlRebuildStore(SqlStore):
     def remove_owner(self, owner_id: str) -> None:
         with self._db.session() as db:
             db.execute("DELETE FROM rebuild_owners WHERE owner_id = ?", (owner_id,))
+
+    def control_seen_within(self, seconds: float) -> bool:
+        """True if any owner process recorded itself in the last ``seconds``: a control plane (or an all-in-one
+        process) is alive. The data plane reports this at /ready."""
+        with self._db.session() as db:
+            cutoff = self._now(db) - seconds
+            row = db.execute("SELECT 1 FROM rebuild_owners WHERE last_seen >= ? LIMIT 1", (cutoff,)).first
+        return row is not None
 
     def fail_stale(self, older_than_seconds: float, account_id: str | None = None) -> int:
         """Fail the jobs of a dead process. A running job whose heartbeat is older than the cutoff. A queued job whose
