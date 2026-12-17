@@ -447,3 +447,21 @@ def test_cors_state_reaches_the_middleware_through_request_state(cluster, api) -
     # The header exists only if the dependency's request.state write is visible in scope["state"].
     assert _search(api, key).headers["access-control-allow-origin"] == SHOP
     assert datetime.now(timezone.utc)  # keeps the datetime import honest for future time-based cases
+
+
+def test_every_route_belongs_to_exactly_one_plane() -> None:
+    """A route not listed in app.planes.ROUTE_PLANES fails here, and so does a listed route that no longer exists."""
+    from app.main import API_ROUTERS  # noqa: PLC0415
+    from app.planes import ROUTE_PLANES, route_plane  # noqa: PLC0415
+
+    enumerated = {
+        (method, route.path) for router in API_ROUTERS for route in router.routes if isinstance(route, APIRoute)
+        for method in route.methods
+    }
+    assert enumerated == set(ROUTE_PLANES), (enumerated ^ set(ROUTE_PLANES))
+    for router in API_ROUTERS:
+        for route in router.routes:
+            if isinstance(route, APIRoute):
+                route_plane(route)  # one plane for all of the route's methods
+    data = {key for key, plane in ROUTE_PLANES.items() if plane == "data"}
+    assert {("POST", path) for _, path in data} == {(m, p.removeprefix("/api/discovery")) for m, p in PUBLIC_ROUTES}
