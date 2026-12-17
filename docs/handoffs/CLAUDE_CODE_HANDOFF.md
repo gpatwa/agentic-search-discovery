@@ -64,6 +64,7 @@ Updated: 2026-12-16, after PR #107 (MCP tools). Supersedes the 2026-12-12 notes;
 | SQLite to Postgres copy | #96 | `python -m app.accounts.copy_to_postgres --sqlite PATH [--postgres-url] [--schema] [--dry-run]` |
 | Rebuild sweep across hosts | #97 | Owner heartbeat table `rebuild_owners` (Postgres migration `0002_rebuild_owners`); a restart or `kill -9` no longer strands jobs |
 | MCP tools | #107 | `POST /api/discovery/v1/mcp`, off unless `DISCOVERY_MCP_ENABLED=true`; secret keys only (`X-API-Key` or Bearer), `dpk_` and browser `Origin` refused; 9 read tools; `propose_rewrite` (stored as suggested) and `create_rule` (always disabled); no approve, enable or delete tool; no synonym write tool; `search_preview` counts toward the monthly quota; MCP 2025-11-25, stateless, JSON only, no SDK |
+| Admin console | #109, #110 | `/admin` in the web app (front end only): sign-in with a pasted secret key (`sessionStorage`); rules with preview; synonyms and rewrites (with source); analytics with links to a rule or rewrite; keys and usage. Native `<dialog>`, CSP unchanged. Live-checked locally in the Docker image; no Keycloak sign-in yet |
 
 - Go-to-market (2026-12-10/11). Owner decisions on 2026-12-11: launch self-run first; test the "OpenSearch teams"
   customer hypothesis first; keep the name and lead with merchandising and analytics; Keycloak for sign-in; pricing

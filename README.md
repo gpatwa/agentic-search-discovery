@@ -14,6 +14,8 @@ A customer signs up, gets an API key, loads its own products and searches them. 
 - **Analytics:** search volume, zero-result rate, latency, top and zero-result queries.
 - **Click and conversion events:** clicks, add-to-carts and purchases in the OpenSearch User Behavior Insights (UBI) 1.3.0 shape, with click-through and conversion reports and a UBI export.
 
+A merchandiser console at `/admin` in the web app covers rules, synonyms and rewrites, analytics, and keys and usage, signed in with the account's secret key; see [docs/CATALOG_API.md](docs/CATALOG_API.md#admin-console).
+
 Start with the [five-minute quickstart](docs/QUICKSTART.md); the full reference is [docs/CATALOG_API.md](docs/CATALOG_API.md).
 
 To run the whole stack (OpenSearch, API, web app, sign-up) on one machine with Docker Compose, see [docs/SELF_RUN.md](docs/SELF_RUN.md).

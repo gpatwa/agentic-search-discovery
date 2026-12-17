@@ -1,0 +1,8 @@
+.admin-panel fieldset { border: 1px solid #2b3a37; margin: 0 0 14px; padding: 10px 12px; }
+.admin-panel legend { color: #c5d2ca; font-size: 13px; font-weight: 600; padding: 0 4px; }
+.admin-radio { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 8px; }
+.admin-panel .admin-radio input[type="radio"] { width: auto; margin-top: 3px; }
+.admin-radio label { font-size: 14px; }
+.admin-radio .admin-help { display: block; margin: 2px 0 0; }
+.admin-source code { display: block; font-size: 11px; color: #879992; }
+.admin-sample-ids { font-size: 12px; color: #879992; }
