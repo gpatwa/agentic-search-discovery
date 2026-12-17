@@ -273,11 +273,14 @@ Decided on 2026-12-11 (2, 4, 5, 6, 10, 11, 12); the rest are open.
     record, no hosting and no certificate yet, and decision 11 (local only) still holds. `.dev` is on the browsers'
     HSTS preload list, so every host under it must serve HTTPS from day one.
     Cloudflare Pages is prepared for the landing page, not deployed ([CLOUDFLARE_LANDING.md](../CLOUDFLARE_LANDING.md)).
-14. **Open (2026-12-16). Hosted-only:** offer only a hosted service, or hosted plus self-run. Hosted-only would retire
-    decisions 5 (self-run first) and 11 (local only). Plan: [HOSTED_PLAN.md](HOSTED_PLAN.md).
-15. **Open. First customer if hosted-only:** decision 4's customer (teams keeping data in their own environment) is the
-    least likely to buy hosted; a new target customer is needed.
-16. **Open. Licence:** stay Apache 2.0, under which anyone may host the code, or change the licence.
+14. **Decided 2026-12-16: offer both a hosted service and self-run (including on-premises).** One codebase serves
+    both: self-run keeps the single-container default (`DISCOVERY_ROLE=all`), and hosted runs the control and regional
+    data planes in [HOSTED_PLAN.md](HOSTED_PLAN.md). Self-run is what exists today (decision 5); the hosted service is
+    planned, not available, and decision 11 (local only) holds until decision 19 is made.
+15. **Open. Customer for the hosted service:** decision 4's customer (teams on OpenSearch or keeping data in their own
+    environment) stays the self-run and on-premises customer. Which customer the hosted service targets first is open.
+16. **Open. Licence:** stay Apache 2.0 (open self-run code, revenue from the hosted service and support; anyone may also
+    host the code) or change the licence.
 17. **Open. Cloud and first region:** Azure (existing Terraform; OpenSearch from a managed provider or self-run) or AWS
     (managed OpenSearch Service; no infrastructure code yet); the first region goes where the design partners are.
 18. **Open. Prices** for the free and usage tiers (decision 6 set the model only).

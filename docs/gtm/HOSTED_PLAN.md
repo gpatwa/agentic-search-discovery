@@ -1,7 +1,10 @@
-# Plan: offering a hosted service only (draft, 2026-12-16)
+# Plan: the hosted service (draft, 2026-12-16)
 
-**Status.** A plan the owner asked for, not a decision. The decisions it needs are open in
-[POSITIONING.md](POSITIONING.md), section 7, decisions 14 to 19. Nothing here is built, deployed or published, and the
+**Status.** Written as a hosted-only plan. On 2026-12-16 the owner decided to offer **both** a hosted service and
+self-run, including on-premises (POSITIONING.md, decision 14). So this plan now covers the hosted side, and self-run
+stays as it is. The section "What hosted-only changes" below records the original analysis; with both offered, decision
+4's customer remains the self-run and on-premises customer. The other decisions it needs are open in
+[POSITIONING.md](POSITIONING.md), section 7, decisions 15 to 19. Nothing here is built, deployed or published, and the
 Azure hold still applies.
 
 ## What hosted-only changes
@@ -45,6 +48,10 @@ Working lean: Azure with a managed OpenSearch provider. It reuses what exists an
 hardest part to operate. Re-check this once the first customers' locations are known.
 
 ## 3. Build first (all local, no cloud needed)
+
+Every item must also work self-run and on-premises: hosted-only parts (region pinning, the payment provider, the
+status page) stay off by default, and a single self-run container keeps working with no Redis, queue or payment
+provider.
 
 1. **Control and data plane roles:** `DISCOVERY_ROLE=all|control|data`, defaulting to `all`, with a versioned config
    snapshot on the data plane.
