@@ -1,0 +1,115 @@
+// Types for the catalogue API routes the console calls (services/discovery-api: app/routes/catalog.py and
+// app/routes/merchandising.py; docs/CATALOG_API.md). Only the fields the console reads or sends.
+
+export type Plan = 'free' | 'usage';
+
+export type Account = {
+  account_id: string;
+  name: string;
+  created_at: string;
+  product_count: number;
+  vector_profile: string;
+  search: 'hybrid' | 'lexical';
+  index_vector_profile: string | null;
+  reindex_needed: boolean;
+  rebuild_in_progress: boolean;
+  plan: Plan;
+};
+
+export type Usage = {
+  plan: Plan;
+  month: string;
+  searches: number;
+  events: number;
+  products: number;
+  limits: { max_products: number | null; max_searches_per_month: number | null };
+  resets_at: string;
+};
+
+export type KeyKind = 'secret' | 'public';
+export type KeyInfo = { key_hint: string; kind: KeyKind; created_at: string; allowed_origins: string[] };
+/** The answer to creating a key. ``api_key`` is shown once and never stored by the console. */
+export type CreatedKey = { account_id: string; name: string; api_key: string; key_hint: string; kind: KeyKind; allowed_origins: string[] };
+export type CreateKeyRequest = { kind: 'secret' } | { kind: 'public'; allowed_origins: string[] };
+
+export type ConditionMatch = 'always' | 'is' | 'contains';
+export type Condition = { match: ConditionMatch; query?: string | null };
+export type Pin = { product_id: string; position: number };
+/** ``field``: product_id, brand, color, locale or attributes.<key>. A factor below 1 buries. */
+export type Boost = { field: string; values: string[]; factor: number };
+export type RuleBody = {
+  name: string;
+  enabled: boolean;
+  condition: Condition;
+  priority: number;
+  starts_at: string | null;
+  ends_at: string | null;
+  pins: Pin[];
+  boosts: Boost[];
+  hide: string[];
+};
+export type Rule = RuleBody & { rule_id: string; created_at: string; updated_at: string };
+
+export type SynonymKind = 'two_way' | 'one_way';
+export type SynonymBody =
+  | { kind: 'two_way'; terms: string[] }
+  | { kind: 'one_way'; input: string; synonyms: string[] };
+export type SynonymSet = {
+  synonym_id: string;
+  kind: SynonymKind;
+  terms: string[];
+  input: string | null;
+  synonyms: string[];
+  created_at: string;
+};
+
+export type RewriteStatus = 'suggested' | 'approved' | 'rejected';
+export type RewriteBody = { query: string; rewrite: string };
+export type QueryRewrite = RewriteBody & {
+  rewrite_id: string;
+  status: RewriteStatus;
+  /** 'manual', 'mcp', or 'llm:<provider>' from the offline suggestion job. */
+  source: string;
+  products_found: number;
+  sample_product_ids: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProductSearchRequest = { query: string; locale?: string; page?: number; page_size?: number };
+export type ProductResult = { product_id: string; title: string; brand: string; color: string; snippet: string; rank: number; score: number };
+export type ProductSearchResponse = {
+  results: ProductResult[];
+  total_matches: number;
+  page: number;
+  page_size: number;
+  retrieval: 'lexical' | 'hybrid';
+  applied_rules: string[];
+  expanded_queries: string[];
+  rewritten_query: string | null;
+  error: { code: string; message: string } | null;
+};
+export type PreviewResponse = { with_merchandising: ProductSearchResponse; without_merchandising: ProductSearchResponse };
+
+export type Summary = {
+  days: number;
+  searches: number;
+  unique_queries: number;
+  zero_result_searches: number;
+  zero_result_rate: number;
+  keyword_only_searches: number;
+  latency_p50_ms: number | null;
+  latency_p95_ms: number | null;
+  rescued_searches: number;
+  clicked_searches: number;
+  click_through_rate: number;
+  add_to_cart_searches: number;
+  purchase_searches: number;
+  conversion_rate: number;
+  mean_click_position: number | null;
+  rescued_clicked_searches: number;
+};
+export type QueryCount = { query: string; searches: number; zero_result_searches: number; average_results: number; last_searched: string };
+export type QueryList = { days: number; queries: QueryCount[] };
+export type EngagementCount = { query: string; searches: number; clicked_searches: number; click_through_rate: number };
+export type EngagementList = { days: number; min_searches: number; queries: EngagementCount[] };
