@@ -1,0 +1,9 @@
+.analytics-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 220px)); gap: 14px; margin-bottom: 8px; }
+.analytics-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 0 0 8px; }
+.analytics-stat { border: 1px solid #2b3a37; padding: 12px 14px; background: #101716; }
+.analytics-stat dt { color: #a9b9b1; font-size: 13px; font-weight: 600; }
+.analytics-stat dd { margin: 4px 0 0; color: #e7eee8; }
+.analytics-stat .analytics-value { font-size: 24px; font-weight: 700; }
+.analytics-stat .analytics-note { display: block; margin-top: 2px; color: #879992; font-size: 12px; }
+.analytics-tab-controls { max-width: 220px; margin: 14px 0 8px; }
+.analytics-links { display: flex; flex-wrap: wrap; gap: 12px; }

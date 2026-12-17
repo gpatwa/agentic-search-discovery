@@ -406,7 +406,7 @@ that returned the most products when checked wins, then the newest. An account h
 Routes (`X-API-Key`):
 
 - `GET /v1/merchandising/rewrites?status=suggested|approved|rejected`: `{"rewrites": [...]}` with the query, rewrite,
-  `status`, `source` (`manual` or `llm:<provider>`), `products_found` and up to 3 `sample_product_ids`.
+  `status`, `source` (`manual`, `mcp` for an MCP proposal, or `llm:<provider>`), `products_found` and up to 3 `sample_product_ids`.
 - `POST /v1/merchandising/rewrites` with `{"query", "rewrite"}`: adds one by hand. It is searched against the catalogue
   first (422 if it finds nothing), then stored as `approved` with source `manual`. 409 for a duplicate or past the limit.
 - `POST /v1/merchandising/rewrites/{id}/approve` and `/reject`: 404 if the rewrite is not the account's. A rejected
@@ -717,6 +717,34 @@ This is a 429 from `POST /v1/catalog/search`. A load that would take a `free` ac
 
 The check counts the distinct product IDs in the request that the index does not hold yet, so re-sending an existing
 product (an update) is allowed at the limit. Delete products to make room.
+
+## Admin console
+
+The web app serves a merchandiser console at `/admin`, next to the demo at `/`, sign-up at `/signup` and the landing
+page at `/welcome/`. It is a front end only: every screen calls the routes on this page with the account's key.
+
+- **Open it:** with the self-run stack, `http://127.0.0.1:8280/admin` ([SELF_RUN.md](SELF_RUN.md)); in development,
+  `DISCOVERY_API_PROXY=http://127.0.0.1:8110 npm run dev` in `apps/discovery-web`, then `http://localhost:5173/admin`.
+- **Sign in:** paste the account's secret key (`dsk_`). The console checks it with `GET /v1/account` and sends it in
+  `X-API-Key`. It is kept in the tab's `sessionStorage` only, so closing the tab or **Sign out** removes it; it is never
+  put in `localStorage`, a URL, logs or error messages. Public `dpk_` keys are refused. Any 401 (a revoked key, for
+  example) signs the tab out.
+- **Merchandising rules:** list, create, edit, enable or disable, and delete pin, boost, bury and hide rules, and a
+  before/after preview of a query (`POST /v1/merchandising/preview`, which uses the saved rules and synonyms).
+- **Synonyms and rewrites:** add and delete synonym sets; approve, reject or delete zero-result rewrites, with where
+  each came from (added by a person, the offline suggestion job, or an AI agent through MCP); add a rewrite by hand
+  (approved at once).
+- **Search analytics:** the summary, top queries, zero-result queries and low-engagement queries over 7, 30 or 90 days.
+  Each query links to "Create a rule" or "Suggest a rewrite" with the query filled in.
+- **Keys and usage:** the plan's usage and limits; list and revoke keys; create secret keys and public keys with their
+  allowed origins. A new key is shown once, with a copy button, and never again. Revoking a key and deleting a rule
+  or synonym set ask for confirmation.
+- **Not in the console:** account deletion (use `DELETE /v1/account` above), vector profiles and rebuilds, product
+  loads, and Keycloak sign-in (a later item).
+
+The console uses only plain CSS files and the native `<dialog>`, so the web app's Content-Security-Policy
+(`style-src 'self'`) stays unchanged. Radix Dialog and Select were not used because they add `<style>` elements at
+run time, which that policy blocks.
 
 ## Not done yet
 
