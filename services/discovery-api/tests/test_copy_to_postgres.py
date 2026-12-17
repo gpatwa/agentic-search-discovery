@@ -65,6 +65,7 @@ def source(tmp_path: Path) -> Source:
     merch.create_rule(aid, RuleBody(name="r", condition=Condition(match="always"), hide=("P1",)))
     merch.create_rule(aid, RuleBody(name="r2", condition=Condition(match="always"), hide=("P2",)))
     merch.create_synonyms(aid, SynonymBody(kind="two_way", terms=("sofa", "couch")))
+    merch.create_synonyms(aid, SynonymBody(kind="one_way", input="tv", synonyms=("television",), enabled=False))
     merch.add_rewrite(
         aid, RewriteBody(query="couch", rewrite="sofa"), status="approved", source="test", products_found=3,
         sample_product_ids=("P1",),
@@ -177,6 +178,9 @@ def test_copy_matches_counts_and_tables(source, postgres, monkeypatch, capsys):
     assert postgres.query("SELECT user_query FROM query_log WHERE account_id = ?", (source.other_account_id,)) == [
         ("x�y",)
     ]
+    # the enabled flag lives in the body, so a disabled synonym set is copied still disabled
+    copied = {(s.kind, s.enabled) for s in postgres.storage.merchandising().list_synonyms(source.account_id)}
+    assert copied == {("two_way", True), ("one_way", False)}
 
 
 @needs_postgres

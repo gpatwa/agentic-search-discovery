@@ -50,10 +50,10 @@ remove it when the pull request that delivers it merges.
 
 - **MCP tools (recommended first):** built: `POST /v1/mcp`, off by default (`DISCOVERY_MCP_ENABLED`), with read tools
   over analytics, rules, synonyms and rewrites, a search preview, and proposal-only writes (a `suggested` rewrite, a
-  disabled rule). See CATALOG_API.md, MCP tools. Waiting for the owner's sign-off on the auth surface and the
-  proposal-only scope. Follow-ups: a tool to propose synonyms once synonym sets have an inactive (draft) state; OAuth
-  for hosted clients; a per-key rate limit on tool calls; the 2026-07-28 MCP revision (stateless, no `initialize`);
-  an audit trail of MCP writes beyond the API log and the rewrite's `source`.
+  disabled rule, a disabled synonym set). See CATALOG_API.md, MCP tools. Waiting for the owner's sign-off on the auth
+  surface and the proposal-only scope. Follow-ups: the admin console to show and toggle a synonym set's `enabled`
+  state; OAuth for hosted clients; a per-key rate limit on tool calls; the 2026-07-28 MCP revision (stateless, no
+  `initialize`); an audit trail of MCP writes beyond the API log and the rewrite's `source`.
 - **Customer-enabled agentic backend (optional):** let a customer route searches through their own OpenSearch agentic
   pipeline and model, as a setting they switch on. The query-time model call is theirs, in their cluster.
 - **Real-model test:** check DSL quality from a real model on the fixture catalogue. Needs the owner's approval for a

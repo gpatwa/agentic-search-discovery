@@ -102,6 +102,13 @@ def test_expansion() -> None:
     assert len(expand("a", many)) == 5
 
 
+def test_expansion_ignores_disabled_sets() -> None:
+    off = _syn(kind="one_way", input="couch", synonyms=["sofa"], enabled=False)
+    on = _syn(kind="two_way", terms=["tv", "television"])
+    assert expand("grey couch", [off]) == ()
+    assert expand("tv", [off, on]) == ("television",)
+
+
 def test_rule_matching_window_and_priority() -> None:
     rules = [
         _rule("low", 0, condition={"match": "contains", "query": "sofa"}, hide=["X"]),
@@ -148,6 +155,33 @@ def test_store_is_per_account_and_bounded(backend, monkeypatch) -> None:
         store.create_rule("acct-a", body)
 
 
+def test_synonym_get_and_replace_are_per_account(backend) -> None:
+    store = backend.merchandising()
+    body = SynonymBody(kind="one_way", input="couch", synonyms=("sofa",), enabled=False)
+    created = store.create_synonyms("acct-a", body)
+    assert created.enabled is False
+    assert store.get_synonyms("acct-a", created.synonym_id) == created
+    assert store.get_synonyms("acct-b", created.synonym_id) is None
+    assert store.replace_synonyms("acct-b", created.synonym_id, body.model_copy(update={"enabled": True})) is None
+    assert store.get_synonyms("acct-a", created.synonym_id).enabled is False
+    changed = store.replace_synonyms("acct-a", created.synonym_id, body.model_copy(update={"enabled": True}))
+    assert changed is not None and changed.enabled is True and changed.created_at == created.created_at
+    assert store.get_synonyms("acct-a", created.synonym_id) == changed
+    assert store.replace_synonyms("acct-a", "syn-missing", body) is None
+
+
+def test_synonym_row_from_before_the_enabled_flag_reads_as_enabled(backend) -> None:
+    store = backend.merchandising()
+    old_body = '{"kind": "one_way", "terms": [], "input": "couch", "synonyms": ["sofa"]}'
+    backend.database().execute(
+        "INSERT INTO synonym_sets (synonym_id, account_id, body, created_at) VALUES (?, ?, ?, ?)",
+        ("syn-old", "acct-a", old_body, NOW.isoformat()),
+    )
+    found = store.get_synonyms("acct-a", "syn-old")
+    assert found is not None and found.enabled is True
+    assert [s.enabled for s in store.list_synonyms("acct-a")] == [True]
+
+
 # Routes ----------------------------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -183,6 +217,38 @@ def test_one_way_synonyms_widen_keyword_search(cluster, api) -> None:  # noqa: F
     assert _search(api, key, "sofa")["expanded_queries"] == []  # one way only
     assert api.delete(f"/v1/merchandising/synonyms/{created.json()['synonym_id']}", headers=key).status_code == 204
     assert _search(api, key, "couch")["results"] == []
+
+
+def test_disabled_synonym_set_is_stored_but_not_used(cluster, api) -> None:  # noqa: F811
+    key = _catalogue(api)
+    key_b = {"X-API-Key": _sign_up(api, "B")["api_key"]}
+    plain = api.post("/v1/merchandising/synonyms", headers=key, json={"kind": "two_way", "terms": ["tv", "television"]})
+    assert plain.status_code == 201 and plain.json()["enabled"] is True
+
+    body = {"kind": "one_way", "input": "couch", "synonyms": ["sofa"], "enabled": False}
+    created = api.post("/v1/merchandising/synonyms", headers=key, json=body)
+    assert created.status_code == 201 and created.json()["enabled"] is False
+    path = f"/v1/merchandising/synonyms/{created.json()['synonym_id']}"
+
+    off = _search(api, key, "couch")
+    assert off["expanded_queries"] == [] and off["results"] == []
+    preview = api.post("/v1/merchandising/preview", headers=key, json={"query": "couch"}).json()
+    assert preview["with_merchandising"]["expanded_queries"] == []
+    assert preview["with_merchandising"]["results"] == preview["without_merchandising"]["results"] == []
+
+    assert api.get(path, headers=key).json()["enabled"] is False
+    assert api.get(path, headers=key_b).status_code == 404
+    assert api.put(path, headers=key_b, json={**body, "enabled": True}).status_code == 404
+    assert api.get(path, headers=key).json()["enabled"] is False  # the other account changed nothing
+
+    replaced = api.put(path, headers=key, json={**body, "enabled": True})
+    assert replaced.status_code == 200 and replaced.json()["enabled"] is True
+    assert api.get(path, headers=key).json() == replaced.json()
+    on = _search(api, key, "couch")
+    assert on["expanded_queries"] == ["sofa"] and {r["product_id"] for r in on["results"]} >= {"P1", "P2"}
+
+    assert api.get("/v1/merchandising/synonyms/syn-missing", headers=key).status_code == 404
+    assert api.put("/v1/merchandising/synonyms/syn-missing", headers=key, json=body).status_code == 404
 
 
 def test_rules_pin_boost_and_hide_with_preview(cluster, api) -> None:  # noqa: F811

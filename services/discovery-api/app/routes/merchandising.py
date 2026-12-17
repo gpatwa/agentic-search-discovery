@@ -1,8 +1,9 @@
 """Merchandising routes for the self-serve catalogue API: rules (pin, boost, bury, hide), synonyms and a preview.
 
 Authenticated by ``X-API-Key`` like the rest of the catalogue API; an account sees and changes only its own rules and
-synonyms. Changes apply to the next search, with no re-index. Nothing here calls a model: query rewrites are proposed
-offline (``python -m app.merchandising.suggest``) and used in search only after a person approves them here.
+synonyms. Changes apply to the next search, with no re-index. A rule or synonym set with ``enabled: false`` is stored
+but not used. Nothing here calls a model: query rewrites are proposed offline (``python -m app.merchandising.suggest``)
+and used in search only after a person approves them here.
 """
 
 from __future__ import annotations
@@ -112,6 +113,24 @@ def create_synonyms(body: SynonymBody, account: Account = Depends(require_accoun
         return _store().create_synonyms(account.account_id, body)
     except LimitReached as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.get("/v1/merchandising/synonyms/{synonym_id}", response_model=SynonymSet)
+def get_synonyms(synonym_id: str, account: Account = Depends(require_account)) -> SynonymSet:
+    found = _store().get_synonyms(account.account_id, synonym_id)
+    if found is None:
+        raise _not_found("synonym set")
+    return found
+
+
+@router.put("/v1/merchandising/synonyms/{synonym_id}", response_model=SynonymSet)
+def replace_synonyms(
+    synonym_id: str, body: SynonymBody, account: Account = Depends(require_account)
+) -> SynonymSet:
+    found = _store().replace_synonyms(account.account_id, synonym_id, body)
+    if found is None:
+        raise _not_found("synonym set")
+    return found
 
 
 @router.delete("/v1/merchandising/synonyms/{synonym_id}", status_code=204)

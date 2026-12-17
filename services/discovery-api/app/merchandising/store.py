@@ -85,7 +85,11 @@ class MerchandisingStore(Protocol):
 
     def list_synonyms(self, account_id: str) -> list[SynonymSet]: ...
 
+    def get_synonyms(self, account_id: str, synonym_id: str) -> SynonymSet | None: ...
+
     def create_synonyms(self, account_id: str, body: SynonymBody) -> SynonymSet: ...
+
+    def replace_synonyms(self, account_id: str, synonym_id: str, body: SynonymBody) -> SynonymSet | None: ...
 
     def delete_synonyms(self, account_id: str, synonym_id: str) -> bool: ...
 
@@ -162,6 +166,13 @@ class SqlMerchandisingStore(SqlStore):
         ).rows
         return [_synonyms(*row) for row in rows]
 
+    def get_synonyms(self, account_id: str, synonym_id: str) -> SynonymSet | None:
+        row = self._db.execute(
+            "SELECT synonym_id, body, created_at FROM synonym_sets WHERE account_id = ? AND synonym_id = ?",
+            (account_id, synonym_id),
+        ).first
+        return _synonyms(*row) if row else None
+
     def create_synonyms(self, account_id: str, body: SynonymBody) -> SynonymSet:
         now = _now()
         synonym_id = f"syn-{secrets.token_hex(6)}"
@@ -176,6 +187,13 @@ class SqlMerchandisingStore(SqlStore):
                 (synonym_id, account_id, body.model_dump_json(), now),
             )
         return _synonyms(synonym_id, body.model_dump_json(), now)
+
+    def replace_synonyms(self, account_id: str, synonym_id: str, body: SynonymBody) -> SynonymSet | None:
+        changed = self._db.execute(
+            "UPDATE synonym_sets SET body = ? WHERE account_id = ? AND synonym_id = ?",
+            (body.model_dump_json(), account_id, synonym_id),
+        ).rowcount
+        return self.get_synonyms(account_id, synonym_id) if changed else None
 
     def delete_synonyms(self, account_id: str, synonym_id: str) -> bool:
         return self._db.execute(

@@ -14,8 +14,9 @@ key's account. A request with an ``Origin`` header is refused (403): this endpoi
 No model runs here, and nothing changes how search runs. Every tool calls the same handler or store function as the
 REST route it mirrors, with the same validation models. The one write tools can do is propose: ``propose_rewrite``
 stores a ``suggested`` rewrite (search ignores it until a person approves it through the REST routes) and
-``create_rule`` stores a disabled rule (it changes no search until a person enables it). There is no tool that
-approves, rejects, enables, replaces or deletes anything.
+``create_rule`` stores a disabled rule (it changes no search until a person enables it), and ``create_synonym_set``
+stores a disabled synonym set (search ignores it until a person enables it). There is no tool that approves, rejects,
+enables, replaces or deletes anything.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.accounts import Account
 from app.accounts.store import PUBLIC_KEY_PREFIX
-from app.merchandising import RewriteBody, RuleBody
+from app.merchandising import RewriteBody, RuleBody, SynonymBody
 from app.routes import catalog, merchandising
 from app.routes.products import ProductSearchRequest
 from app.security import public_keys
@@ -48,9 +49,9 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 SERVER_INFO = {"name": "agentic-search-discovery", "title": "Catalogue search and merchandising", "version": "0.1.0"}
 INSTRUCTIONS = (
     "Tools over one catalogue account: search analytics, merchandising rules, synonyms and zero-result rewrites. "
-    "Reading is free. Writing is proposal-only: propose_rewrite stores a suggested rewrite and create_rule stores a "
-    "disabled rule; neither changes search until a person approves or enables it in the account's dashboard or REST "
-    "API."
+    "Reading is free. Writing is proposal-only: propose_rewrite stores a suggested rewrite, create_rule stores a "
+    "disabled rule and create_synonym_set stores a disabled synonym set; none changes search until a person approves "
+    "or enables it in the account's dashboard or REST API."
 )
 
 PARSE_ERROR = -32700
@@ -101,6 +102,15 @@ class DraftRuleBody(RuleBody):
     )
 
 
+class DraftSynonymBody(SynonymBody):
+    """A synonym set as the REST API takes it, except that it is always created disabled."""
+
+    enabled: Literal[False] = Field(
+        default=False,
+        description="Always false: a synonym set made through MCP is not used in search until a person enables it.",
+    )
+
+
 # Tools ------------------------------------------------------------------------------------------------------------
 
 class ToolFailed(Exception):
@@ -119,7 +129,8 @@ class Tool:
     def definition(self) -> dict[str, Any]:
         annotations: dict[str, Any] = {"title": self.title, "readOnlyHint": self.read_only, "openWorldHint": False}
         if not self.read_only:
-            # Writes only add a proposal or a disabled rule; repeating one adds another (or a duplicate error).
+            # Writes only add a proposal, a disabled rule or a disabled synonym set; repeating one adds another (or a
+            # duplicate error).
             annotations |= {"destructiveHint": False, "idempotentHint": False}
         return {
             "name": self.name,
@@ -188,6 +199,16 @@ def _create_rule(account: Account, args: DraftRuleBody) -> BaseModel:
     return rule
 
 
+def _create_synonym_set(account: Account, args: DraftSynonymBody) -> BaseModel:
+    body = SynonymBody.model_validate(args.model_dump())
+    assert not body.enabled
+    created = merchandising.create_synonyms(body, account=account)
+    logger.info(
+        "mcp write: create_synonym_set account=%s synonym=%s (disabled)", account.account_id, created.synonym_id
+    )
+    return created
+
+
 TOOLS: dict[str, Tool] = {tool.name: tool for tool in (
     Tool("analytics_summary", "Search analytics summary",
          "Totals for the account's searches over the last `days`: searches, unique queries, zero-result rate, "
@@ -204,7 +225,8 @@ TOOLS: dict[str, Tool] = {tool.name: tool for tool in (
     Tool("list_rules", "List merchandising rules",
          "Every merchandising rule (pin, boost, bury, hide) on the account, enabled or not.", NoArgs, _list_rules),
     Tool("get_rule", "Get a merchandising rule", "One merchandising rule by its ID.", RuleIdArgs, _get_rule),
-    Tool("list_synonyms", "List synonym sets", "Every synonym set on the account.", NoArgs, _list_synonyms),
+    Tool("list_synonyms", "List synonym sets",
+         "Every synonym set on the account, enabled or not; search uses only enabled ones.", NoArgs, _list_synonyms),
     Tool("list_rewrites", "List zero-result rewrites",
          "Zero-result rewrites, optionally only those suggested, approved or rejected. Search uses only approved ones.",
          RewriteListArgs, _list_rewrites),
@@ -220,6 +242,10 @@ TOOLS: dict[str, Tool] = {tool.name: tool for tool in (
          "Create a merchandising rule (pins, boosts, hidden products) in the disabled state. It changes no search "
          "until a person enables it; this tool cannot enable, change or delete rules.",
          DraftRuleBody, _create_rule, read_only=False),
+    Tool("create_synonym_set", "Create a disabled synonym set",
+         "Create a synonym set (two_way terms, or a one_way input and synonyms) in the disabled state. Search "
+         "ignores it until a person enables it; this tool cannot enable, change or delete synonym sets.",
+         DraftSynonymBody, _create_synonym_set, read_only=False),
 )}
 
 
