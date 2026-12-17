@@ -139,32 +139,35 @@ def test_every_mutation_bumps_the_version_once_and_a_refused_one_does_not(backen
     assert _version(backend, aid) == 3
     syn = store.create_synonyms(aid, SynonymBody(kind="two_way", terms=["tv", "television"]))
     assert _version(backend, aid) == 4
+    assert store.replace_synonyms(aid, syn.synonym_id, SynonymBody(kind="two_way", terms=["tv", "telly"])) is not None
+    assert store.replace_synonyms(aid, "syn-missing", SynonymBody(kind="two_way", terms=["a", "b"])) is None
+    assert _version(backend, aid) == 5
     assert store.delete_synonyms(aid, "syn-missing") is False
     assert store.delete_synonyms(aid, syn.synonym_id) is True
-    assert _version(backend, aid) == 5
-    rewrite = _add(store, aid, "couch", "sofa", 3, status="suggested")
     assert _version(backend, aid) == 6
+    rewrite = _add(store, aid, "couch", "sofa", 3, status="suggested")
+    assert _version(backend, aid) == 7
     with pytest.raises(DuplicateRewrite):
         _add(store, aid, "couch", "sofa", 3)
-    assert _version(backend, aid) == 6
+    assert _version(backend, aid) == 7
     assert store.set_rewrite_status(aid, rewrite.rewrite_id, "approved") is not None
     assert store.set_rewrite_status(aid, "rw-missing", "approved") is None
-    assert _version(backend, aid) == 7
+    assert _version(backend, aid) == 8
     assert store.delete_rewrite(aid, "rw-missing") is False
     assert store.delete_rewrite(aid, rewrite.rewrite_id) is True
-    assert _version(backend, aid) == 8
+    assert _version(backend, aid) == 9
     monkeypatch.setattr(store_module, "MAX_RULES", 1)
     store.create_rule(aid, _rule())
     with pytest.raises(LimitReached):
         store.create_rule(aid, _rule())
-    assert _version(backend, aid) == 9
+    assert _version(backend, aid) == 10
     monkeypatch.setattr(store_module, "MAX_SYNONYM_SETS", 0)
     with pytest.raises(LimitReached):
         store.create_synonyms(aid, SynonymBody(kind="two_way", terms=["a", "b"]))
     monkeypatch.setattr(store_module, "MAX_REWRITES", 0)
     with pytest.raises(LimitReached):
         _add(store, aid, "x", "y", 1)
-    assert _version(backend, aid) == 9
+    assert _version(backend, aid) == 10
 
 
 def test_deleting_an_account_removes_its_version_and_versions_read_in_chunks(backend) -> None:
@@ -480,3 +483,20 @@ def test_a_database_that_stops_answering_is_given_up_on_and_search_serves_from_c
     _time.sleep(0.1)
     poller._guarded_tick()
     assert health.up
+
+
+# Every write to the merchandising store must bump the version -------------------------------------------------------
+
+READS = {"list_rules", "get_rule", "list_synonyms", "get_synonyms", "list_rewrites", "get_rewrite", "approved_rewrite",
+         "config_versions", "load_config"}
+WRITES = {"create_rule", "replace_rule", "delete_rule", "create_synonyms", "replace_synonyms", "delete_synonyms",
+          "add_rewrite", "set_rewrite_status", "delete_rewrite"}  # each one is checked for a bump above
+
+
+def test_every_store_method_is_classed_as_a_read_or_a_version_bumping_write() -> None:
+    """A new MerchandisingStore method fails here until it is classed; a write must bump config_versions (tested in
+    test_every_mutation_bumps_the_version_once_and_a_refused_one_does_not), or the data plane never sees it."""
+    from app.merchandising.store import MerchandisingStore  # noqa: PLC0415
+
+    methods = {name for name in vars(MerchandisingStore) if not name.startswith("_")}
+    assert methods == READS | WRITES, methods ^ (READS | WRITES)
