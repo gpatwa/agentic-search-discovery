@@ -16,6 +16,10 @@ from pathlib import Path
 from fastapi import Depends, FastAPI
 
 from app.config import settings_from_env
+from app.dataplane.health import DatabaseHealth
+from app.dataplane.poller import Poller
+from app.dataplane.resilient import CachedAccountStore, FailOpenUsage, ResilientRebuilds
+from app.dataplane.snapshot import ConfigSnapshot
 from app.demo_data import load_demo_catalog
 from app.embedding import HashingEmbedder, create_embedder
 from app.intelligence.adapter import GuardedIntentGenerator
@@ -151,6 +155,21 @@ def create_app() -> FastAPI:
     catalog.free_max_searches_per_month = settings.free_max_searches_per_month
     if storage:  # after every store has created its tables
         storage.guard()
+    poller: Poller | None = None
+    if storage and settings.role == "data":
+        # The data plane serves from memory and keeps serving when the database is unreachable (app/dataplane).
+        health = DatabaseHealth()
+        max_stale = settings.config_max_stale_seconds
+        catalog.store = CachedAccountStore(catalog.store, health, max_stale)
+        if catalog.usage is not None:
+            catalog.usage = FailOpenUsage(catalog.usage, health)
+        catalog.rebuilds = ResilientRebuilds(catalog.rebuilds, health)
+        snapshot = ConfigSnapshot(storage.merchandising(), health, max_stale_seconds=max_stale)
+        catalog.merchandising = snapshot
+        poller = Poller(
+            snapshot, storage.rebuilds(), health, interval=settings.config_poll_seconds,
+            control_stale_seconds=3 * settings.rebuild_lease_seconds,
+        )
     catalog.vector_weight = settings.hybrid_vector_weight
     mcp.enabled = settings.mcp_enabled
     catalog.cjk_vector_weight = settings.hybrid_vector_weight_cjk
@@ -159,7 +178,11 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if poller is not None:
+            poller.start()
         yield
+        if poller is not None:
+            poller.stop()
         if rebuild_runner is not None:
             # Do not wait for a running rebuild: its job is failed by the stale sweep at the next start.
             rebuild_runner.shutdown()
@@ -171,6 +194,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     application.state.intent_observer = intent_observer
+    application.state.poller = poller
     rate_limit.install(application)
     application.state.auth_verifier = (
         TokenVerifier(
@@ -194,9 +218,12 @@ def create_app() -> FastAPI:
     role = settings.role
 
     @application.get("/ready")
-    async def ready() -> dict[str, str]:
-        """Readiness: the process is configured and serving its role."""
+    async def ready() -> dict[str, object]:
+        """Readiness: the process is configured and serving its role. The data plane also reports its database, the
+        control plane and its config snapshot; it answers 200 even when degraded, since it keeps serving."""
 
+        if poller is not None:
+            return {"service": "discovery-api", "role": role, **poller.status()}
         return {"service": "discovery-api", "status": "ok", "role": role}
 
     mounted = plane_routers(API_ROUTERS, role)

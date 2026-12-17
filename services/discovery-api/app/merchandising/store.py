@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
@@ -25,6 +27,7 @@ from app.merchandising.models import (
     SynonymSet,
 )
 from app.storage import SqliteDatabase, SqlStore
+from app.storage.database import Session
 
 MAX_RULES = 500
 MAX_SYNONYM_SETS = 2000
@@ -61,6 +64,7 @@ CREATE TABLE IF NOT EXISTS query_rewrites (
     UNIQUE(account_id, query, rewrite)
 );
 CREATE INDEX IF NOT EXISTS query_rewrites_account ON query_rewrites(account_id);
+CREATE TABLE IF NOT EXISTS config_versions (account_id TEXT PRIMARY KEY, version INTEGER NOT NULL);
 """
 
 
@@ -70,6 +74,16 @@ class LimitReached(ValueError):
 
 class DuplicateRewrite(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class AccountConfig:
+    """What search reads for one account, at one ``version`` (the data plane's snapshot, app/dataplane)."""
+
+    version: int
+    rules: tuple[Rule, ...]
+    synonyms: tuple[SynonymSet, ...]
+    rewrites: dict[str, QueryRewrite]  # approved rewrites by normalised query: the one ``approved_rewrite`` returns
 
 
 class MerchandisingStore(Protocol):
@@ -104,6 +118,10 @@ class MerchandisingStore(Protocol):
 
     def approved_rewrite(self, account_id: str, query: str) -> QueryRewrite | None: ...
 
+    def config_versions(self, account_ids: Sequence[str]) -> dict[str, int]: ...
+
+    def load_config(self, account_id: str) -> AccountConfig: ...
+
 
 class SqlMerchandisingStore(SqlStore):
     """The store's queries, for any ``Database``."""
@@ -137,20 +155,28 @@ class SqlMerchandisingStore(SqlStore):
                 "VALUES (?, ?, ?, ?, ?)",
                 (rule_id, account_id, body.model_dump_json(), now, now),
             )
+            _bump(db, account_id)
         return _rule(rule_id, body.model_dump_json(), now, now)
 
     def replace_rule(self, account_id: str, rule_id: str, body: RuleBody) -> Rule | None:
         now = _now()
-        changed = self._db.execute(
-            "UPDATE merch_rules SET body = ?, updated_at = ? WHERE account_id = ? AND rule_id = ?",
-            (body.model_dump_json(), now, account_id, rule_id),
-        ).rowcount
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            changed = db.execute(
+                "UPDATE merch_rules SET body = ?, updated_at = ? WHERE account_id = ? AND rule_id = ?",
+                (body.model_dump_json(), now, account_id, rule_id),
+            ).rowcount
+            if changed:
+                _bump(db, account_id)
         return self.get_rule(account_id, rule_id) if changed else None
 
     def delete_rule(self, account_id: str, rule_id: str) -> bool:
-        return self._db.execute(
-            "DELETE FROM merch_rules WHERE account_id = ? AND rule_id = ?", (account_id, rule_id)
-        ).rowcount > 0
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            changed = db.execute(
+                "DELETE FROM merch_rules WHERE account_id = ? AND rule_id = ?", (account_id, rule_id)
+            ).rowcount
+            if changed:
+                _bump(db, account_id)
+        return changed > 0
 
     # Synonyms ----------------------------------------------------------------------------------------------------
 
@@ -175,12 +201,17 @@ class SqlMerchandisingStore(SqlStore):
                 "INSERT INTO synonym_sets (synonym_id, account_id, body, created_at) VALUES (?, ?, ?, ?)",
                 (synonym_id, account_id, body.model_dump_json(), now),
             )
+            _bump(db, account_id)
         return _synonyms(synonym_id, body.model_dump_json(), now)
 
     def delete_synonyms(self, account_id: str, synonym_id: str) -> bool:
-        return self._db.execute(
-            "DELETE FROM synonym_sets WHERE account_id = ? AND synonym_id = ?", (account_id, synonym_id)
-        ).rowcount > 0
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            changed = db.execute(
+                "DELETE FROM synonym_sets WHERE account_id = ? AND synonym_id = ?", (account_id, synonym_id)
+            ).rowcount
+            if changed:
+                _bump(db, account_id)
+        return changed > 0
 
     # Rewrites ----------------------------------------------------------------------------------------------------
 
@@ -221,19 +252,27 @@ class SqlMerchandisingStore(SqlStore):
                 )
             except self._db.IntegrityError:
                 raise DuplicateRewrite("that rewrite already exists for this query") from None
+            _bump(db, account_id)
         return _rewrite(rewrite_id, body.query, body.rewrite, status, source, products_found, samples, now, now)
 
     def set_rewrite_status(self, account_id: str, rewrite_id: str, status: RewriteStatus) -> QueryRewrite | None:
-        changed = self._db.execute(
-            "UPDATE query_rewrites SET status = ?, updated_at = ? WHERE account_id = ? AND rewrite_id = ?",
-            (status, _now(), account_id, rewrite_id),
-        ).rowcount
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            changed = db.execute(
+                "UPDATE query_rewrites SET status = ?, updated_at = ? WHERE account_id = ? AND rewrite_id = ?",
+                (status, _now(), account_id, rewrite_id),
+            ).rowcount
+            if changed:
+                _bump(db, account_id)
         return self.get_rewrite(account_id, rewrite_id) if changed else None
 
     def delete_rewrite(self, account_id: str, rewrite_id: str) -> bool:
-        return self._db.execute(
-            "DELETE FROM query_rewrites WHERE account_id = ? AND rewrite_id = ?", (account_id, rewrite_id)
-        ).rowcount > 0
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            changed = db.execute(
+                "DELETE FROM query_rewrites WHERE account_id = ? AND rewrite_id = ?", (account_id, rewrite_id)
+            ).rowcount
+            if changed:
+                _bump(db, account_id)
+        return changed > 0
 
     def approved_rewrite(self, account_id: str, query: str) -> QueryRewrite | None:
         """The approved rewrite for ``query`` (compared normalised) that found the most products, then the newest."""
@@ -244,6 +283,51 @@ class SqlMerchandisingStore(SqlStore):
         ).first
         return _rewrite(*row) if row else None
 
+    # Versions and snapshots (the data plane) --------------------------------------------------------------------
+
+    def config_versions(self, account_ids: Sequence[str]) -> dict[str, int]:
+        """Each account's config version; 0 for an account with no change recorded."""
+        versions = {account_id: 0 for account_id in account_ids}
+        ids = list(versions)
+        for start in range(0, len(ids), _VERSION_CHUNK):
+            chunk = ids[start:start + _VERSION_CHUNK]
+            marks = ", ".join("?" for _ in chunk)
+            rows = self._db.execute(
+                f"SELECT account_id, version FROM config_versions WHERE account_id IN ({marks})", tuple(chunk)
+            ).rows
+            for account_id, version in rows:
+                versions[account_id] = int(version)
+        return versions
+
+    def load_config(self, account_id: str) -> AccountConfig:
+        """Everything search reads for the account, from one consistent read."""
+        with self._db.snapshot() as db:
+            row = db.execute("SELECT version FROM config_versions WHERE account_id = ?", (account_id,)).first
+            rules = db.execute(
+                "SELECT rule_id, body, created_at, updated_at FROM merch_rules WHERE account_id = ? "
+                f"ORDER BY created_at, {self._db.row_order}",
+                (account_id,),
+            ).rows
+            synonyms = db.execute(
+                "SELECT synonym_id, body, created_at FROM synonym_sets WHERE account_id = ? "
+                f"ORDER BY created_at, {self._db.row_order}",
+                (account_id,),
+            ).rows
+            rewrites = db.execute(
+                f"SELECT {_REWRITE_COLUMNS} FROM query_rewrites WHERE account_id = ? AND status = 'approved' "
+                f"ORDER BY products_found DESC, created_at DESC, {self._db.row_order} DESC",
+                (account_id,),
+            ).rows
+        best: dict[str, QueryRewrite] = {}
+        for rewrite_row in rewrites:
+            best.setdefault(rewrite_row[1], _rewrite(*rewrite_row))
+        return AccountConfig(
+            version=int(row[0]) if row else 0,
+            rules=tuple(_rule(*r) for r in rules),
+            synonyms=tuple(_synonyms(*r) for r in synonyms),
+            rewrites=best,
+        )
+
 
 class SqliteMerchandisingStore(SqlMerchandisingStore):
     def __init__(self, path: str | Path) -> None:
@@ -252,6 +336,7 @@ class SqliteMerchandisingStore(SqlMerchandisingStore):
         super().__init__(db, owns_db=True)
 
 
+_VERSION_CHUNK = 500
 _REWRITE_VALUES = "query, rewrite, status, source, products_found, sample_product_ids, created_at, updated_at"
 _REWRITE_COLUMNS = f"rewrite_id, {_REWRITE_VALUES}"
 
@@ -279,6 +364,15 @@ def _synonyms(synonym_id: str, body: str, created_at: str) -> SynonymSet:
     return SynonymSet.model_validate({
         **SynonymBody.model_validate_json(body).model_dump(), "synonym_id": synonym_id, "created_at": created_at,
     })
+
+
+def _bump(session: Session, account_id: str) -> None:
+    """Count one change to the account's search configuration, in the transaction that made it."""
+    session.execute(
+        "INSERT INTO config_versions (account_id, version) VALUES (?, 1) "
+        "ON CONFLICT (account_id) DO UPDATE SET version = config_versions.version + 1",
+        (account_id,),
+    )
 
 
 def _now() -> str:
