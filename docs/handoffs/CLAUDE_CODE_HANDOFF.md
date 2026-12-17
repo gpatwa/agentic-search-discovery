@@ -1,6 +1,7 @@
 # Claude Code Handoff: agentic-search-discovery
 
-Updated: 2026-12-16, after PR #107 (MCP tools). Supersedes the 2026-12-12 notes; history is in `git log`.
+Updated: 2026-12-17, after PR #113 (control and data plane roles). Supersedes the 2026-12-16 notes; history is in
+`git log`.
 
 ## Read first
 
@@ -44,8 +45,17 @@ Updated: 2026-12-16, after PR #107 (MCP tools). Supersedes the 2026-12-12 notes;
 
 ## State
 
-- `origin/main` after PR #107. CI (full suite on Postgres 17) was green on every PR from #95 to #107. The API is not
-  deployed anywhere; only the static landing page is live.
+- `origin/main` after PR #113. CI (full suite on Postgres 17) runs on every PR. The API is not deployed anywhere; only
+  the static landing page is live.
+- In flight on 2026-12-17:
+  - **Admin console, part 2: PR #110** (synonyms and rewrites, analytics, keys and usage, docs). It is open with
+    auto-merge on. Its CI never started after it was re-pointed at `main`, so the branch was updated from `main` on
+    2026-12-17 to start it.
+  - **Plane split, parts 2 and 3.** The session "Control and data plane roles, config snapshot" is building the config
+    snapshot on the data plane (a per-account config version, polled about every 2 s; the last snapshot is served for
+    up to 24 h when the database is down, with `/ready` reporting degraded), then background query-log and event
+    writes, the docs, a Compose example with both roles and a live check. Its notes are in `plane-split-HANDOFF.md` in
+    the shared side-session notes folder.
 - Catalogue API (the SaaS track), all merged:
 
 | Area | PRs | What exists |
@@ -63,6 +73,8 @@ Updated: 2026-12-16, after PR #107 (MCP tools). Supersedes the 2026-12-12 notes;
 | Public keys and CORS | #88 | `dpk_` keys: search and events only (default deny, route-walk test); 1 to 20 exact origins; CORS on those two routes only; per-key and per-IP limits; `GET /v1/account/keys` |
 | SQLite to Postgres copy | #96 | `python -m app.accounts.copy_to_postgres --sqlite PATH [--postgres-url] [--schema] [--dry-run]` |
 | Rebuild sweep across hosts | #97 | Owner heartbeat table `rebuild_owners` (Postgres migration `0002_rebuild_owners`); a restart or `kill -9` no longer strands jobs |
+| Admin console at `/admin` (part 1) | #109 | React Router 7.18.8; sign-in with the account's secret key (sessionStorage only, `dpk_` refused); merchandising rules with before/after preview. Radix switch, tabs and toast only; the browser's own dialog and select, because Radix dialog and select inject `<style>` tags the CSP blocks |
+| Control and data plane roles | #113 | `DISCOVERY_ROLE=all\|control\|data` (default `all`, unchanged). `data` mounts only catalogue search and events, `/health` and `/ready`, and runs no rebuilds. Demo routes and MCP are control plane. `app/planes.py` assigns every route; an unassigned route fails a test and stops a `control` or `data` process |
 | MCP tools | #107 | `POST /api/discovery/v1/mcp`, off unless `DISCOVERY_MCP_ENABLED=true`; secret keys only (`X-API-Key` or Bearer), `dpk_` and browser `Origin` refused; 9 read tools; `propose_rewrite` (stored as suggested) and `create_rule` (always disabled); no approve, enable or delete tool; no synonym write tool; `search_preview` counts toward the monthly quota; MCP 2025-11-25, stateless, JSON only, no SDK |
 
 - Go-to-market (2026-12-10/11). Owner decisions on 2026-12-11: launch self-run first; test the "OpenSearch teams"
@@ -83,6 +95,7 @@ Updated: 2026-12-16, after PR #107 (MCP tools). Supersedes the 2026-12-12 notes;
 | Postgres store for several hosts (`DISCOVERY_DATABASE_URL`) | #93 | SQLite stays the default; tested on 16 and 17, two local API processes; not deployed |
 | Web tooling: Vite 8, Vitest 4, package renamed `discovery-web` | #90 | `npm audit` reported 0 findings |
 | API dependencies: FastAPI 0.167, Pydantic 2.14, PyJWT replaces `python-jose` | #91 | Owner accepted the stricter token checks: no `aud` claim means 401 |
+| Hosted plan; both hosted and self-run | #111, #112 | `docs/gtm/HOSTED_PLAN.md`. Decision 14: offer both, from one codebase; the hosted service is planned, not available. Decisions 15 to 19 open |
 | Public hostname `discovery.koraiq.dev` | #92 | Decision 13; now serves the landing page only (proxied CNAME to `discovery-landing.pages.dev`) |
 | Agentic search spike and roadmap | #82 | Research only (`docs/research/agentic-search-spike.md`); its first item became #107 |
 | Self-run hybrid by default | #104 | Embedder container (Arctic Embed 2.0 medium, CPU, pinned revision); `DISCOVERY_LOCAL_EMBEDDING_SERVICE_HOST` (one Compose service name, `local` environment only); about 2.2 GB RAM and 7 GB disk measured |
@@ -134,6 +147,8 @@ Updated: 2026-12-16, after PR #107 (MCP tools). Supersedes the 2026-12-12 notes;
   origin check stops other websites but not scripts, fake events can skew analytics, abuse can use the account's quota.
 - Chinese: the CJK vector weight comes from Japanese data only.
 - Real head, torso and tail by traffic: no production traffic exists yet.
+- Admin console: the Vite dev server, a real MCP client proposing a rewrite, and browsers other than Chromium.
+- Plane roles: no live run of separate `control` and `data` processes yet (planned in the plane-split session).
 - Anything on Azure.
 
 ## Gotchas
@@ -169,11 +184,16 @@ Updated: 2026-12-16, after PR #107 (MCP tools). Supersedes the 2026-12-12 notes;
 
 ## Next actions
 
-1. The owner picks the next item. Candidates: disjunctive facets; keyword search over attribute values; a draft state
-   for synonym sets (would allow an MCP synonym tool); an admin console for merchandisers; autocomplete and query
-   suggestions; Redis for rate limits; the Meilisearch engine interface and benchmark gate. See `docs/BACKLOG.md`.
+1. The owner picks the next item. Under way: finish the plane split (snapshot, background writes, live
+   check) and merge #110. Then, from section 3 of `docs/gtm/HOSTED_PLAN.md` (each must keep working self-run): Redis
+   for rate limits and the config-version signal; region pinning; a rebuild job queue; console sign-in through an
+   identity provider with team roles; billing; privacy (query-text scrubbing, a residency and privacy page,
+   subprocessors); tenant isolation tests. Other candidates: disjunctive facets; keyword search over attribute values;
+   a draft state for synonym sets; autocomplete and query suggestions; the Meilisearch engine. See `docs/BACKLOG.md`.
 2. Needs the owner's yes: connect a real MCP client to a local stack with `DISCOVERY_MCP_ENABLED=true` (it changes their
    Claude configuration); submit the sitemap in Google Search Console (their Google account).
-3. Still the owner's: prices, hosting the API, and any public claim beyond built features. Do not decide or publish.
+3. Still the owner's: decisions 15 to 19 in `docs/gtm/POSITIONING.md` (the hosted service's first customer, licence,
+   cloud and first region, prices, lifting the Azure hold), and any public claim beyond built features. Do not decide
+   or publish.
 4. On hold until the owner says Azure is fixed: compare with `text-embedding-3-small`; re-check the live pilot.
 5. Deferred by the owner: a full-corpus TREC 2023 run.
