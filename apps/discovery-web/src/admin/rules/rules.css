@@ -1,0 +1,15 @@
+.rules-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+@media (max-width: 760px) { .rules-columns { grid-template-columns: minmax(0, 1fr); } }
+.rules-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.rules-list li { border: 1px solid #2b3a37; padding: 10px 12px; display: grid; gap: 4px; }
+.rules-list .rules-title { font-weight: 600; }
+.rules-mono { font-family: ui-monospace, monospace; font-size: 12px; color: #d7e7dc; }
+.rules-meta { color: #a5b6ae; font-size: 13px; margin: 0; }
+.rules-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)) auto; gap: 12px; align-items: end; margin-bottom: 12px; }
+.rules-row .admin-field { margin-bottom: 0; }
+.rules-section { margin-bottom: 18px; }
+.rules-section h2 { font-size: 16px; margin: 0 0 8px; }
+.rules-preview-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)) auto; gap: 12px; align-items: end; }
+.rules-preview-form .admin-field { margin-bottom: 0; }
+.rules-summary-line { margin: 0 0 12px; color: #c5d2ca; font-size: 14px; }
+.rules-form-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
