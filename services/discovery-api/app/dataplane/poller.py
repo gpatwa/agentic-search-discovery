@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import threading
+from concurrent.futures import Future
 
 from app.accounts.rebuilds import RebuildStore
-from app.dataplane.health import DatabaseHealth
+from app.dataplane.health import DatabaseHealth, DatabaseTimeout
 from app.dataplane.snapshot import ConfigSnapshot
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ class Poller:
         self._control_seen: bool | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._pending: Future | None = None
 
     def tick(self) -> None:
         if not self._snapshot.refresh():
@@ -37,17 +39,40 @@ class Poller:
         else:
             self._health.succeeded()
 
-    def _run(self) -> None:
-        while not self._stop.wait(self._interval):
+    def _guarded_tick(self) -> None:
+        """One tick on its own daemon thread, waited for up to the database deadline. A database that stops answering
+        would otherwise hold the poller forever, and the data plane would never be marked down. While a tick is still
+        stuck, no new one starts."""
+        if self._pending is not None and not self._pending.done():
+            self._health.failed(DatabaseTimeout("the previous poll has not finished"))
+            return
+        future: Future = Future()
+        self._pending = future
+
+        def run() -> None:
             try:
                 self.tick()
-            except Exception as exc:  # noqa: BLE001 - the loop must survive anything
-                logger.warning("config poll failed: %s", type(exc).__name__)
+            except BaseException as exc:  # noqa: BLE001
+                future.set_exception(exc)
+            else:
+                future.set_result(None)
+
+        threading.Thread(target=run, name="config-poll", daemon=True).start()
+        try:
+            future.result(timeout=max(self._health.deadline_seconds, 0.01))
+        except TimeoutError:
+            self._health.failed(DatabaseTimeout("the poll did not finish in time"))
+        except Exception as exc:  # noqa: BLE001 - the loop must survive anything
+            logger.warning("config poll failed: %s", type(exc).__name__)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            self._guarded_tick()
 
     def start(self) -> None:
         if self._thread is not None:
             return
-        self.tick()  # so /ready is truthful from the first request
+        self._guarded_tick()  # so /ready is truthful from the first request
         self._thread = threading.Thread(target=self._run, name="config-poller", daemon=True)
         self._thread.start()
 

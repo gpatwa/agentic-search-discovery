@@ -216,10 +216,13 @@ class SqlMerchandisingStore(SqlStore):
         return _synonyms(synonym_id, body.model_dump_json(), now)
 
     def replace_synonyms(self, account_id: str, synonym_id: str, body: SynonymBody) -> SynonymSet | None:
-        changed = self._db.execute(
-            "UPDATE synonym_sets SET body = ? WHERE account_id = ? AND synonym_id = ?",
-            (body.model_dump_json(), account_id, synonym_id),
-        ).rowcount
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            changed = db.execute(
+                "UPDATE synonym_sets SET body = ? WHERE account_id = ? AND synonym_id = ?",
+                (body.model_dump_json(), account_id, synonym_id),
+            ).rowcount
+            if changed:
+                _bump(db, account_id)
         return self.get_synonyms(account_id, synonym_id) if changed else None
 
     def delete_synonyms(self, account_id: str, synonym_id: str) -> bool:

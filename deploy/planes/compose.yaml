@@ -1,0 +1,91 @@
+# Example: one control process and two data processes from the same image, against one Postgres and one OpenSearch.
+# For trying the control/data split locally (docs/PLANES.md). The self-run package in deploy/self-run stays one process.
+# Local environment, http, ports bound to 127.0.0.1. Set POSTGRES_PASSWORD in deploy/planes/.env (never commit it).
+#
+#   docker compose -f deploy/planes/compose.yaml up -d --build
+#   control: http://127.0.0.1:8110   data: http://127.0.0.1:8111 and http://127.0.0.1:8112
+name: discovery-planes
+
+x-api: &api
+  image: discovery-self-run-discovery-api
+  build:
+    context: ../..
+    dockerfile: services/discovery-api/Dockerfile
+  restart: unless-stopped
+
+x-api-env: &api-env
+  DISCOVERY_HOST: "0.0.0.0"
+  DISCOVERY_DATABASE_URL: "postgresql://discovery:${POSTGRES_PASSWORD:?set in deploy/planes/.env}@postgres:5432/discovery"
+  DISCOVERY_SEARCH_BACKEND: opensearch
+  DISCOVERY_OPENSEARCH_URL: http://opensearch:9200
+  DISCOVERY_EMBEDDING_PROVIDER: hashing
+  DISCOVERY_NO_MODEL: "true"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: discovery
+      POSTGRES_DB: discovery
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set in deploy/planes/.env}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U discovery -d discovery"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  opensearch:
+    image: opensearchproject/opensearch:3.10.1
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+
+  control:
+    <<: *api
+    environment:
+      <<: *api-env
+      DISCOVERY_ROLE: control
+      DISCOVERY_SIGNUP_MODE: "${DISCOVERY_SIGNUP_MODE:-open}"  # open is for local trials only
+    depends_on:
+      postgres: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:${CONTROL_PORT:-8110}:8110"
+
+  data-1:
+    <<: *api
+    environment:
+      <<: *api-env
+      DISCOVERY_ROLE: data
+    depends_on:
+      control: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:${DATA_1_PORT:-8111}:8110"
+
+  data-2:
+    <<: *api
+    environment:
+      <<: *api-env
+      DISCOVERY_ROLE: data
+    depends_on:
+      control: { condition: service_healthy }
+    ports:
+      - "127.0.0.1:${DATA_2_PORT:-8112}:8110"
+
+volumes:
+  postgres_data:
+  opensearch_data:
