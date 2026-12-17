@@ -41,10 +41,13 @@ def _replace(query: str, phrase: str, replacement: str) -> str:
 
 
 def expand(query: str, synonym_sets: Iterable[SynonymSet]) -> tuple[str, ...]:
-    """Rewrites of ``query`` with each matching term replaced by its synonyms, at most ``MAX_VARIANTS``."""
+    """Rewrites of ``query`` with each matching term of an enabled set replaced by its synonyms, at most
+    ``MAX_VARIANTS``. Disabled sets are skipped."""
     normalized = normalize_query(query)
     variants: dict[str, None] = {}
     for synonym_set in synonym_sets:
+        if not synonym_set.enabled:
+            continue
         if synonym_set.kind == "two_way":
             mappings = [(term, [other for other in synonym_set.terms if other != term]) for term in synonym_set.terms]
         else:

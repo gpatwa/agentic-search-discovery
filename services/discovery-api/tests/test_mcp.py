@@ -18,6 +18,7 @@ SHOP = "https://shop.example.com"
 TOOL_NAMES = {
     "analytics_summary", "top_queries", "zero_result_queries", "low_engagement_queries", "list_rules", "get_rule",
     "list_synonyms", "list_rewrites", "search_preview", "propose_rewrite", "create_rule",
+    "create_synonym_set",
 }
 
 
@@ -114,18 +115,22 @@ def test_notification_ping_and_get(cluster, api, on) -> None:
 
 # 2. tools/list ---------------------------------------------------------------------------------------------------
 
-def test_tools_list_is_the_eleven_tools_with_safe_annotations(cluster, api, on) -> None:
+def test_tools_list_is_the_twelve_tools_with_safe_annotations(cluster, api, on) -> None:
     tools = rpc(api, _account(api), "tools/list").json()["result"]["tools"]
-    assert {t["name"] for t in tools} == TOOL_NAMES and len(tools) == 11
+    assert {t["name"] for t in tools} == TOOL_NAMES and len(tools) == 12
     for tool in tools:
         assert tool["inputSchema"]["type"] == "object" and tool["annotations"]
-        if tool["name"] in ("propose_rewrite", "create_rule"):
+        if tool["name"] in ("propose_rewrite", "create_rule", "create_synonym_set"):
             assert tool["annotations"]["readOnlyHint"] is False and tool["annotations"]["destructiveHint"] is False
         else:
             assert tool["annotations"]["readOnlyHint"] is True
         assert not any(word in tool["name"] for word in ("approve", "reject", "delete", "enable", "replace", "update"))
     create_rule = next(t for t in tools if t["name"] == "create_rule")
     assert create_rule["inputSchema"]["properties"]["enabled"]["const"] is False
+    create_synonym_set = next(t for t in tools if t["name"] == "create_synonym_set")
+    assert create_synonym_set["annotations"]["readOnlyHint"] is False
+    assert create_synonym_set["annotations"]["destructiveHint"] is False
+    assert create_synonym_set["inputSchema"]["properties"]["enabled"]["const"] is False
 
 
 # 3. happy paths --------------------------------------------------------------------------------------------------
@@ -197,6 +202,23 @@ def test_create_rule_is_always_disabled(cluster, api, on) -> None:
     assert [r["name"] for r in api.get("/v1/merchandising/rules", headers=key).json()["rules"]] == ["Pin"]
 
 
+SYNONYM_SET = {"kind": "one_way", "input": "couch", "synonyms": ["sofa"]}
+
+
+def test_create_synonym_set_is_always_disabled(cluster, api, on) -> None:
+    key = _account(api)
+    _sofas(api, key)
+    created = ok(api, key, "create_synonym_set", SYNONYM_SET)
+    assert created["enabled"] is False and created["synonym_id"]
+    listed = ok(api, key, "list_synonyms")["synonyms"]
+    assert [(s["synonym_id"], s["enabled"]) for s in listed] == [(created["synonym_id"], False)]
+    preview = ok(api, key, "search_preview", {"query": "couch"})
+    assert preview["with_merchandising"]["expanded_queries"] == [] and preview["with_merchandising"]["results"] == []
+    assert _search(api, key, "couch")["results"] == []
+    fails(api, key, "create_synonym_set", {**SYNONYM_SET, "enabled": True})
+    assert len(ok(api, key, "list_synonyms")["synonyms"]) == 1  # the refused call created nothing
+
+
 # 5. isolation ----------------------------------------------------------------------------------------------------
 
 def test_accounts_only_see_their_own_data_through_mcp(cluster, query_log, api, on) -> None:
@@ -211,6 +233,9 @@ def test_accounts_only_see_their_own_data_through_mcp(cluster, query_log, api, o
     assert ok(api, a, "top_queries")["queries"] == []
     assert [q["query"] for q in ok(api, b, "top_queries")["queries"]] == ["private query"]
     fails(api, a, "get_rule", {"rule_id": rule["rule_id"]})
+    made = ok(api, b, "create_synonym_set", SYNONYM_SET)
+    assert ok(api, a, "list_synonyms")["synonyms"] == []
+    assert [s["synonym_id"] for s in ok(api, b, "list_synonyms")["synonyms"]] == [made["synonym_id"]]
 
     _sofas(api, a)
     ok(api, a, "propose_rewrite", {"query": "settee", "rewrite": "sofa"})

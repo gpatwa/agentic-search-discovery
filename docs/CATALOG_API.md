@@ -79,7 +79,7 @@ Design and reasons: [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md).
 | `GET /v1/analytics/low-engagement-queries?days=7&limit=20&min_searches=5` | Queries with results that are rarely clicked |
 | `GET /v1/analytics/ubi-export?kind=queries\|events&days=7&limit=10000` | Searches or events as UBI 1.3.0 JSON lines |
 | `GET`/`POST /v1/merchandising/rules`, `GET`/`PUT`/`DELETE /v1/merchandising/rules/{rule_id}` | Pinning, boosting, burying and hiding rules (below) |
-| `GET`/`POST /v1/merchandising/synonyms`, `DELETE /v1/merchandising/synonyms/{synonym_id}` | Synonym sets |
+| `GET`/`POST /v1/merchandising/synonyms`, `GET`/`PUT`/`DELETE /v1/merchandising/synonyms/{synonym_id}` | Synonym sets |
 | `POST /v1/merchandising/preview` | The same search with and without merchandising; not logged |
 | `POST /v1/mcp` | MCP tools for a customer's own AI agent, when `DISCOVERY_MCP_ENABLED` is on (see MCP tools) |
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
@@ -290,6 +290,12 @@ not the reverse. A term matches whole words, or characters for Japanese and Chin
 match rewrites the query (`grey couch` also searches `grey sofa`, up to 5 rewrites), and a product matching the query
 or any rewrite counts. Synonyms widen the keyword side only; the model side embeds the query as typed.
 
+A set takes an optional `enabled` (default `true`). A disabled set is stored and listed but not used in search or in
+the preview's with-merchandising side. Enable or disable a set by replacing it with
+`PUT /v1/merchandising/synonyms/{synonym_id}` (the whole body, like rules). Synonyms are expanded at query time, not
+stored in an OpenSearch analyzer, so enabling, disabling, creating or deleting a set applies to the next search with
+no re-index.
+
 **Rules.** A rule has a condition and at least one action:
 
 ```json
@@ -463,16 +469,17 @@ limits apply (below).
 | `search_preview` (a search request) | Reads | `POST /v1/merchandising/preview`: results with and without merchandising. Not logged for analytics, but counts as one search toward the plan's monthly limit |
 | `propose_rewrite` `{query, rewrite}` | Proposes | Like `POST /v1/merchandising/rewrites`, but stored as `suggested` with source `mcp` |
 | `create_rule` (a rule body) | Proposes | Like `POST /v1/merchandising/rules`, but always created with `enabled: false` |
+| `create_synonym_set` (a synonym set body) | Proposes | Like `POST /v1/merchandising/synonyms`, but always created with `enabled: false` |
 
 Arguments are validated by the same models as the REST routes, and each tool's input schema comes from them.
 
 **Writes are proposals only.** `propose_rewrite` checks the rewrite against the catalogue (it must find at least one
 product) and stores it as `suggested`, like the offline suggestion job; search ignores it until a person approves it
 with `POST /v1/merchandising/rewrites/{id}/approve`. `create_rule` stores a disabled rule; it changes no search until a
-person enables it with `PUT /v1/merchandising/rules/{rule_id}`. No tool approves, rejects, enables, replaces or deletes
-anything, and there is no tool that writes synonyms, because a synonym set has no inactive state: it would apply to the
-next search. Proposed rewrites carry `source: "mcp"`, so a reviewer can tell them apart, and each write is logged by the
-API with the account and the ID it created.
+person enables it with `PUT /v1/merchandising/rules/{rule_id}`. `create_synonym_set` stores a disabled synonym set;
+search ignores it until a person enables it with `PUT /v1/merchandising/synonyms/{synonym_id}`. No tool approves,
+rejects, enables, replaces or deletes anything. Proposed rewrites carry `source: "mcp"`, so a reviewer can tell them
+apart, and each write is logged by the API with the account and the ID it created.
 
 A tool that cannot do what was asked (bad arguments, an unknown rule ID, a duplicate rewrite, the monthly limit) answers
 with a normal result marked `isError: true` and a message the agent can read. An unknown method is JSON-RPC error
@@ -733,7 +740,8 @@ page at `/welcome/`. It is a front end only: every screen calls the routes on th
   before/after preview of a query (`POST /v1/merchandising/preview`, which uses the saved rules and synonyms).
 - **Synonyms and rewrites:** add and delete synonym sets; approve, reject or delete zero-result rewrites, with where
   each came from (added by a person, the offline suggestion job, or an AI agent through MCP); add a rewrite by hand
-  (approved at once).
+  (approved at once). The console does not yet show or toggle a synonym set's `enabled` state; a draft set made over
+  MCP is enabled through the REST API for now.
 - **Search analytics:** the summary, top queries, zero-result queries and low-engagement queries over 7, 30 or 90 days.
   Each query links to "Create a rule" or "Suggest a rewrite" with the query filled in.
 - **Keys and usage:** the plan's usage and limits; list and revoke keys; create secret keys and public keys with their
@@ -758,5 +766,5 @@ These are tracked in [BACKLOG.md](BACKLOG.md).
   the job is failed as `interrupted` after three lease periods and must be started again. A rolling restart no longer
   fails jobs that other live processes hold.
 - No index-size or storage quotas, no usage export or billing.
-- MCP tools: no OAuth (the secret key is the credential), no tool that writes synonyms, no per-key rate limit on tool
-  calls, and no MCP revision newer than 2025-11-25.
+- MCP tools: no OAuth (the secret key is the credential), no per-key rate limit on tool calls, and no MCP revision
+  newer than 2025-11-25.

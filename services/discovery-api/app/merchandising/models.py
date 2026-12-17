@@ -112,9 +112,11 @@ class Rule(RuleBody):
 
 class SynonymBody(_Model):
     """``two_way``: every term stands for every other (tv, television). ``one_way``: ``input`` also searches for
-    ``synonyms``, but not the reverse (couch -> sofa)."""
+    ``synonyms``, but not the reverse (couch -> sofa). A disabled set (``enabled: false``) is stored but not used
+    in search."""
 
     kind: Literal["two_way", "one_way"]
+    enabled: bool = True
     terms: tuple[str, ...] = Field(default=(), max_length=20)
     input: str | None = Field(default=None, max_length=120)
     synonyms: tuple[str, ...] = Field(default=(), max_length=20)
