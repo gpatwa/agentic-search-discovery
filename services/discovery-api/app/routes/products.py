@@ -14,9 +14,10 @@ import logging
 from collections.abc import Mapping
 from typing import Annotated, Literal, Protocol, Union
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
+from app.analytics import normalize_query
 from app.embedding.azure_openai import EmbeddingError
 from app.ingest.models import ATTRIBUTE_KEY_PATTERN, MAX_ATTRIBUTE_TEXT, AttributeValue
 from app.opensearch.client import OpenSearchClient, OpenSearchError
@@ -28,12 +29,15 @@ from app.opensearch.products import (
     ProductPage,
     Rerank,
     VectorProfile,
+    attribute_types,
     facet_kinds,
     hybrid_search_page,
     search_page,
+    suggest_products,
 )
 from app.search.lexical import has_cjk
 from app.security import Identity, require_identity
+from app.suggestions.response import SuggestRequest, SuggestResponse, lookups_allowed, suggestion_response
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +326,33 @@ def search_products(
 ) -> ProductSearchResponse:
     """Search the product index. ``identity`` only gates access; it never changes the results."""
     return service.search(request)
+
+
+# Set by ``create_app`` with the OpenSearch backend; None means the demo suggest route is not configured.
+suggest_client: OpenSearchClient | None = None
+
+
+@router.post("/v1/products/suggest", response_model=SuggestResponse)
+def suggest_demo_products(
+    body: SuggestRequest, identity: Identity | None = Depends(require_identity)
+) -> SuggestResponse:
+    """Autocomplete over the demo product index: products, brands and categories, no query completions."""
+    if suggest_client is None:
+        raise HTTPException(status_code=503, detail="Product suggestions need the OpenSearch backend.")
+    typed = normalize_query(body.query)
+    page = None
+    if lookups_allowed(typed):
+        try:
+            if suggest_client.index_exists(DEFAULT_PRODUCT_INDEX):
+                category = attribute_types(suggest_client, DEFAULT_PRODUCT_INDEX).get("category") == "keyword"
+                page = suggest_products(
+                    suggest_client, DEFAULT_PRODUCT_INDEX, typed, size=body.limit, locale=body.locale,
+                    category=category,
+                )
+        except OpenSearchError as exc:
+            logger.warning("product suggestions failed: %s", exc)
+            raise HTTPException(status_code=503, detail="Product suggestions are unavailable right now.") from None
+    return suggestion_response(typed, body.limit, [], page)
 
 
 __all__ = ["ProductSearchRequest", "ProductSearchResponse", "router", "search_products"]

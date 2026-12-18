@@ -6,6 +6,7 @@ from app.merchandising.models import (
     Condition,
     Pin,
     QueryRewrite,
+    QuerySuggestion,
     RewriteBody,
     RewriteStatus,
     Rule,
@@ -16,7 +17,7 @@ from app.merchandising.models import (
 from app.merchandising.store import DuplicateRewrite, LimitReached, MerchandisingStore, SqliteMerchandisingStore
 
 __all__ = [
-    "Boost", "Condition", "DuplicateRewrite", "LimitReached", "MerchandisingStore", "Pin", "QueryRewrite", "RewriteBody",
+    "Boost", "Condition", "DuplicateRewrite", "LimitReached", "MerchandisingStore", "Pin", "QueryRewrite", "QuerySuggestion", "RewriteBody",
     "RewriteStatus", "Rule", "RuleBody", "SqliteMerchandisingStore",
     "SynonymBody", "SynonymSet", "apply_rules", "contains_phrase", "expand", "matching_rules",
 ]

@@ -48,7 +48,7 @@ from app.accounts import (
 )
 from app.accounts.deletion import AccountBusy, delete_account
 from app.accounts.store import PUBLIC_KEY_PREFIX, product_index_for
-from app.analytics import EngagementCount, EventInput, QueryCount, QueryLog, SearchEvent
+from app.analytics import EngagementCount, EventInput, QueryCount, QueryLog, SearchEvent, normalize_query
 from app.analytics.query_log import EVENT_ACTIONS
 from app.dataplane.writer import BackgroundWriter
 from app.embedding.azure_openai import EmbeddingError
@@ -66,6 +66,7 @@ from app.opensearch.products import (
     index_embedding,
     load_products,
     rebuild_product_index,
+    suggest_products,
 )
 from app.routes.products import OpenSearchProductService, ProductSearchRequest, ProductSearchResponse
 from app.routes.rebuild_runner import Progress, RebuildResult, RebuildRunner
@@ -73,6 +74,8 @@ from app.security import public_keys, rate_limit
 from app.security.auth import AuthError
 from app.security.signup_identity import SignupIdentityVerifier
 from app.storage.stores import Storage
+from app.suggestions.response import SuggestRequest, SuggestResponse, lookups_allowed, suggestion_response
+from app.suggestions.serve import complete
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +99,7 @@ writer: BackgroundWriter | None = None  # data role only: write-behind for the q
 usage: UsageStore | None = None  # monthly search and event counters; None means no metering and no limits
 free_max_products: int = 0  # free-plan limits, 0 = unlimited (docs/CATALOG_API.md)
 free_max_searches_per_month: int = 0
+suggestion_max_age_days: int = 90  # a mined set older than this is ignored (the query-log retention, set by create_app)
 embedder = None  # set when hybrid search is on; must offer embed, embed_documents, model_version and dimensions
 vector_weight: float = 3.0
 cjk_vector_weight: float = 2.0
@@ -652,6 +656,11 @@ def _search_quota(account: Account) -> JSONResponse | None:
     capped = account.plan == "free" and free_max_searches_per_month > 0
     if usage.record_search(account.account_id, free_max_searches_per_month if capped else 0):
         return None
+    return _quota_exceeded(account)
+
+
+def _quota_exceeded(account: Account) -> JSONResponse:
+    assert usage is not None
     return JSONResponse(
         status_code=429,
         content={
@@ -661,6 +670,63 @@ def _search_quota(account: Account) -> JSONResponse | None:
             "resets_at": usage.get(account.account_id).resets_at.isoformat(),
         },
     )
+
+
+def _suggest_refused(account: Account) -> JSONResponse | None:
+    """Suggestions are not counted as searches, but a free account whose monthly search cap is reached gets the same
+    refusal as a search. Read-only; if the counter cannot be read the request is allowed."""
+    if usage is None or account.plan != "free" or free_max_searches_per_month <= 0:
+        return None
+    try:
+        reached = usage.get(account.account_id).searches >= free_max_searches_per_month
+    except Exception as exc:  # noqa: BLE001 - a counter failure must not take autocomplete down
+        logger.warning("suggest quota not read: %s", type(exc).__name__)
+        return None
+    return _quota_exceeded(account) if reached else None
+
+
+def _completions(account: Account, typed: str, limit: int, now: datetime) -> tuple[list[str], tuple[str, ...]]:
+    """Mined query completions (none when the set is older than ``suggestion_max_age_days``), and the product IDs
+    the enabled rules matching ``typed`` hide."""
+    if merchandising is None:
+        return [], ()
+    stored, mined_at = merchandising.list_suggestions(account.account_id)
+    completions: list[str] = []
+    if stored and mined_at is not None and now - mined_at <= timedelta(days=suggestion_max_age_days):
+        completions = complete(stored, typed, merchandising.list_synonyms(account.account_id), limit)
+    hidden = {
+        product_id for rule in matching_rules(merchandising.list_rules(account.account_id), typed, now)
+        for product_id in rule.hide
+    }
+    return completions, tuple(sorted(hidden))
+
+
+@router.post("/v1/catalog/suggest", response_model=SuggestResponse)
+@public_keys.public_key_allowed
+def suggest_catalog(
+    body: SuggestRequest, account: Account = Depends(require_search_account)
+) -> SuggestResponse | JSONResponse:
+    """Autocomplete for the text typed so far: popular queries of this account, brands, categories and products.
+    Not logged and not counted as a search."""
+    refused = _suggest_refused(account)
+    if refused is not None:
+        return refused
+    typed = normalize_query(body.query)
+    now = datetime.now(timezone.utc)
+    completions, hidden = _completions(account, typed, body.limit, now)
+    page = None
+    if lookups_allowed(typed):
+        opensearch = _client()
+        try:
+            if opensearch.index_exists(account.product_index):
+                category = _facet_types(opensearch, account.product_index, ["category"]).get("category") == "keyword"
+                page = suggest_products(
+                    opensearch, account.product_index, typed, size=body.limit, locale=body.locale, hidden=hidden,
+                    category=category,
+                )
+        except OpenSearchError as exc:
+            raise _unavailable(exc) from None
+    return suggestion_response(typed, body.limit, completions, page)
 
 
 def _new_product_count(opensearch: OpenSearchClient, index: str, product_ids: Sequence[str]) -> int:
@@ -705,22 +771,25 @@ def search_catalog(
     return _logged(account, request, run_search(account, request), started)
 
 
-def run_search(account: Account, request: ProductSearchRequest, *, merchandise: bool = True) -> ProductSearchResponse:
-    """Search the account's catalogue, with its synonyms and rules unless ``merchandise`` is False.
+def run_search(
+    account: Account, request: ProductSearchRequest, *, merchandise: bool = True, rewrite: bool = True
+) -> ProductSearchResponse:
+    """Search the account's catalogue, with its synonyms and rules unless ``merchandise`` is False, and without
+    approved rewrites when ``rewrite`` is False (query completions are checked that way).
 
     When the query finds nothing and the account has an approved rewrite for it, the rewrite is searched instead
     (same filters, locale and paging), once. No model runs here: rewrites are proposed offline and approved by a person.
     """
     response = _search_once(account, request, merchandise=merchandise)
-    if not merchandise or merchandising is None or response.error is not None or response.total_matches != 0:
+    if not (merchandise and rewrite) or merchandising is None or response.error is not None or response.total_matches != 0:
         return response
-    rewrite = merchandising.approved_rewrite(account.account_id, request.query)
-    if rewrite is None:
+    approved = merchandising.approved_rewrite(account.account_id, request.query)
+    if approved is None:
         return response
-    rescued = _search_once(account, request.model_copy(update={"query": rewrite.rewrite}), merchandise=True)
+    rescued = _search_once(account, request.model_copy(update={"query": approved.rewrite}), merchandise=True)
     if rescued.error is not None or rescued.total_matches == 0:
         return response
-    return rescued.model_copy(update={"rewritten_query": rewrite.rewrite})
+    return rescued.model_copy(update={"rewritten_query": approved.rewrite})
 
 
 def _search_once(account: Account, request: ProductSearchRequest, *, merchandise: bool) -> ProductSearchResponse:

@@ -7,6 +7,7 @@ after the same normalisation the search log uses (NFKC, case-folded, spaces coll
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
@@ -20,6 +21,15 @@ MAX_PIN_POSITION = 100  # the reranked window is the top 100, so a deeper pin co
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+@dataclass(frozen=True)
+class QuerySuggestion:
+    """One mined query completion (app/suggestions). ``via_synonyms``: it found products only through synonyms."""
+
+    text: str
+    searches: int
+    via_synonyms: bool
 
 
 class Condition(_Model):

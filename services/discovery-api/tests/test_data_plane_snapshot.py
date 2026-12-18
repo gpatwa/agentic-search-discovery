@@ -488,9 +488,9 @@ def test_a_database_that_stops_answering_is_given_up_on_and_search_serves_from_c
 # Every write to the merchandising store must bump the version -------------------------------------------------------
 
 READS = {"list_rules", "get_rule", "list_synonyms", "get_synonyms", "list_rewrites", "get_rewrite", "approved_rewrite",
-         "config_versions", "load_config"}
+         "config_versions", "load_config", "list_suggestions"}
 WRITES = {"create_rule", "replace_rule", "delete_rule", "create_synonyms", "replace_synonyms", "delete_synonyms",
-          "add_rewrite", "set_rewrite_status", "delete_rewrite"}  # each one is checked for a bump above
+          "add_rewrite", "set_rewrite_status", "delete_rewrite", "replace_suggestions"}  # each one is checked for a bump above
 
 
 def test_every_store_method_is_classed_as_a_read_or_a_version_bumping_write() -> None:

@@ -6,7 +6,7 @@ import { ProductSearch } from './productSearch';
 
 const item = (n: number, title = `Running shoe ${n}`) => ({ product_id: `P${n}`, title, brand: 'Acme', color: 'red', snippet: `bullet ${n}`, rank: n, score: 2 });
 const reply = (over: Partial<ProductSearchResponse> = {}): ProductSearchResponse => ({ schema_version: 'product-search-v1', results: [item(1), item(2)], total_matches: 25, page: 1, page_size: 10, match: 'all', error: null, ...over });
-const box = () => screen.getByRole('textbox', { name: 'Search products' });
+const box = () => screen.getByRole('combobox', { name: 'Search products' });
 const searchFor = (text: string) => { fireEvent.change(box(), { target: { value: text } }); fireEvent.keyDown(box(), { key: 'Enter' }); };
 const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (reason?: unknown) => void; const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; }); return { promise, resolve, reject }; };
 
@@ -21,7 +21,7 @@ describe('Search products: keyboard and names', () => {
     const { container } = render(<ProductSearch client={client} />);
     const section = screen.getByRole('region', { name: 'Product search' });
     expect(within(section).getByRole('heading', { level: 2, name: 'Search products' })).toBeInTheDocument();
-    expect(within(section).getByRole('textbox', { name: 'Search products' })).toBeInTheDocument();
+    expect(within(section).getByRole('combobox', { name: 'Search products' })).toBeInTheDocument();
     expect(within(section).getByRole('combobox', { name: 'Product locale' })).toBeInTheDocument();
     expect(within(section).getByRole('button', { name: 'Search' })).toBeDisabled(); // nothing to search for yet
 
@@ -290,7 +290,7 @@ describe('Search products: journey through App', () => {
     const section = screen.getByRole('region', { name: 'Product search' });
     const find = within(section);
 
-    fireEvent.change(find.getByRole('textbox', { name: 'Search products' }), { target: { value: 'running shoes' } });
+    fireEvent.change(find.getByRole('combobox', { name: 'Search products' }), { target: { value: 'running shoes' } });
     fireEvent.click(find.getByRole('button', { name: 'Search' }));
     expect(await find.findByText('Running shoe 1')).toBeInTheDocument();
     expect(calls[0]).toEqual({ url: '/api/discovery/v1/products/search', body: { query: 'running shoes', page: 1, page_size: 10 } });
@@ -307,8 +307,8 @@ describe('Search products: journey through App', () => {
     expect(find.getByText('Page 1 of 1')).toBeInTheDocument();
     expect(find.getByRole('status')).toHaveTextContent(/^1 product$/);
 
-    fireEvent.change(find.getByRole('textbox', { name: 'Search products' }), { target: { value: 'blue boots' } });
-    fireEvent.keyDown(find.getByRole('textbox', { name: 'Search products' }), { key: 'Enter' });
+    fireEvent.change(find.getByRole('combobox', { name: 'Search products' }), { target: { value: 'blue boots' } });
+    fireEvent.keyDown(find.getByRole('combobox', { name: 'Search products' }), { key: 'Enter' });
     expect(await find.findByText('Blue boot')).toBeInTheDocument();
     expect(calls[3].body).toEqual({ query: 'blue boots', page: 1, page_size: 10, locale: 'es' });
     expect(find.getByRole('status')).toHaveTextContent('No product matched every word');
@@ -328,7 +328,7 @@ describe('Search products: journey through App', () => {
   it('keeps the product and experience searches separately named and operable on one page', () => {
     vi.stubGlobal('fetch', vi.fn());
     render(<App />);
-    expect(screen.getByRole('textbox', { name: 'Search products' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Search products' })).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Search experiences' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Search' })).toBeDisabled(); // products: nothing typed
     expect(screen.getByRole('button', { name: 'Explore' })).toBeEnabled(); // experiences

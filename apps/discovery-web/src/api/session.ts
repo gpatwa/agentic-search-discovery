@@ -34,7 +34,9 @@ export function createSession(env: Record<string, string | undefined>, options: 
       throw error;
     }
   };
-  const client: DiscoveryClient = { search: guarded((request) => raw.search(request)), searchProducts: guarded((request) => raw.searchProducts(request)) };
+  const client: DiscoveryClient = { search: guarded((request) => raw.search(request)), searchProducts: guarded((request) => raw.searchProducts(request)),
+    // Type-ahead is best effort: a failure here must not put the page into an auth-failure state.
+    suggestProducts: (request, signal) => raw.suggestProducts(request, signal) };
 
   let started = false;
   return {

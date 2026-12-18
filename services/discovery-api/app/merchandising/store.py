@@ -19,6 +19,7 @@ from app.analytics import normalize_query
 from app.merchandising.models import (
     MAX_SAMPLE_PRODUCTS,
     QueryRewrite,
+    QuerySuggestion,
     RewriteBody,
     RewriteStatus,
     Rule,
@@ -32,6 +33,7 @@ from app.storage.database import Session
 MAX_RULES = 500
 MAX_SYNONYM_SETS = 2000
 MAX_REWRITES = 2000
+MAX_SUGGESTIONS = 1000
 
 # SQLite's schema. Postgres has its own in app/storage/migrations; change both together.
 _SCHEMA = """
@@ -65,6 +67,14 @@ CREATE TABLE IF NOT EXISTS query_rewrites (
 );
 CREATE INDEX IF NOT EXISTS query_rewrites_account ON query_rewrites(account_id);
 CREATE TABLE IF NOT EXISTS config_versions (account_id TEXT PRIMARY KEY, version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS query_suggestions (
+    account_id TEXT NOT NULL,
+    query TEXT NOT NULL,
+    searches INTEGER NOT NULL,
+    via_synonyms INTEGER NOT NULL,
+    mined_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, query)
+);
 """
 
 
@@ -84,6 +94,8 @@ class AccountConfig:
     rules: tuple[Rule, ...]
     synonyms: tuple[SynonymSet, ...]
     rewrites: dict[str, QueryRewrite]  # approved rewrites by normalised query: the one ``approved_rewrite`` returns
+    suggestions: tuple[QuerySuggestion, ...] = ()  # mined query completions, most searched first
+    suggestions_mined_at: datetime | None = None
 
 
 class MerchandisingStore(Protocol):
@@ -121,6 +133,12 @@ class MerchandisingStore(Protocol):
     def delete_rewrite(self, account_id: str, rewrite_id: str) -> bool: ...
 
     def approved_rewrite(self, account_id: str, query: str) -> QueryRewrite | None: ...
+
+    def replace_suggestions(
+        self, account_id: str, suggestions: Sequence[QuerySuggestion], mined_at: datetime
+    ) -> int: ...
+
+    def list_suggestions(self, account_id: str) -> tuple[tuple[QuerySuggestion, ...], datetime | None]: ...
 
     def config_versions(self, account_ids: Sequence[str]) -> dict[str, int]: ...
 
@@ -304,6 +322,29 @@ class SqlMerchandisingStore(SqlStore):
         ).first
         return _rewrite(*row) if row else None
 
+    # Query completions (mined offline, app/suggestions) ----------------------------------------------------------
+
+    def replace_suggestions(
+        self, account_id: str, suggestions: Sequence[QuerySuggestion], mined_at: datetime
+    ) -> int:
+        """Replace the account's completions with ``suggestions`` (at most ``MAX_SUGGESTIONS``) in one transaction
+        and count a config change, so the data plane reloads. Returns how many were stored."""
+        kept = list(suggestions)[:MAX_SUGGESTIONS]
+        stamp = mined_at.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            db.execute("DELETE FROM query_suggestions WHERE account_id = ?", (account_id,))
+            for item in kept:
+                db.execute(
+                    "INSERT INTO query_suggestions (account_id, query, searches, via_synonyms, mined_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (account_id, query) DO NOTHING",
+                    (account_id, item.text, item.searches, 1 if item.via_synonyms else 0, stamp),
+                )
+            _bump(db, account_id)
+        return len(kept)
+
+    def list_suggestions(self, account_id: str) -> tuple[tuple[QuerySuggestion, ...], datetime | None]:
+        return _suggestions(self._db.execute(_SUGGESTION_SELECT, (account_id,)).rows)
+
     # Versions and snapshots (the data plane) --------------------------------------------------------------------
 
     def config_versions(self, account_ids: Sequence[str]) -> dict[str, int]:
@@ -339,6 +380,8 @@ class SqlMerchandisingStore(SqlStore):
                 f"ORDER BY products_found DESC, created_at DESC, {self._db.row_order} DESC",
                 (account_id,),
             ).rows
+            mined = db.execute(_SUGGESTION_SELECT, (account_id,)).rows
+        found = _suggestions(mined)
         best: dict[str, QueryRewrite] = {}
         for rewrite_row in rewrites:
             best.setdefault(rewrite_row[1], _rewrite(*rewrite_row))
@@ -347,6 +390,8 @@ class SqlMerchandisingStore(SqlStore):
             rules=tuple(_rule(*r) for r in rules),
             synonyms=tuple(_synonyms(*r) for r in synonyms),
             rewrites=best,
+            suggestions=found[0],
+            suggestions_mined_at=found[1],
         )
 
 
@@ -360,6 +405,16 @@ class SqliteMerchandisingStore(SqlMerchandisingStore):
 _VERSION_CHUNK = 500
 _REWRITE_VALUES = "query, rewrite, status, source, products_found, sample_product_ids, created_at, updated_at"
 _REWRITE_COLUMNS = f"rewrite_id, {_REWRITE_VALUES}"
+_SUGGESTION_SELECT = (
+    "SELECT query, searches, via_synonyms, mined_at FROM query_suggestions WHERE account_id = ? "
+    "ORDER BY searches DESC, query ASC"
+)
+
+
+def _suggestions(rows: Sequence[Sequence[object]]) -> tuple[tuple[QuerySuggestion, ...], datetime | None]:
+    items = tuple(QuerySuggestion(str(r[0]), int(r[1]), bool(r[2])) for r in rows)  # type: ignore[call-overload]
+    mined = max((datetime.fromisoformat(str(r[3])) for r in rows), default=None)
+    return items, mined
 
 
 def _rewrite(

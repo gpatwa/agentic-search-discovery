@@ -5,7 +5,7 @@ import { ProductSearch } from './productSearch';
 
 const item = (n: number) => ({ product_id: `P${n}`, title: `Running shoe ${n}`, brand: 'Acme', color: 'red', snippet: `bullet ${n}`, rank: n, score: 2 });
 const page = (over: Partial<ProductSearchResponse> = {}): ProductSearchResponse => ({ schema_version: 'product-search-v1', results: [item(1), item(2)], total_matches: 25, page: 1, page_size: 10, match: 'all', error: null, ...over });
-const search = () => screen.getByRole('textbox', { name: 'Search products' });
+const search = () => screen.getByRole('combobox', { name: 'Search products' });
 
 describe('ProductSearch', () => {
   it('does not call the API until the user searches', () => {

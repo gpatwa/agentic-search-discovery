@@ -25,3 +25,12 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .auth-state:focus-visible { outline: 2px solid #d1e35d; outline-offset: 3px; }
 @media (max-width: 720px) { .auth-blocking { flex-wrap: wrap; } .auth-state button { margin-left: 0; } }
 @media (prefers-reduced-motion: reduce) { .auth-state .loader { animation: none; } }
+
+.search-panel { position: relative; }
+.suggest-list { position: absolute; z-index: 10; left: 18px; right: 18px; margin: 6px 0 0; padding: 0; list-style: none; border: 1px solid #40504a; background: #16201e; box-shadow: 0 12px 28px rgba(0, 0, 0, .45); max-height: 340px; overflow-y: auto; }
+.suggest-list[hidden] { display: none; }
+.suggest-option { display: flex; align-items: baseline; gap: 10px; padding: 10px 14px; color: #e7eee8; cursor: pointer; }
+.suggest-option:hover, .suggest-option.active { background: #22302c; box-shadow: inset 3px 0 0 #d1e35d; }
+.suggest-text { min-width: 0; overflow-wrap: anywhere; }
+.suggest-kind { flex: 0 0 auto; border: 1px solid #40504a; padding: 1px 6px; color: #d1e35d; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+.suggest-brand { margin-left: auto; color: #879992; font-size: 12px; }
