@@ -9,3 +9,12 @@ CREATE TABLE query_suggestions (
     mined_at TEXT COLLATE "C" NOT NULL,
     PRIMARY KEY (account_id, query)
 );
+
+-- Terms a merchant blocks from completions (a name, an offensive word). Applied when serving and when mining.
+CREATE TABLE suggestion_blocks (
+    block_id TEXT COLLATE "C" PRIMARY KEY,
+    account_id TEXT COLLATE "C" NOT NULL,
+    term TEXT COLLATE "C" NOT NULL,
+    created_at TEXT COLLATE "C" NOT NULL,
+    UNIQUE (account_id, term)
+);

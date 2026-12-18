@@ -26,6 +26,7 @@ from app.analytics import QueryLog
 from app.merchandising.models import QuerySuggestion
 from app.merchandising.store import MAX_SUGGESTIONS, MerchandisingStore
 from app.suggestions.privacy import looks_private
+from app.suggestions.serve import blocked
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,7 @@ Verify = Callable[[str], tuple[int, int]]
 class MineReport:
     candidates: int = 0
     private_dropped: int = 0
+    blocked: int = 0
     zero_now: int = 0
     search_failures: int = 0
     stored: int = 0
@@ -57,11 +59,15 @@ def mine_suggestions(
     """Replace the account's stored completions with the verified popular queries of the last ``days`` days."""
     moment = now or datetime.now(timezone.utc)
     rows = query_log.popular_queries(account.account_id, moment - timedelta(days=days), min_searches, min_days, limit)
-    counts = {"candidates": len(rows), "private_dropped": 0, "zero_now": 0, "search_failures": 0}
+    counts = {"candidates": len(rows), "private_dropped": 0, "blocked": 0, "zero_now": 0, "search_failures": 0}
+    terms = [block.term for block in store.list_suggestion_blocks(account.account_id)]
     kept: list[QuerySuggestion] = []
     for text, searches in rows:
         if looks_private(text):
             counts["private_dropped"] += 1
+            continue
+        if blocked(text, terms):  # the merchant's block list (also applied when serving)
+            counts["blocked"] += 1
             continue
         try:
             with_merch, without_merch = verify(text)

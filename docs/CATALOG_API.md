@@ -94,6 +94,7 @@ and reports only the rejections it can decide at once. Bounds, readiness and the
 | `GET`/`POST /v1/merchandising/rules`, `GET`/`PUT`/`DELETE /v1/merchandising/rules/{rule_id}` | Pinning, boosting, burying and hiding rules (below) |
 | `GET`/`POST /v1/merchandising/synonyms`, `GET`/`PUT`/`DELETE /v1/merchandising/synonyms/{synonym_id}` | Synonym sets |
 | `POST /v1/merchandising/preview` | The same search with and without merchandising; not logged |
+| `GET`/`POST /v1/merchandising/suggestion-blocks`, `DELETE /v1/merchandising/suggestion-blocks/{block_id}` | Terms no query completion may contain (see Autocomplete and query suggestions) |
 | `POST /v1/mcp` | MCP tools for a customer's own AI agent, when `DISCOVERY_MCP_ENABLED` is on (see MCP tools) |
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
 | `POST /v1/catalog/suggest` `{"query", "limit"?, "locale"?}` | Autocomplete: query completions and matching products, brands and categories as the shopper types (see Autocomplete and query suggestions) |
@@ -389,15 +390,31 @@ large catalogues but needs a mapping change and a rebuild; it is a follow-up, no
 - Only aggregates are stored: the normalised query text, its count and when it was mined. Counts are never returned
   by the API.
 - A query becomes a completion only after at least 5 first-page searches that found products, on at least 2
-  different days (UTC), in the window (default 30 days). The API has no end-user identity, so this cannot prove that
-  several people searched it; the two-day rule makes it much less likely that one shopper's repeated query is shown
-  to others. Both thresholds are flags of the command.
+  different days (UTC), in the window (default 30 days). Both thresholds are flags of the command.
+- **Known gap: the thresholds count searches and days, not people.** The query log has no end-user identity, by
+  design, so nothing can tell five people from one person searching five times. One person who searches, say, their
+  own name plus a product word 5 times over 2 days makes it a completion shown to every shopper; the filter below
+  catches emails and numbers, not names. The same path lets someone plant an offensive completion, as long as the
+  query still finds a product. The control is the **block list** below: a merchant who sees such a completion blocks
+  a word of it, and it stops being served on the next request (on a data plane, after its next poll).
 - Text is dropped if it contains `@`, `http` or `www.`, has 6 or more digits in a row, has 7 or more digits once
   spaces, dashes, dots, brackets and `+` between them are ignored (phone, card and account numbers), is longer than 64
   characters, or has more than 8 words.
 - Each run replaces the account's set, so a query that no longer qualifies disappears. A set mined longer ago than the
   query-log retention (`DISCOVERY_QUERY_LOG_RETENTION_DAYS`) is not served, so suggestions never outlive the searches
   they came from. Account deletion removes them with the other account rows.
+
+**Block list.** Each account keeps up to 1000 blocked terms (a word or phrase, 1 to 100 characters, normalised like
+queries). A completion that contains a blocked term, as whole words (or characters for Japanese and Chinese), is
+never served, and the mining command skips it. Blocking `jane` removes `jane doe sofa` and `sofa jane`, not `janet`.
+It applies to mined query completions only; brands, categories and products come from the catalogue. Secret key
+only; changes bump the account's configuration version like any merchandising change.
+
+| Route | What it does |
+|---|---|
+| `GET /v1/merchandising/suggestion-blocks` | `{"blocks": [{"block_id", "term", "created_at"}]}`, oldest first |
+| `POST /v1/merchandising/suggestion-blocks` `{"term"}` | Blocks a term: 201 with the block; 409 if already blocked or past the limit |
+| `DELETE /v1/merchandising/suggestion-blocks/{block_id}` | Unblocks: 204, or 404 |
 
 **The mining command.** Run it from the service directory with the API's environment, for example nightly:
 
@@ -406,7 +423,7 @@ PYTHONPATH=. python3 -m app.suggestions.mine --account-id ACCOUNT          # or 
 PYTHONPATH=. python3 -m app.suggestions.mine --all-accounts --days 30 --min-searches 5 --min-days 2 --limit 1000
 ```
 
-It prints a JSON report per account (`candidates`, `private_dropped`, `zero_now`, `search_failures`, `stored`) and
+It prints a JSON report per account (`candidates`, `private_dropped`, `blocked`, `zero_now`, `search_failures`, `stored`) and
 never prints query text. Up to 1000 completions per account. Storing a new set bumps the account's configuration
 version, so a data plane picks it up on its next poll.
 

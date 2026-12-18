@@ -693,7 +693,8 @@ def _completions(account: Account, typed: str, limit: int, now: datetime) -> tup
     stored, mined_at = merchandising.list_suggestions(account.account_id)
     completions: list[str] = []
     if stored and mined_at is not None and now - mined_at <= timedelta(days=suggestion_max_age_days):
-        completions = complete(stored, typed, merchandising.list_synonyms(account.account_id), limit)
+        terms = [block.term for block in merchandising.list_suggestion_blocks(account.account_id)]
+        completions = complete(stored, typed, merchandising.list_synonyms(account.account_id), limit, terms)
     hidden = {
         product_id for rule in matching_rules(merchandising.list_rules(account.account_id), typed, now)
         for product_id in rule.hide

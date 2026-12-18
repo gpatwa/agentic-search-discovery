@@ -39,7 +39,10 @@ remove it when the pull request that delivers it merges.
   (today an operator runs `app.suggestions.mine`); typo tolerance in prefixes; logging which suggestion a shopper
   picked (UBI events need a product from a search's results, so a suggestion pick does not fit them today); a
   separate per-IP limit for suggest if the shared public-key limits prove tight; owner sign-off on the mining
-  thresholds (5 searches on 2 days) and on suggest not being metered.
+  thresholds (5 searches on 2 days) and on suggest not being metered. The thresholds count searches, not people (no
+  end-user identity), so one person can still make a completion; the merchant's block list is the control today.
+  Left: block-list screens in the admin console; a review step so new completions wait for a person, as rewrites do;
+  a shared list of offensive words applied by default.
 - **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters.
   The filters themselves exist now (`filters` on search); what is left is the model step that proposes them from the
   query and the check that keeps its output inside the account's attribute keys and values.

@@ -7,9 +7,9 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from tests.test_catalog_api import FakeCluster, _sign_up, api, cluster, query_log  # noqa: F401 - fixtures
+from tests.test_catalog_api import FakeCluster, _sign_up, cluster, query_log  # noqa: F401 - fixtures
 from tests.test_data_plane_snapshot import plane  # noqa: F401 - fixture
 from tests.test_public_keys import SHOP, _preflight, _public, _secret
 from tests.test_usage_quotas import _search, clock, metered  # noqa: F401 - fixtures
@@ -19,8 +19,8 @@ from app.merchandising import RuleBody, SynonymBody
 from app.merchandising.models import QuerySuggestion
 from app.merchandising.store import MAX_SUGGESTIONS
 from app.opensearch.client import OpenSearchClient
-from app.routes import catalog, products
-from app.security import rate_limit
+from app.routes import catalog, merchandising, products
+from app.security import public_keys, rate_limit
 from app.suggestions.mine import mine_suggestions
 from app.suggestions.privacy import looks_private
 from app.suggestions.serve import complete
@@ -177,6 +177,21 @@ def test_complete_orders_prefix_then_word_matches_and_drops_stale_synonym_comple
 
 
 # The catalogue route ---------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def api() -> TestClient:
+    """The catalogue API as tests/test_catalog_api.py builds it, plus the merchandising routes (block list)."""
+    app = FastAPI(dependencies=[Depends(public_keys.key_scope)])
+    app.include_router(catalog.router)
+    app.include_router(merchandising.router)
+    rate_limit.install(app)
+    public_keys.install(
+        app,
+        origin_known=lambda origin: catalog.store is not None and catalog.store.public_origin_known(origin),
+        routers=(catalog.router, merchandising.router),
+    )
+    return TestClient(app)
+
 
 def _p(pid: str, title: str, brand: str, category: str, locale: str = "us") -> dict:
     return {"product_id": pid, "locale": locale, "title": title, "brand": brand, "attributes": {"category": category}}
@@ -466,3 +481,64 @@ def test_the_demo_route_suggests_products_brands_and_categories_without_completi
 def test_the_demo_route_answers_503_without_the_opensearch_backend(demo, monkeypatch) -> None:
     monkeypatch.setattr(products, "suggest_client", None)
     assert demo.post("/v1/products/suggest", json={"query": "so"}).status_code == 503
+
+
+# The merchant's block list -----------------------------------------------------------------------------------------
+
+def _block(api, key, term):
+    return api.post("/v1/merchandising/suggestion-blocks", headers=key, json={"term": term})
+
+
+def test_a_blocked_term_removes_every_completion_that_contains_it_until_unblocked(cluster, api, backend) -> None:
+    account, key = _shop(api, backend, suggestions=(("sofa", 9), ("jane doe sofa", 8), ("sofa jane", 7), ("janet", 6)))
+    assert [s["text"] for s in _suggest(api, key, "ja").json()["suggestions"] if s["kind"] == "query"] == [
+        "jane doe sofa", "janet", "sofa jane",
+    ]
+    created = _block(api, key, "  Jane ")
+    assert created.status_code == 201 and created.json()["term"] == "jane"
+    assert _block(api, key, "JANE").status_code == 409  # already blocked, after normalisation
+    texts = [s["text"] for s in _suggest(api, key, "ja").json()["suggestions"] if s["kind"] == "query"]
+    assert texts == ["janet"]  # whole words only: "janet" is not "jane"
+    assert [s["text"] for s in _suggest(api, key, "sofa").json()["suggestions"] if s["kind"] == "query"] == ["sofa"]
+    listed = api.get("/v1/merchandising/suggestion-blocks", headers=key).json()["blocks"]
+    assert [b["term"] for b in listed] == ["jane"]
+    assert api.delete(f"/v1/merchandising/suggestion-blocks/{listed[0]['block_id']}", headers=key).status_code == 204
+    assert api.delete(f"/v1/merchandising/suggestion-blocks/{listed[0]['block_id']}", headers=key).status_code == 404
+    assert "jane doe sofa" in [s["text"] for s in _suggest(api, key, "ja").json()["suggestions"]]
+
+
+def test_block_terms_are_per_account_need_a_secret_key_and_are_validated(cluster, api, backend) -> None:
+    _, key = _shop(api, backend, suggestions=(("jane sofa", 5),))
+    _, other = _shop(api, backend, suggestions=(("jane sofa", 5),))
+    assert _block(api, key, "jane").status_code == 201
+    assert [s["text"] for s in _suggest(api, other, "ja").json()["suggestions"]] == ["jane sofa"]
+    assert api.get("/v1/merchandising/suggestion-blocks", headers=other).json()["blocks"] == []
+    assert _block(api, key, "   ").status_code == 422
+    assert _block(api, key, "x" * 101).status_code == 422
+    public = _public(api, _secret(api))["api_key"]
+    refused = api.get("/v1/merchandising/suggestion-blocks", headers={"X-API-Key": public, "Origin": SHOP})
+    assert refused.status_code == 403 and refused.json()["code"] == "key_scope"
+
+
+def test_mining_skips_blocked_terms(backend) -> None:
+    from app.merchandising import SuggestionBlockBody  # noqa: PLC0415
+
+    account = _account(backend)
+    log = _popular_log(backend, account, "sofa", "jane sofa")
+    backend.merchandising().add_suggestion_block(account.account_id, SuggestionBlockBody(term="jane"))
+    report, (stored, _) = _mine(backend, account, log, lambda text: (3, 3))
+    assert report.blocked == 1 and report.stored == 1
+    assert [s.text for s in stored] == ["sofa"]
+
+
+def test_the_data_plane_applies_a_new_block_after_one_poll(plane, api, backend) -> None:
+    from app.merchandising import SuggestionBlockBody  # noqa: PLC0415
+
+    account, key = _shop(api, backend, suggestions=(("sofa", 9), ("sofa jane", 8)))
+    plane.install()
+    assert [s["text"] for s in _suggest(api, key, "sofa").json()["suggestions"]][:2] == ["sofa", "sofa jane"]
+    version = plane.inner_merch.config_versions([account["account_id"]])[account["account_id"]]
+    plane.inner_merch.add_suggestion_block(account["account_id"], SuggestionBlockBody(term="jane"))
+    assert plane.inner_merch.config_versions([account["account_id"]])[account["account_id"]] == version + 1
+    plane.poller.tick()
+    assert "sofa jane" not in [s["text"] for s in _suggest(api, key, "sofa").json()["suggestions"]]

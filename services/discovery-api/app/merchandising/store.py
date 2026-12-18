@@ -24,6 +24,8 @@ from app.merchandising.models import (
     RewriteStatus,
     Rule,
     RuleBody,
+    SuggestionBlock,
+    SuggestionBlockBody,
     SynonymBody,
     SynonymSet,
 )
@@ -34,6 +36,7 @@ MAX_RULES = 500
 MAX_SYNONYM_SETS = 2000
 MAX_REWRITES = 2000
 MAX_SUGGESTIONS = 1000
+MAX_SUGGESTION_BLOCKS = 1000
 
 # SQLite's schema. Postgres has its own in app/storage/migrations; change both together.
 _SCHEMA = """
@@ -75,6 +78,13 @@ CREATE TABLE IF NOT EXISTS query_suggestions (
     mined_at TEXT NOT NULL,
     PRIMARY KEY (account_id, query)
 );
+CREATE TABLE IF NOT EXISTS suggestion_blocks (
+    block_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    term TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (account_id, term)
+);
 """
 
 
@@ -83,6 +93,10 @@ class LimitReached(ValueError):
 
 
 class DuplicateRewrite(ValueError):
+    pass
+
+
+class DuplicateBlock(ValueError):
     pass
 
 
@@ -96,6 +110,7 @@ class AccountConfig:
     rewrites: dict[str, QueryRewrite]  # approved rewrites by normalised query: the one ``approved_rewrite`` returns
     suggestions: tuple[QuerySuggestion, ...] = ()  # mined query completions, most searched first
     suggestions_mined_at: datetime | None = None
+    suggestion_blocks: tuple[SuggestionBlock, ...] = ()  # terms no completion may contain, oldest first
 
 
 class MerchandisingStore(Protocol):
@@ -139,6 +154,12 @@ class MerchandisingStore(Protocol):
     ) -> int: ...
 
     def list_suggestions(self, account_id: str) -> tuple[tuple[QuerySuggestion, ...], datetime | None]: ...
+
+    def list_suggestion_blocks(self, account_id: str) -> list[SuggestionBlock]: ...
+
+    def add_suggestion_block(self, account_id: str, body: SuggestionBlockBody) -> SuggestionBlock: ...
+
+    def delete_suggestion_block(self, account_id: str, block_id: str) -> bool: ...
 
     def config_versions(self, account_ids: Sequence[str]) -> dict[str, int]: ...
 
@@ -345,6 +366,37 @@ class SqlMerchandisingStore(SqlStore):
     def list_suggestions(self, account_id: str) -> tuple[tuple[QuerySuggestion, ...], datetime | None]:
         return _suggestions(self._db.execute(_SUGGESTION_SELECT, (account_id,)).rows)
 
+    def list_suggestion_blocks(self, account_id: str) -> list[SuggestionBlock]:
+        return [_block(*row) for row in self._db.execute(_BLOCK_SELECT, (account_id,)).rows]
+
+    def add_suggestion_block(self, account_id: str, body: SuggestionBlockBody) -> SuggestionBlock:
+        now = _now()
+        block_id = f"blk-{secrets.token_hex(6)}"
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            ((count,),) = db.execute(
+                "SELECT COUNT(*) FROM suggestion_blocks WHERE account_id = ?", (account_id,)
+            ).rows
+            if count >= MAX_SUGGESTION_BLOCKS:
+                raise LimitReached(f"an account can have at most {MAX_SUGGESTION_BLOCKS} blocked terms")
+            inserted = db.execute(
+                "INSERT INTO suggestion_blocks (block_id, account_id, term, created_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (account_id, term) DO NOTHING",
+                (block_id, account_id, body.term, now),
+            ).rowcount
+            if not inserted:
+                raise DuplicateBlock("that term is already blocked")
+            _bump(db, account_id)
+        return _block(block_id, body.term, now)
+
+    def delete_suggestion_block(self, account_id: str, block_id: str) -> bool:
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            changed = db.execute(
+                "DELETE FROM suggestion_blocks WHERE account_id = ? AND block_id = ?", (account_id, block_id)
+            ).rowcount
+            if changed:
+                _bump(db, account_id)
+        return changed > 0
+
     # Versions and snapshots (the data plane) --------------------------------------------------------------------
 
     def config_versions(self, account_ids: Sequence[str]) -> dict[str, int]:
@@ -381,6 +433,7 @@ class SqlMerchandisingStore(SqlStore):
                 (account_id,),
             ).rows
             mined = db.execute(_SUGGESTION_SELECT, (account_id,)).rows
+            blocks = db.execute(_BLOCK_SELECT, (account_id,)).rows
         found = _suggestions(mined)
         best: dict[str, QueryRewrite] = {}
         for rewrite_row in rewrites:
@@ -392,6 +445,7 @@ class SqlMerchandisingStore(SqlStore):
             rewrites=best,
             suggestions=found[0],
             suggestions_mined_at=found[1],
+            suggestion_blocks=tuple(_block(*row) for row in blocks),
         )
 
 
@@ -409,6 +463,14 @@ _SUGGESTION_SELECT = (
     "SELECT query, searches, via_synonyms, mined_at FROM query_suggestions WHERE account_id = ? "
     "ORDER BY searches DESC, query ASC"
 )
+
+_BLOCK_SELECT = (
+    "SELECT block_id, term, created_at FROM suggestion_blocks WHERE account_id = ? ORDER BY created_at, block_id"
+)
+
+
+def _block(block_id: str, term: str, created_at: str) -> SuggestionBlock:
+    return SuggestionBlock.model_validate({"block_id": block_id, "term": term, "created_at": created_at})
 
 
 def _suggestions(rows: Sequence[Sequence[object]]) -> tuple[tuple[QuerySuggestion, ...], datetime | None]:

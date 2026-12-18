@@ -18,7 +18,7 @@ from fastapi import HTTPException
 
 from app.analytics import normalize_query
 from app.dataplane.health import DatabaseHealth
-from app.merchandising.models import QueryRewrite, QuerySuggestion, Rule, SynonymSet
+from app.merchandising.models import QueryRewrite, QuerySuggestion, Rule, SuggestionBlock, SynonymSet
 from app.merchandising.store import AccountConfig, MerchandisingStore
 
 
@@ -56,6 +56,9 @@ class ConfigSnapshot:
 
     def approved_rewrite(self, account_id: str, query: str) -> QueryRewrite | None:
         return self._config(account_id).rewrites.get(normalize_query(query))
+
+    def list_suggestion_blocks(self, account_id: str) -> list[SuggestionBlock]:
+        return list(self._config(account_id).suggestion_blocks)
 
     def list_suggestions(self, account_id: str) -> tuple[tuple[QuerySuggestion, ...], datetime | None]:
         config = self._config(account_id)

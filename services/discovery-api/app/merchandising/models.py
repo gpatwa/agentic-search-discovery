@@ -32,6 +32,28 @@ class QuerySuggestion:
     via_synonyms: bool
 
 
+MAX_BLOCK_TERM = 100
+
+
+class SuggestionBlockBody(_Model):
+    """A word or phrase that no query completion may contain (whole words, or characters for Japanese and Chinese)."""
+
+    term: str = Field(min_length=1, max_length=MAX_BLOCK_TERM)
+
+    @field_validator("term")
+    @classmethod
+    def _normalised(cls, value: str) -> str:
+        term = normalize_query(value)
+        if not term:
+            raise ValueError("term must not be blank")
+        return term
+
+
+class SuggestionBlock(SuggestionBlockBody):
+    block_id: str
+    created_at: datetime
+
+
 class Condition(_Model):
     """When a rule applies. ``is``: the whole query equals ``query``. ``contains``: the query contains ``query`` as
     whole words (or, for Japanese and Chinese, as characters). ``always``: every query."""
