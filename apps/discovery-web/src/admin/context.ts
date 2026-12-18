@@ -9,6 +9,10 @@ export type AdminContextValue = {
   signOut(reason?: string): void;
   /** A short success message, announced politely and shown as a toast. */
   notify(message: string): void;
+  /** How many items wait for a person (suggested rewrites, disabled rules, disabled synonym sets); null when unknown. */
+  proposalCount: number | null;
+  /** Reloads ``proposalCount``; call after anything that changes a rewrite status or a rule or set being enabled. */
+  refreshProposals(): void;
 };
 
 export const AdminContext = createContext<AdminContextValue | null>(null);

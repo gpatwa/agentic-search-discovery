@@ -141,7 +141,7 @@ function Field({ id, label, help, error, children }: { id: string; label: string
 }
 
 function RuleForm({ ruleId, initial }: { ruleId: string | undefined; initial: FormState }) {
-  const { client, notify } = useAdmin();
+  const { client, notify, refreshProposals } = useAdmin();
   const navigate = useNavigate();
   const [form, setForm] = useState<FormState>(initial);
   const [problems, setProblems] = useState<Problem[]>([]);
@@ -193,6 +193,7 @@ function RuleForm({ ruleId, initial }: { ruleId: string | undefined; initial: Fo
       if (ruleId) await client.replaceRule(ruleId, result.body);
       else await client.createRule(result.body);
       notify(ruleId ? 'Rule saved' : 'Rule created');
+      refreshProposals();
       navigate('/admin/rules');
     } catch (failure) {
       setServerError(errorMessage(failure));

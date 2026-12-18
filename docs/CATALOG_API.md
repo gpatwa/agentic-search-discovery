@@ -749,12 +749,20 @@ page at `/welcome/`. It is a front end only: every screen calls the routes on th
   `X-API-Key`. It is kept in the tab's `sessionStorage` only, so closing the tab or **Sign out** removes it; it is never
   put in `localStorage`, a URL, logs or error messages. Public `dpk_` keys are refused. Any 401 (a revoked key, for
   example) signs the tab out.
+- **Proposals:** one screen for what is waiting for a person: suggested zero-result rewrites (including those an AI
+  agent proposed through MCP), disabled rules and disabled synonym sets, with a count in the navigation. Rules and
+  synonym sets do not record who created them, so the lists show every disabled item, including ones a person turned
+  off; an item an agent creates is always disabled. Every approve, reject or turn on opens a confirmation that says
+  what will change, and nothing is sent until you confirm. "Preview" opens the preview page, which runs the query
+  with and without the saved, enabled rules and synonyms: it cannot simulate a disabled item or a suggested rewrite,
+  so it shows today's live results, not what the item would do.
 - **Merchandising rules:** list, create, edit, enable or disable, and delete pin, boost, bury and hide rules, and a
-  before/after preview of a query (`POST /v1/merchandising/preview`, which uses the saved rules and synonyms).
+  before/after preview of a query (`POST /v1/merchandising/preview`, which uses the saved rules and synonyms). The
+  enable switch asks for confirmation before it turns a rule on or off.
 - **Synonyms and rewrites:** add and delete synonym sets; approve, reject or delete zero-result rewrites, with where
   each came from (added by a person, the offline suggestion job, or an AI agent through MCP); add a rewrite by hand
-  (approved at once). The console does not yet show or toggle a synonym set's `enabled` state; a draft set made over
-  MCP is enabled through the REST API for now.
+  (approved at once). Approving or rejecting a rewrite asks for confirmation first. Each synonym set has an on/off switch (its `enabled` state); changing it asks for confirmation
+  and then replaces the set with `PUT /v1/merchandising/synonyms/{id}`. A disabled set is marked "Off".
 - **Search analytics:** the summary, top queries, zero-result queries and low-engagement queries over 7, 30 or 90 days.
   Each query links to "Create a rule" or "Suggest a rewrite" with the query filled in.
 - **Keys and usage:** the plan's usage and limits; list and revoke keys; create secret keys and public keys with their

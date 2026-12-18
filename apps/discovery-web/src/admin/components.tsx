@@ -82,11 +82,13 @@ type ConfirmProps = {
   onCancel(): void;
   busy?: boolean;
   error?: string | null;
+  /** ``danger`` (the default) for things that cannot be undone; ``primary`` for approving or turning something on. */
+  tone?: 'danger' | 'primary';
 };
 
 /** Asks before something that cannot be undone. Focus starts on Cancel, the safe choice. After Cancel, focus returns to
  * the button that opened it; after the action is done, to the page title, because that button's row is usually gone. */
-export function ConfirmDialog({ open, title, children, confirmLabel, onConfirm, onCancel, busy = false, error = null }: ConfirmProps) {
+export function ConfirmDialog({ open, title, children, confirmLabel, onConfirm, onCancel, busy = false, error = null, tone = 'danger' }: ConfirmProps) {
   const confirmed = useRef(false);
   const cancel = () => { confirmed.current = false; onCancel(); };
   const finalFocus = () => {
@@ -97,7 +99,7 @@ export function ConfirmDialog({ open, title, children, confirmLabel, onConfirm, 
   return <Modal open={open} title={title} onClose={cancel} busy={busy} role="alertdialog" finalFocus={finalFocus}
     footer={<>
       <button type="button" className="admin-button secondary" data-autofocus onClick={cancel} disabled={busy}>Cancel</button>
-      <button type="button" className="admin-button danger" onClick={() => { confirmed.current = true; onConfirm(); }} disabled={busy}>{busy ? 'Working…' : confirmLabel}</button>
+      <button type="button" className={tone === 'danger' ? 'admin-button danger' : 'admin-button'} onClick={() => { confirmed.current = true; onConfirm(); }} disabled={busy}>{busy ? 'Working…' : confirmLabel}</button>
     </>}>
     {children}
     {error && <ErrorNotice message={error} />}

@@ -40,11 +40,16 @@ export function describeSchedule(rule: Rule): string {
   return 'Always';
 }
 
+/** What turning a rule on will do, in the words the confirmation shows. */
+export const turnOnText = (rule: Rule): string =>
+  `“${rule.name}” will apply to the next search: ${describeCondition(rule)}; ${describeActions(rule)}; schedule ${describeSchedule(rule)}.`;
+
 export function RulesPage() {
-  const { client, notify } = useAdmin();
+  const { client, notify, refreshProposals } = useAdmin();
   const { data, error, loading, reload } = useLoad((c) => c.listRules());
   const [overrides, setOverrides] = useState<Record<string, Rule>>({});
   const [saving, setSaving] = useState<string | null>(null);
+  const [toToggle, setToToggle] = useState<{ rule: Rule; next: boolean } | null>(null);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Rule | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -52,13 +57,17 @@ export function RulesPage() {
 
   useEffect(() => { setOverrides({}); }, [data]);
 
-  const toggle = async (rule: Rule, enabled: boolean) => {
+  const toggle = async () => {
+    if (!toToggle) return;
+    const { rule, next: enabled } = toToggle;
     setSaving(rule.rule_id);
     setToggleError(null);
     try {
       const saved = await client.replaceRule(rule.rule_id, ruleBody(rule, { enabled }));
       setOverrides((previous) => ({ ...previous, [rule.rule_id]: saved }));
       notify(enabled ? 'Rule enabled' : 'Rule disabled');
+      setToToggle(null);
+      refreshProposals();
     } catch (failure) {
       setToggleError(errorMessage(failure));
     } finally {
@@ -75,6 +84,7 @@ export function RulesPage() {
       notify('Rule deleted');
       setDeleting(null);
       reload();
+      refreshProposals();
     } catch (failure) {
       setDeleteError(errorMessage(failure));
     } finally {
@@ -93,7 +103,6 @@ export function RulesPage() {
         <Link to="/admin/rules/preview" className="admin-button secondary">Preview a query</Link>
       </>}
     />
-    {toggleError && <ErrorNotice message={toggleError} />}
     {error && <ErrorNotice message={error} onRetry={reload} />}
     {loading && !data && <Loading label="Loading rules…" />}
     {data && rules.length === 0 && <EmptyState>
@@ -115,7 +124,7 @@ export function RulesPage() {
             <td>{describeSchedule(rule)}</td>
             <td>
               <Switch.Root className="admin-switch" checked={rule.enabled} disabled={saving !== null}
-                aria-label={`Enable rule ${rule.name}`} onCheckedChange={(next) => { void toggle(rule, next); }}>
+                aria-label={`Enable rule ${rule.name}`} onCheckedChange={(next) => { setToggleError(null); setToToggle({ rule, next }); }}>
                 <Switch.Thumb className="admin-switch-thumb" />
               </Switch.Root>
             </td>
@@ -130,6 +139,14 @@ export function RulesPage() {
         </tbody>
       </table>
     </div>}
+    <ConfirmDialog open={toToggle !== null} tone={toToggle?.next === false ? 'danger' : 'primary'}
+      title={toToggle?.next === false ? 'Turn off this rule?' : 'Turn on this rule?'}
+      confirmLabel={toToggle?.next === false ? 'Turn off rule' : 'Turn on rule'}
+      busy={saving !== null} error={toggleError} onConfirm={() => { void toggle(); }} onCancel={() => setToToggle(null)}>
+      {toToggle && (toToggle.next
+        ? <p>{turnOnText(toToggle.rule)}</p>
+        : <p>Searches stop using “{toToggle.rule.name}” from the next search. The rule is kept.</p>)}
+    </ConfirmDialog>
     <ConfirmDialog open={deleting !== null} title="Delete this rule?" confirmLabel="Delete rule" busy={deleteBusy} error={deleteError}
       onConfirm={() => { void remove(); }} onCancel={() => setDeleting(null)}>
       <p>This deletes the rule “{deleting?.name}”. Searches stop using it straight away. This cannot be undone.</p>

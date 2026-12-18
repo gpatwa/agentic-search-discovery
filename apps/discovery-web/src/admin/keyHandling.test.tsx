@@ -154,7 +154,7 @@ describe('console navigation', () => {
     renderConsole('/admin/rules/new', {});
     const nav = await screen.findByRole('navigation', { name: 'Console sections' });
     const hrefs = Array.from(nav.querySelectorAll('a')).map((link) => link.getAttribute('href'));
-    expect(hrefs).toEqual(['/admin/rules', '/admin/synonyms', '/admin/analytics', '/admin/keys']);
+    expect(hrefs).toEqual(['/admin/proposals', '/admin/rules', '/admin/synonyms', '/admin/analytics', '/admin/keys']);
   });
 
   it('redirects an unknown console path to the rules page', async () => {

@@ -1,5 +1,5 @@
 import * as Toast from '@radix-ui/react-toast';
-import { BarChart3, Compass, KeyRound, LogOut, Replace, Shuffle } from 'lucide-react';
+import { BarChart3, Compass, Inbox, KeyRound, LogOut, Replace, Shuffle } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router';
 import { ErrorNotice } from './components';
@@ -8,6 +8,7 @@ import { useAdmin, useLoad } from './context';
 type Props = { toasts: { id: number; message: string }[]; onToastClosed(id: number): void };
 
 const SECTIONS = [
+  { to: 'proposals', label: 'Proposals', icon: Inbox },
   { to: 'rules', label: 'Merchandising rules', icon: Shuffle },
   { to: 'synonyms', label: 'Synonyms and rewrites', icon: Replace },
   { to: 'analytics', label: 'Search analytics', icon: BarChart3 },
@@ -15,7 +16,7 @@ const SECTIONS = [
 ] as const;
 
 export function AdminLayout({ toasts, onToastClosed }: Props) {
-  const { keyHint, signOut } = useAdmin();
+  const { keyHint, signOut, proposalCount } = useAdmin();
   const account = useLoad((client) => client.account());
   const location = useLocation();
   const first = useRef(true);
@@ -44,7 +45,12 @@ export function AdminLayout({ toasts, onToastClosed }: Props) {
         <nav className="admin-nav" aria-label="Console sections">
           <ul>
             {SECTIONS.map(({ to, label, icon: Icon }) => <li key={to}>
-              <NavLink to={`/admin/${to}`}><Icon size={16} aria-hidden="true" />{label}</NavLink>
+              <NavLink to={`/admin/${to}`}><Icon size={16} aria-hidden="true" />{label}
+                {to === 'proposals' && proposalCount !== null && proposalCount > 0 && <>
+                  <span className="admin-nav-count" aria-hidden="true">{proposalCount}</span>
+                  <span className="admin-visually-hidden">, {proposalCount} waiting</span>
+                </>}
+              </NavLink>
             </li>)}
           </ul>
         </nav>
