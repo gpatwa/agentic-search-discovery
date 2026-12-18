@@ -1,4 +1,5 @@
 import * as Tabs from '@radix-ui/react-tabs';
+import * as Switch from '@radix-ui/react-switch';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { errorMessage } from '../api/errors';
@@ -9,14 +10,21 @@ import './synonyms.css';
 
 const splitTerms = (text: string): string[] => text.split(',').map((term) => term.trim()).filter(Boolean);
 
-const summarySynonym = (set: SynonymSet): string =>
+export const summarySynonym = (set: SynonymSet): string =>
   set.kind === 'two_way' ? set.terms.join(' ↔ ') : `${set.input ?? ''} → ${set.synonyms.join(', ')}`;
 
-function sourceLabel(source: string): string {
+export function sourceLabel(source: string): string {
   if (source === 'manual') return 'Added in the console or API by a person';
   if (source === 'mcp') return 'Proposed by an AI agent through MCP';
   if (source.startsWith('llm:')) return `Offline suggestion job (${source.slice(4)})`;
   return source;
+}
+
+/** The whole-set body the API expects for a replace, in the shape of the set's kind (never mixing the two). */
+export function synonymBody(set: SynonymSet, enabled: boolean): SynonymBody {
+  return set.kind === 'two_way'
+    ? { kind: 'two_way', enabled, terms: set.terms }
+    : { kind: 'one_way', enabled, input: set.input ?? '', synonyms: set.synonyms };
 }
 
 const STATUS_BADGE: Record<RewriteStatus, string> = { suggested: 'warn', approved: 'good', rejected: 'muted' };
@@ -45,8 +53,11 @@ function FieldError({ id, message }: { id: string; message?: string }) {
 }
 
 function SynonymSets() {
-  const { client, notify } = useAdmin();
+  const { client, notify, refreshProposals } = useAdmin();
   const { data, error, loading, reload } = useLoad((c) => c.listSynonyms());
+  const [toToggle, setToToggle] = useState<{ set: SynonymSet; next: boolean } | null>(null);
+  const [toggling, setToggling] = useState(false);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   const [kind, setKind] = useState<'two_way' | 'one_way'>('two_way');
   const [terms, setTerms] = useState('');
   const [input, setInput] = useState('');
@@ -89,6 +100,7 @@ function SynonymSets() {
       notify('Synonym set added');
       setTerms(''); setInput(''); setAlsoSearch('');
       reload();
+      refreshProposals();
     } catch (failure) {
       setFormError(errorMessage(failure));
     } finally { setSaving(false); }
@@ -102,9 +114,24 @@ function SynonymSets() {
       notify('Synonym set deleted');
       setToDelete(null);
       reload();
+      refreshProposals();
     } catch (failure) {
       setDeleteError(errorMessage(failure));
     } finally { setDeleting(false); }
+  }
+
+  async function confirmToggle() {
+    if (!toToggle) return;
+    setToggling(true); setToggleError(null);
+    try {
+      await client.replaceSynonyms(toToggle.set.synonym_id, synonymBody(toToggle.set, toToggle.next));
+      notify(toToggle.next ? 'Synonym set turned on' : 'Synonym set turned off');
+      setToToggle(null);
+      reload();
+      refreshProposals();
+    } catch (failure) {
+      setToggleError(errorMessage(failure));
+    } finally { setToggling(false); }
   }
 
   return <>
@@ -153,15 +180,30 @@ function SynonymSets() {
     {data && (data.length === 0 ? <EmptyState>No synonym sets yet. Add one above.</EmptyState> :
       <div className="admin-table-wrap"><table className="admin-table">
         <caption>Synonym sets</caption>
-        <thead><tr><th scope="col">Kind</th><th scope="col">Terms</th><th scope="col">Added</th><th scope="col">Actions</th></tr></thead>
+        <thead><tr><th scope="col">Kind</th><th scope="col">Terms</th><th scope="col">Added</th><th scope="col">Enabled</th><th scope="col">Actions</th></tr></thead>
         <tbody>{data.map((set) => <tr key={set.synonym_id}>
           <td>{set.kind === 'two_way' ? 'Both ways' : 'One way'}</td>
-          <td>{summarySynonym(set)}</td>
+          <td>{summarySynonym(set)}{!set.enabled && <> <span className="admin-badge muted">Off</span></>}</td>
           <td>{formatDateTime(set.created_at)}</td>
+          <td>
+            <Switch.Root className="admin-switch" checked={set.enabled} aria-label={`Enable synonym set ${summarySynonym(set)}`}
+              onCheckedChange={(next) => { setToggleError(null); setToToggle({ set, next }); }}>
+              <Switch.Thumb className="admin-switch-thumb" />
+            </Switch.Root>
+          </td>
           <td><button type="button" className="admin-button danger small" aria-label={`Delete synonym set ${summarySynonym(set)}`}
             onClick={() => { setDeleteError(null); setToDelete(set); }}>Delete</button></td>
         </tr>)}</tbody>
       </table></div>)}
+
+    <ConfirmDialog open={toToggle !== null} tone={toToggle?.next === false ? 'danger' : 'primary'}
+      title={toToggle?.next === false ? 'Turn off this synonym set?' : 'Turn on this synonym set?'}
+      confirmLabel={toToggle?.next === false ? 'Turn off synonym set' : 'Turn on synonym set'}
+      onConfirm={() => { void confirmToggle(); }} onCancel={() => setToToggle(null)} busy={toggling} error={toggleError}>
+      {toToggle?.next === false
+        ? <p>Searches stop using {summarySynonym(toToggle.set)} from the next search. The set is kept.</p>
+        : <p>Searches will use {toToggle ? summarySynonym(toToggle.set) : ''} from the next search.</p>}
+    </ConfirmDialog>
 
     <ConfirmDialog open={toDelete !== null} title="Delete this synonym set?" confirmLabel="Delete synonym set"
       onConfirm={confirmDelete} onCancel={() => setToDelete(null)} busy={deleting} error={deleteError}>
@@ -171,16 +213,19 @@ function SynonymSets() {
 }
 
 function Rewrites({ prefill }: { prefill: string }) {
-  const { client, notify } = useAdmin();
+  const { client, notify, refreshProposals } = useAdmin();
   const [status, setStatus] = useState<StatusFilter>(prefill ? 'all' : 'suggested');
   const { data, error, loading, reload } = useLoad((c) => c.listRewrites(status === 'all' ? undefined : status), [status]);
+  const [toAct, setToAct] = useState<{ item: QueryRewrite; kind: 'approve' | 'reject' } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<QueryRewrite | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  async function act(item: QueryRewrite, kind: 'approve' | 'reject') {
+  async function act() {
+    if (!toAct) return;
+    const { item, kind } = toAct;
     setBusyId(item.rewrite_id); setActionError(null);
     try {
       if (kind === 'approve') {
@@ -190,7 +235,9 @@ function Rewrites({ prefill }: { prefill: string }) {
         await client.rejectRewrite(item.rewrite_id);
         notify('Rewrite rejected');
       }
+      setToAct(null);
       reload();
+      refreshProposals();
     } catch (failure) {
       setActionError(errorMessage(failure));
     } finally { setBusyId(null); }
@@ -204,13 +251,14 @@ function Rewrites({ prefill }: { prefill: string }) {
       notify('Rewrite deleted');
       setToDelete(null);
       reload();
+      refreshProposals();
     } catch (failure) {
       setDeleteError(errorMessage(failure));
     } finally { setDeleting(false); }
   }
 
   return <>
-    <AddRewrite prefill={prefill} onAdded={reload} />
+    <AddRewrite prefill={prefill} onAdded={() => { reload(); refreshProposals(); }} />
     <div className="admin-field">
       <label htmlFor="rewrite-status">Show rewrites that are</label>
       <select id="rewrite-status" value={status} onChange={(event) => setStatus(event.target.value as StatusFilter)}>
@@ -221,7 +269,6 @@ function Rewrites({ prefill }: { prefill: string }) {
       </select>
       <span className="admin-help">A rewrite is used in search only when approved, and only when the query finds nothing.</span>
     </div>
-    {actionError && <ErrorNotice message={actionError} />}
     {loading && !data && <Loading label="Loading rewrites…" />}
     {error && <ErrorNotice message={error} onRetry={reload} />}
     {data && (data.length === 0 ? <EmptyState>No rewrites with this status.</EmptyState> :
@@ -240,14 +287,23 @@ function Rewrites({ prefill }: { prefill: string }) {
           <td>{formatDateTime(item.updated_at)}</td>
           <td><div className="admin-row-actions">
             {item.status !== 'approved' && <button type="button" className="admin-button small" disabled={busyId === item.rewrite_id}
-              aria-label={`Approve rewrite for ${item.query}`} onClick={() => act(item, 'approve')}>Approve</button>}
+              aria-label={`Approve rewrite for ${item.query}`} onClick={() => { setActionError(null); setToAct({ item, kind: 'approve' }); }}>Approve…</button>}
             {item.status !== 'rejected' && <button type="button" className="admin-button secondary small" disabled={busyId === item.rewrite_id}
-              aria-label={`Reject rewrite for ${item.query}`} onClick={() => act(item, 'reject')}>Reject</button>}
+              aria-label={`Reject rewrite for ${item.query}`} onClick={() => { setActionError(null); setToAct({ item, kind: 'reject' }); }}>Reject…</button>}
             <button type="button" className="admin-button danger small" disabled={busyId === item.rewrite_id}
               aria-label={`Delete rewrite for ${item.query}`} onClick={() => { setDeleteError(null); setToDelete(item); }}>Delete</button>
           </div></td>
         </tr>)}</tbody>
       </table></div>)}
+
+    <ConfirmDialog open={toAct !== null} tone={toAct?.kind === 'reject' ? 'danger' : 'primary'}
+      title={toAct?.kind === 'reject' ? 'Reject this rewrite?' : 'Approve this rewrite?'}
+      confirmLabel={toAct?.kind === 'reject' ? 'Reject rewrite' : 'Approve rewrite'}
+      onConfirm={() => { void act(); }} onCancel={() => setToAct(null)} busy={busyId !== null} error={actionError}>
+      {toAct && (toAct.kind === 'approve'
+        ? <p>When a search for “{toAct.item.query}” finds nothing, search will use “{toAct.item.rewrite}” instead. It found {toAct.item.products_found} {toAct.item.products_found === 1 ? 'product' : 'products'} when checked.</p>
+        : <p>The rewrite from “{toAct.item.query}” to “{toAct.item.rewrite}” is kept as rejected and never used in search.</p>)}
+    </ConfirmDialog>
 
     <ConfirmDialog open={toDelete !== null} title="Delete this rewrite?" confirmLabel="Delete rewrite"
       onConfirm={confirmDelete} onCancel={() => setToDelete(null)} busy={deleting} error={deleteError}>

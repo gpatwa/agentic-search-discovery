@@ -52,11 +52,12 @@ export type Rule = RuleBody & { rule_id: string; created_at: string; updated_at:
 
 export type SynonymKind = 'two_way' | 'one_way';
 export type SynonymBody =
-  | { kind: 'two_way'; terms: string[] }
-  | { kind: 'one_way'; input: string; synonyms: string[] };
+  | { kind: 'two_way'; enabled?: boolean; terms: string[] }
+  | { kind: 'one_way'; enabled?: boolean; input: string; synonyms: string[] };
 export type SynonymSet = {
   synonym_id: string;
   kind: SynonymKind;
+  enabled: boolean;
   terms: string[];
   input: string | null;
   synonyms: string[];

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/re
 import { afterEach, describe, expect, it } from 'vitest';
 import { renderConsole } from '../testing';
 
-const set = { synonym_id: 's1', kind: 'two_way', terms: ['sofa', 'couch'], input: null, synonyms: [], created_at: '2026-12-01T10:00:00Z' };
+const set = { synonym_id: 's1', kind: 'two_way', enabled: true, terms: ['sofa', 'couch'], input: null, synonyms: [], created_at: '2026-12-01T10:00:00Z' };
 const rewrite = { rewrite_id: 'r1', query: 'sofaa', rewrite: 'sofa', status: 'suggested', source: 'mcp', products_found: 3, sample_product_ids: ['P1'], created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z' };
 const routes = {
   'GET /v1/merchandising/synonyms': { body: { synonyms: [set] } },

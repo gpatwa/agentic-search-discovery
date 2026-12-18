@@ -30,6 +30,7 @@ export type AdminClient = {
   preview(request: ProductSearchRequest): Promise<PreviewResponse>;
   listSynonyms(): Promise<SynonymSet[]>;
   createSynonyms(body: SynonymBody): Promise<SynonymSet>;
+  replaceSynonyms(synonymId: string, body: SynonymBody): Promise<SynonymSet>;
   deleteSynonyms(synonymId: string): Promise<void>;
   listRewrites(status?: RewriteStatus): Promise<QueryRewrite[]>;
   createRewrite(body: RewriteBody): Promise<QueryRewrite>;
@@ -100,6 +101,7 @@ export function createAdminClient(options: AdminClientOptions): AdminClient {
     preview: (body) => post<PreviewResponse>('/v1/merchandising/preview', body),
     listSynonyms: async () => (await get<{ synonyms: SynonymSet[] }>('/v1/merchandising/synonyms')).synonyms,
     createSynonyms: (body) => post<SynonymSet>('/v1/merchandising/synonyms', body),
+    replaceSynonyms: (id, body) => request<SynonymSet>('PUT', `/v1/merchandising/synonyms/${seg(id)}`, body),
     deleteSynonyms: (id) => request<void>('DELETE', `/v1/merchandising/synonyms/${seg(id)}`),
     listRewrites: async (status) =>
       (await get<{ rewrites: QueryRewrite[] }>(`/v1/merchandising/rewrites${status ? `?status=${status}` : ''}`)).rewrites,

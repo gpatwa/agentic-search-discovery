@@ -44,24 +44,52 @@ describe('rules list', () => {
     expect(await screen.findByRole('link', { name: 'Create your first rule' })).toHaveAttribute('href', '/admin/rules/new');
   });
 
-  it('toggling sends the full rule with enabled flipped', async () => {
+  it('asks before toggling; Cancel sends nothing; confirm sends the full rule with enabled flipped', async () => {
     const { fetchFn } = renderConsole('/admin/rules', {
       'GET /v1/merchandising/rules': { body: { rules: [rule()] } },
       'PUT /v1/merchandising/rules/r1': (body) => ({ body: { ...rule(), ...(body as object) } }),
     });
     fireEvent.click(await screen.findByRole('switch', { name: 'Enable rule Winter boots' }));
+    let dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByRole('heading', { name: 'Turn off this rule?' })).toBeInTheDocument();
+    expect(within(dialog).getByText('Searches stop using “Winter boots” from the next search. The rule is kept.')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(sentBodies(fetchFn, 'PUT', '/v1/merchandising/rules/r1')).toHaveLength(0);
+    expect(screen.getByRole('switch', { name: 'Enable rule Winter boots' })).toBeChecked();
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable rule Winter boots' }));
+    dialog = await screen.findByRole('alertdialog');
+    expect(sentBodies(fetchFn, 'PUT', '/v1/merchandising/rules/r1')).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off rule' }));
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Enable rule Winter boots' })).not.toBeChecked());
     expect(sentBodies(fetchFn, 'PUT', '/v1/merchandising/rules/r1')).toEqual([{ ...FULL(rule()), enabled: false }]);
     expect(await screen.findByText('Rule disabled')).toBeInTheDocument();
   });
 
-  it('keeps the old state and shows the error when toggling fails', async () => {
+  it('turning a rule on describes what will change and sends enabled true after confirming', async () => {
+    const { fetchFn } = renderConsole('/admin/rules', {
+      'GET /v1/merchandising/rules': { body: { rules: [sale] } },
+      'PUT /v1/merchandising/rules/r2': (body) => ({ body: { ...sale, ...(body as object) } }),
+    });
+    fireEvent.click(await screen.findByRole('switch', { name: 'Enable rule Sale' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByRole('heading', { name: 'Turn on this rule?' })).toBeInTheDocument();
+    expect(within(dialog).getByText(/“Sale” will apply to the next search: Every query; 1 hidden; schedule/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on rule' }));
+    await waitFor(() => expect(sentBodies(fetchFn, 'PUT', '/v1/merchandising/rules/r2')).toEqual([{ ...FULL(sale), enabled: true }]));
+    expect(await screen.findByText('Rule enabled')).toBeInTheDocument();
+  });
+
+  it('keeps the old state and shows the error in the dialog when toggling fails', async () => {
     renderConsole('/admin/rules', {
       'GET /v1/merchandising/rules': { body: { rules: [rule()] } },
       'PUT /v1/merchandising/rules/r1': { status: 500, body: { detail: 'boom' } },
     });
     fireEvent.click(await screen.findByRole('switch', { name: 'Enable rule Winter boots' }));
-    await screen.findByRole('alert');
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Turn off rule' }));
+    await within(dialog).findByRole('alert');
+    expect(screen.getByRole('button', { name: 'Turn off rule' })).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Enable rule Winter boots' })).toBeChecked();
   });
 

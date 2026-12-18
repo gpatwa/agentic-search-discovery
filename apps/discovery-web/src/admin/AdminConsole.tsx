@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import '../styles.css';
 import './admin.css';
@@ -14,6 +14,7 @@ import { PreviewPage } from './rules/PreviewPage';
 import { SynonymsPage } from './synonyms/SynonymsPage';
 import { AnalyticsPage } from './analytics/AnalyticsPage';
 import { KeysPage } from './keys/KeysPage';
+import { ProposalsPage } from './proposals/ProposalsPage';
 
 type Props = { keyStore?: KeyStore; fetchFn?: typeof fetch; baseUrl?: string };
 
@@ -52,10 +53,26 @@ export default function AdminConsole(props: Props) {
   }, []);
   const dismissToast = useCallback((id: number) => setToasts((list) => list.filter((toast) => toast.id !== id)), []);
 
+  const [proposalCount, setProposalCount] = useState<number | null>(null);
+  const [proposalTick, setProposalTick] = useState(0);
+  const refreshProposals = useCallback(() => setProposalTick((tick) => tick + 1), []);
   const key = signedIn ? keyStore.read() : null;
+  const hasKey = key !== null;
+  useEffect(() => {
+    if (!hasKey) { setProposalCount(null); return; }
+    let current = true;
+    Promise.all([client.listRewrites('suggested'), client.listRules(), client.listSynonyms()]).then(
+      ([rewrites, rules, sets]) => {
+        if (current) setProposalCount(rewrites.length + rules.filter((rule) => !rule.enabled).length + sets.filter((set) => !set.enabled).length);
+      },
+      () => { if (current) setProposalCount(null); },
+    );
+    return () => { current = false; };
+  }, [client, hasKey, proposalTick]);
+
   const value = useMemo<AdminContextValue | null>(
-    () => (key ? { client, keyHint: hintOf(key), signOut, notify } : null),
-    [client, key, signOut, notify],
+    () => (key ? { client, keyHint: hintOf(key), signOut, notify, proposalCount, refreshProposals } : null),
+    [client, key, signOut, notify, proposalCount, refreshProposals],
   );
 
   if (!value) {
@@ -66,6 +83,7 @@ export default function AdminConsole(props: Props) {
     <Routes>
       <Route element={<AdminLayout toasts={toasts} onToastClosed={dismissToast} />}>
         <Route index element={<Navigate to="/admin/rules" replace />} />
+        <Route path="proposals" element={<ProposalsPage />} />
         <Route path="rules" element={<RulesPage />} />
         <Route path="rules/new" element={<RuleEditorPage />} />
         <Route path="rules/preview" element={<PreviewPage />} />
