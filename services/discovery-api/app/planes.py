@@ -1,7 +1,7 @@
 """Control and data plane roles (``DISCOVERY_ROLE``): which API routes a process mounts.
 
 ``all`` (the default, and self-run) mounts every route, as before. ``data`` mounts only what a shop's storefront calls:
-catalogue search and events. ``control`` mounts everything else: accounts and keys, merchandising, product loads and
+catalogue search, autocomplete and events. ``control`` mounts everything else: accounts and keys, merchandising, product loads and
 rebuilds, usage, analytics, MCP, sign-up and the demo routes. Every route is listed in ``ROUTE_PLANES``; the route
 guard test fails when one is missing, so a new route cannot reach the data plane unnoticed.
 
@@ -28,6 +28,7 @@ ROUTE_PLANES: dict[tuple[str, str], Plane] = {
     # Data plane: what a storefront calls, with secret or public keys.
     ("POST", "/v1/catalog/search"): DATA,
     ("POST", "/v1/catalog/events"): DATA,
+    ("POST", "/v1/catalog/suggest"): DATA,
     # Accounts, keys and sign-up.
     ("POST", "/v1/accounts"): CONTROL,
     ("GET", "/v1/account"): CONTROL,
@@ -66,12 +67,16 @@ ROUTE_PLANES: dict[tuple[str, str], Plane] = {
     ("POST", "/v1/merchandising/rewrites/{rewrite_id}/reject"): CONTROL,
     ("DELETE", "/v1/merchandising/rewrites/{rewrite_id}"): CONTROL,
     ("POST", "/v1/merchandising/preview"): CONTROL,
+    ("GET", "/v1/merchandising/suggestion-blocks"): CONTROL,
+    ("POST", "/v1/merchandising/suggestion-blocks"): CONTROL,
+    ("DELETE", "/v1/merchandising/suggestion-blocks/{block_id}"): CONTROL,
     # MCP (off by default).
     ("GET", "/v1/mcp"): CONTROL,
     ("POST", "/v1/mcp"): CONTROL,
     # Demo routes over the fictional demo catalogue.
     ("POST", "/v1/search"): CONTROL,
     ("POST", "/v1/products/search"): CONTROL,
+    ("POST", "/v1/products/suggest"): CONTROL,
     ("POST", "/v1/home"): CONTROL,
     ("POST", "/interactions"): CONTROL,
     ("POST", "/feedback"): CONTROL,

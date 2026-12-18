@@ -13,7 +13,7 @@ from tests.conftest import POSTGRES_URL, Backend, needs_postgres
 from app.accounts import copy_to_postgres
 from app.accounts.copy_to_postgres import main
 from app.analytics import EventInput, SearchEvent
-from app.merchandising import RewriteBody, RuleBody, SynonymBody
+from app.merchandising import QuerySuggestion, RewriteBody, RuleBody, SuggestionBlockBody, SynonymBody
 from app.merchandising.models import Condition
 from app.storage.stores import SqliteStorage
 
@@ -70,6 +70,8 @@ def source(tmp_path: Path) -> Source:
         aid, RewriteBody(query="couch", rewrite="sofa"), status="approved", source="test", products_found=3,
         sample_product_ids=("P1",),
     )
+    merch.replace_suggestions(aid, [QuerySuggestion("sofa", 5, False)], datetime.now(timezone.utc))
+    merch.add_suggestion_block(aid, SuggestionBlockBody(term="badword"))
     usage = storage.usage()
     usage.record_search(aid)
     usage.record_events(aid, 4)

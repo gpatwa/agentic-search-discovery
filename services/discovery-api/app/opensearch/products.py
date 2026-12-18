@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence, get_args
 
+from app.analytics import normalize_query
 from app.config import settings_from_env
 from app.ingest import IngestError, ProductRecord, verify_subset
 from app.opensearch.client import OpenSearchClient, OpenSearchError
@@ -767,6 +768,96 @@ def fetch_products(
     }
     hits = client.search(index, body).get("hits", {}).get("hits", [])
     return {str(hit["_id"]): _hit(hit, 0.0) for hit in hits}
+
+
+@dataclass(frozen=True)
+class SuggestedProduct:
+    product_id: str
+    title: str
+    brand: str
+
+
+@dataclass(frozen=True)
+class SuggestPage:
+    """Autocomplete matches: products, and the brand and category values that start with (or have a word starting
+    with) the typed text, commonest first."""
+
+    products: tuple[SuggestedProduct, ...] = ()
+    brands: tuple[str, ...] = ()
+    categories: tuple[str, ...] = ()
+
+
+_SUGGEST_AGG_ORDER = [{"_count": "desc"}, {"_key": "asc"}]
+_SUGGEST_AGG_SIZE = 20
+CATEGORY_FIELD = "attributes.category"
+
+
+def _starts_a_word(value: str, typed: str) -> bool:
+    folded = normalize_query(value)
+    return folded.startswith(typed) or f" {typed}" in folded
+
+
+def suggest_products(
+    client: OpenSearchClient,
+    index: str,
+    text: str,
+    *,
+    size: int,
+    locale: str | None = None,
+    hidden: Sequence[str] = (),
+    category: bool = False,
+) -> SuggestPage:
+    """Products whose title or brand has a word starting with ``text`` (every earlier word must match whole), plus,
+    when ``category`` (``attributes.category`` is a mapped keyword), products in a category starting with it. One
+    search; raises ``OpenSearchError`` if the cluster fails. ``hidden`` product IDs are never returned."""
+    typed = normalize_query(text)
+    if not typed:
+        return SuggestPage()
+    should: list[dict[str, object]] = [
+        {"multi_match": {"query": typed, "type": "bool_prefix", "fields": ["title", "brand"], "operator": "and"}}
+    ]
+    if category:
+        should.append({"prefix": {CATEGORY_FIELD: {"value": typed, "case_insensitive": True}}})
+    bool_query: dict[str, object] = {"should": should, "minimum_should_match": 1}
+    if locale:
+        bool_query["filter"] = [{"term": {"locale": locale}}]
+    if hidden:
+        bool_query["must_not"] = [{"ids": {"values": list(hidden)}}]
+    aggs: dict[str, object] = {
+        "brands": {"terms": {"field": "brand.raw", "size": _SUGGEST_AGG_SIZE, "order": _SUGGEST_AGG_ORDER}}
+    }
+    if category:
+        aggs["categories"] = {
+            "terms": {"field": CATEGORY_FIELD, "size": _SUGGEST_AGG_SIZE, "order": _SUGGEST_AGG_ORDER}
+        }
+    body: dict[str, object] = {
+        "size": size,
+        "_source": ["product_id", "title", "brand"],
+        "query": {"bool": bool_query},
+        "sort": ["_score", {"product_id": "asc"}],
+        "aggs": aggs,
+    }
+    response = client.search(index, body)
+    hits = response.get("hits", {}).get("hits", [])
+    aggregations = response.get("aggregations") or {}
+
+    def values(name: str) -> tuple[str, ...]:
+        buckets = (aggregations.get(name) or {}).get("buckets", [])
+        keys = [str(bucket["key"]) for bucket in buckets]
+        return tuple(key for key in keys if key.strip() and _starts_a_word(key, typed))
+
+    return SuggestPage(
+        products=tuple(
+            SuggestedProduct(
+                product_id=str(hit.get("_source", {}).get("product_id") or hit["_id"]),
+                title=str(hit.get("_source", {}).get("title", "")),
+                brand=str(hit.get("_source", {}).get("brand", "")),
+            )
+            for hit in hits
+        ),
+        brands=values("brands"),
+        categories=values("categories") if category else (),
+    )
 
 
 def vector_query(

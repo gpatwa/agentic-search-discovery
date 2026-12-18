@@ -307,7 +307,10 @@ def test_public_searches_count_toward_the_monthly_quota(cluster, api, backend, m
 
 # ---- the route walk -------------------------------------------------------------------------------------------
 
-PUBLIC_ROUTES = {("POST", "/api/discovery/v1/catalog/search"), ("POST", "/api/discovery/v1/catalog/events")}
+PUBLIC_ROUTES = {
+    ("POST", "/api/discovery/v1/catalog/search"), ("POST", "/api/discovery/v1/catalog/events"),
+    ("POST", "/api/discovery/v1/catalog/suggest"),
+}
 DOCS_ROUTES = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 
 

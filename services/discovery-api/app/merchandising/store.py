@@ -19,10 +19,13 @@ from app.analytics import normalize_query
 from app.merchandising.models import (
     MAX_SAMPLE_PRODUCTS,
     QueryRewrite,
+    QuerySuggestion,
     RewriteBody,
     RewriteStatus,
     Rule,
     RuleBody,
+    SuggestionBlock,
+    SuggestionBlockBody,
     SynonymBody,
     SynonymSet,
 )
@@ -32,6 +35,8 @@ from app.storage.database import Session
 MAX_RULES = 500
 MAX_SYNONYM_SETS = 2000
 MAX_REWRITES = 2000
+MAX_SUGGESTIONS = 1000
+MAX_SUGGESTION_BLOCKS = 1000
 
 # SQLite's schema. Postgres has its own in app/storage/migrations; change both together.
 _SCHEMA = """
@@ -65,6 +70,21 @@ CREATE TABLE IF NOT EXISTS query_rewrites (
 );
 CREATE INDEX IF NOT EXISTS query_rewrites_account ON query_rewrites(account_id);
 CREATE TABLE IF NOT EXISTS config_versions (account_id TEXT PRIMARY KEY, version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS query_suggestions (
+    account_id TEXT NOT NULL,
+    query TEXT NOT NULL,
+    searches INTEGER NOT NULL,
+    via_synonyms INTEGER NOT NULL,
+    mined_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, query)
+);
+CREATE TABLE IF NOT EXISTS suggestion_blocks (
+    block_id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    term TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (account_id, term)
+);
 """
 
 
@@ -76,6 +96,10 @@ class DuplicateRewrite(ValueError):
     pass
 
 
+class DuplicateBlock(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class AccountConfig:
     """What search reads for one account, at one ``version`` (the data plane's snapshot, app/dataplane)."""
@@ -84,6 +108,9 @@ class AccountConfig:
     rules: tuple[Rule, ...]
     synonyms: tuple[SynonymSet, ...]
     rewrites: dict[str, QueryRewrite]  # approved rewrites by normalised query: the one ``approved_rewrite`` returns
+    suggestions: tuple[QuerySuggestion, ...] = ()  # mined query completions, most searched first
+    suggestions_mined_at: datetime | None = None
+    suggestion_blocks: tuple[SuggestionBlock, ...] = ()  # terms no completion may contain, oldest first
 
 
 class MerchandisingStore(Protocol):
@@ -121,6 +148,18 @@ class MerchandisingStore(Protocol):
     def delete_rewrite(self, account_id: str, rewrite_id: str) -> bool: ...
 
     def approved_rewrite(self, account_id: str, query: str) -> QueryRewrite | None: ...
+
+    def replace_suggestions(
+        self, account_id: str, suggestions: Sequence[QuerySuggestion], mined_at: datetime
+    ) -> int: ...
+
+    def list_suggestions(self, account_id: str) -> tuple[tuple[QuerySuggestion, ...], datetime | None]: ...
+
+    def list_suggestion_blocks(self, account_id: str) -> list[SuggestionBlock]: ...
+
+    def add_suggestion_block(self, account_id: str, body: SuggestionBlockBody) -> SuggestionBlock: ...
+
+    def delete_suggestion_block(self, account_id: str, block_id: str) -> bool: ...
 
     def config_versions(self, account_ids: Sequence[str]) -> dict[str, int]: ...
 
@@ -304,6 +343,60 @@ class SqlMerchandisingStore(SqlStore):
         ).first
         return _rewrite(*row) if row else None
 
+    # Query completions (mined offline, app/suggestions) ----------------------------------------------------------
+
+    def replace_suggestions(
+        self, account_id: str, suggestions: Sequence[QuerySuggestion], mined_at: datetime
+    ) -> int:
+        """Replace the account's completions with ``suggestions`` (at most ``MAX_SUGGESTIONS``) in one transaction
+        and count a config change, so the data plane reloads. Returns how many were stored."""
+        kept = list(suggestions)[:MAX_SUGGESTIONS]
+        stamp = mined_at.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            db.execute("DELETE FROM query_suggestions WHERE account_id = ?", (account_id,))
+            for item in kept:
+                db.execute(
+                    "INSERT INTO query_suggestions (account_id, query, searches, via_synonyms, mined_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (account_id, query) DO NOTHING",
+                    (account_id, item.text, item.searches, 1 if item.via_synonyms else 0, stamp),
+                )
+            _bump(db, account_id)
+        return len(kept)
+
+    def list_suggestions(self, account_id: str) -> tuple[tuple[QuerySuggestion, ...], datetime | None]:
+        return _suggestions(self._db.execute(_SUGGESTION_SELECT, (account_id,)).rows)
+
+    def list_suggestion_blocks(self, account_id: str) -> list[SuggestionBlock]:
+        return [_block(*row) for row in self._db.execute(_BLOCK_SELECT, (account_id,)).rows]
+
+    def add_suggestion_block(self, account_id: str, body: SuggestionBlockBody) -> SuggestionBlock:
+        now = _now()
+        block_id = f"blk-{secrets.token_hex(6)}"
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            ((count,),) = db.execute(
+                "SELECT COUNT(*) FROM suggestion_blocks WHERE account_id = ?", (account_id,)
+            ).rows
+            if count >= MAX_SUGGESTION_BLOCKS:
+                raise LimitReached(f"an account can have at most {MAX_SUGGESTION_BLOCKS} blocked terms")
+            inserted = db.execute(
+                "INSERT INTO suggestion_blocks (block_id, account_id, term, created_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (account_id, term) DO NOTHING",
+                (block_id, account_id, body.term, now),
+            ).rowcount
+            if not inserted:
+                raise DuplicateBlock("that term is already blocked")
+            _bump(db, account_id)
+        return _block(block_id, body.term, now)
+
+    def delete_suggestion_block(self, account_id: str, block_id: str) -> bool:
+        with self._db.transaction(lock=f"merchandising:{account_id}") as db:
+            changed = db.execute(
+                "DELETE FROM suggestion_blocks WHERE account_id = ? AND block_id = ?", (account_id, block_id)
+            ).rowcount
+            if changed:
+                _bump(db, account_id)
+        return changed > 0
+
     # Versions and snapshots (the data plane) --------------------------------------------------------------------
 
     def config_versions(self, account_ids: Sequence[str]) -> dict[str, int]:
@@ -339,6 +432,9 @@ class SqlMerchandisingStore(SqlStore):
                 f"ORDER BY products_found DESC, created_at DESC, {self._db.row_order} DESC",
                 (account_id,),
             ).rows
+            mined = db.execute(_SUGGESTION_SELECT, (account_id,)).rows
+            blocks = db.execute(_BLOCK_SELECT, (account_id,)).rows
+        found = _suggestions(mined)
         best: dict[str, QueryRewrite] = {}
         for rewrite_row in rewrites:
             best.setdefault(rewrite_row[1], _rewrite(*rewrite_row))
@@ -347,6 +443,9 @@ class SqlMerchandisingStore(SqlStore):
             rules=tuple(_rule(*r) for r in rules),
             synonyms=tuple(_synonyms(*r) for r in synonyms),
             rewrites=best,
+            suggestions=found[0],
+            suggestions_mined_at=found[1],
+            suggestion_blocks=tuple(_block(*row) for row in blocks),
         )
 
 
@@ -360,6 +459,24 @@ class SqliteMerchandisingStore(SqlMerchandisingStore):
 _VERSION_CHUNK = 500
 _REWRITE_VALUES = "query, rewrite, status, source, products_found, sample_product_ids, created_at, updated_at"
 _REWRITE_COLUMNS = f"rewrite_id, {_REWRITE_VALUES}"
+_SUGGESTION_SELECT = (
+    "SELECT query, searches, via_synonyms, mined_at FROM query_suggestions WHERE account_id = ? "
+    "ORDER BY searches DESC, query ASC"
+)
+
+_BLOCK_SELECT = (
+    "SELECT block_id, term, created_at FROM suggestion_blocks WHERE account_id = ? ORDER BY created_at, block_id"
+)
+
+
+def _block(block_id: str, term: str, created_at: str) -> SuggestionBlock:
+    return SuggestionBlock.model_validate({"block_id": block_id, "term": term, "created_at": created_at})
+
+
+def _suggestions(rows: Sequence[Sequence[object]]) -> tuple[tuple[QuerySuggestion, ...], datetime | None]:
+    items = tuple(QuerySuggestion(str(r[0]), int(r[1]), bool(r[2])) for r in rows)  # type: ignore[call-overload]
+    mined = max((datetime.fromisoformat(str(r[3])) for r in rows), default=None)
+    return items, mined
 
 
 def _rewrite(

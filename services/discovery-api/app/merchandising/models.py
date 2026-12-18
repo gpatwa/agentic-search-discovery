@@ -7,6 +7,7 @@ after the same normalisation the search log uses (NFKC, case-folded, spaces coll
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
@@ -20,6 +21,37 @@ MAX_PIN_POSITION = 100  # the reranked window is the top 100, so a deeper pin co
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+@dataclass(frozen=True)
+class QuerySuggestion:
+    """One mined query completion (app/suggestions). ``via_synonyms``: it found products only through synonyms."""
+
+    text: str
+    searches: int
+    via_synonyms: bool
+
+
+MAX_BLOCK_TERM = 100
+
+
+class SuggestionBlockBody(_Model):
+    """A word or phrase that no query completion may contain (whole words, or characters for Japanese and Chinese)."""
+
+    term: str = Field(min_length=1, max_length=MAX_BLOCK_TERM)
+
+    @field_validator("term")
+    @classmethod
+    def _normalised(cls, value: str) -> str:
+        term = normalize_query(value)
+        if not term:
+            raise ValueError("term must not be blank")
+        return term
+
+
+class SuggestionBlock(SuggestionBlockBody):
+    block_id: str
+    created_at: datetime
 
 
 class Condition(_Model):

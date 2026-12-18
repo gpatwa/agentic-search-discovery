@@ -56,13 +56,13 @@ export DISCOVERY_DATABASE_URL='postgresql://discovery@db.example.com/discovery?s
   schema (see [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md#copying-sqlite-data)). Without it, switching starts with an empty
   database.
 
-The operator commands (`app.accounts.delete`, `app.accounts.plan`, `app.merchandising.suggest`, `app.accounts.copy_to_postgres`) read the same settings.
+The operator commands (`app.accounts.delete`, `app.accounts.plan`, `app.merchandising.suggest`, `app.suggestions.mine`, `app.accounts.copy_to_postgres`) read the same settings.
 Design and reasons: [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md).
 
 ## Control and data planes
 
 By default one process serves every route below. With `DISCOVERY_ROLE=data` a process serves only
-`POST /v1/catalog/search` and `POST /v1/catalog/events` (every other route answers 404), works from an in-memory snapshot
+`POST /v1/catalog/search`, `POST /v1/catalog/suggest` and `POST /v1/catalog/events` (every other route answers 404), works from an in-memory snapshot
 of each account's rules, synonyms and approved rewrites, and keeps searching while the database is unreachable.
 `DISCOVERY_ROLE=control` serves every other route. Data-plane events are queued: the response says `"queued": true`
 and reports only the rejections it can decide at once. Bounds, readiness and the reasons:
@@ -94,8 +94,10 @@ and reports only the rejections it can decide at once. Bounds, readiness and the
 | `GET`/`POST /v1/merchandising/rules`, `GET`/`PUT`/`DELETE /v1/merchandising/rules/{rule_id}` | Pinning, boosting, burying and hiding rules (below) |
 | `GET`/`POST /v1/merchandising/synonyms`, `GET`/`PUT`/`DELETE /v1/merchandising/synonyms/{synonym_id}` | Synonym sets |
 | `POST /v1/merchandising/preview` | The same search with and without merchandising; not logged |
+| `GET`/`POST /v1/merchandising/suggestion-blocks`, `DELETE /v1/merchandising/suggestion-blocks/{block_id}` | Terms no query completion may contain (see Autocomplete and query suggestions) |
 | `POST /v1/mcp` | MCP tools for a customer's own AI agent, when `DISCOVERY_MCP_ENABLED` is on (see MCP tools) |
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
+| `POST /v1/catalog/suggest` `{"query", "limit"?, "locale"?}` | Autocomplete: query completions and matching products, brands and categories as the shopper types (see Autocomplete and query suggestions) |
 
 Every route except sign-up needs an `X-API-Key` header. A product has `product_id`, `locale` and `title` (required),
 and `description`, `bullets`, `brand`, `color` and `attributes` (optional; see below).
@@ -337,6 +339,108 @@ no re-index.
   search.
 - **Limits:** 500 rules and 2000 synonym sets per account; 20 pins, 10 boosts and 100 hidden products per rule.
 
+## Autocomplete and query suggestions
+
+`POST /v1/catalog/suggest` answers as the shopper types. **No model runs** and nothing is logged.
+
+```json
+{"query": "so", "limit": 5, "locale": "us"}
+```
+
+```json
+{"query": "so",
+ "suggestions": [{"text": "sofa", "kind": "query"}, {"text": "grey sofa", "kind": "query"},
+                 {"text": "Sofa Co", "kind": "brand"}, {"text": "Sofas", "kind": "category"}],
+ "products": [{"product_id": "SKU-1", "title": "Grey three-seat sofa", "brand": "Acme"}]}
+```
+
+`query` is 1 to 100 characters, `limit` 1 to 10 (default 5) and applies to `suggestions` and to `products`
+separately; `locale` is optional, as on search. `suggestions` are query completions first, then brands, then
+categories, without repeats.
+
+**Where suggestions come from.**
+
+- **Query completions** are the account's own popular searches, mined offline by a command (below) and stored per
+  account. A completion is offered when it starts with the typed text, or failing that when one of its words does.
+  Order is fixed: whole-text prefix first, then most searched, then alphabetical.
+- **Products, brands and categories** come from the account's index at request time: products whose title or brand
+  matches every typed word, the last one as a prefix; brands with a word that starts with the typed text; and values
+  of the `category` attribute (if the catalogue has one, as text) that start with it, ignoring case. Product,
+  brand and category lookups start at 2 characters (1 for Japanese and Chinese).
+- **A new account** with no search history gets products, brands and categories only. Completions appear once the
+  command has run and some queries pass the thresholds below.
+
+**No re-index.** The product part uses OpenSearch's `bool_prefix` matching on the existing `title` and `brand` fields,
+so every existing index works as it is. A dedicated `search_as_you_type` or edge n-gram field would be faster on very
+large catalogues but needs a mapping change and a rebuild; it is a follow-up, not needed today.
+
+**Merchandising.**
+
+- A completion is stored only if the account's search, with its enabled synonyms and rules but without approved
+  rewrites, finds at least one product for it when the command runs. A completion that found products only through a
+  synonym is dropped at once when that synonym set is disabled or deleted (it no longer expands).
+- Queries whose searches found nothing, including ones an approved rewrite rescued, are never mined.
+- On a hybrid index the model side finds products for almost any text, so the at-least-one-product check mostly
+  matters for keyword-only indexes; the search-log rules above still apply to both.
+- Products hidden by an enabled rule that applies to the typed text (an `always` rule, for example) are not suggested.
+  Disabled rules and synonym sets have no effect. Pins and boosts do not reorder suggestions.
+
+**Privacy.**
+
+- Only aggregates are stored: the normalised query text, its count and when it was mined. Counts are never returned
+  by the API.
+- A query becomes a completion only after at least 5 first-page searches that found products, on at least 2
+  different days (UTC), in the window (default 30 days). Both thresholds are flags of the command.
+- **Known gap: the thresholds count searches and days, not people.** The query log has no end-user identity, by
+  design, so nothing can tell five people from one person searching five times. One person who searches, say, their
+  own name plus a product word 5 times over 2 days makes it a completion shown to every shopper; the filter below
+  catches emails and numbers, not names. The same path lets someone plant an offensive completion, as long as the
+  query still finds a product. The control is the **block list** below: a merchant who sees such a completion blocks
+  a word of it, and it stops being served on the next request (on a data plane, after its next poll).
+- Text is dropped if it contains `@`, `http` or `www.`, has 6 or more digits in a row, has 7 or more digits once
+  spaces, dashes, dots, brackets and `+` between them are ignored (phone, card and account numbers), is longer than 64
+  characters, or has more than 8 words.
+- Each run replaces the account's set, so a query that no longer qualifies disappears. A set mined longer ago than the
+  query-log retention (`DISCOVERY_QUERY_LOG_RETENTION_DAYS`) is not served, so suggestions never outlive the searches
+  they came from. Account deletion removes them with the other account rows.
+
+**Block list.** Each account keeps up to 1000 blocked terms (a word or phrase, 1 to 100 characters, normalised like
+queries). A completion that contains a blocked term, as whole words (or characters for Japanese and Chinese), is
+never served, and the mining command skips it. Blocking `jane` removes `jane doe sofa` and `sofa jane`, not `janet`.
+It applies to mined query completions only; brands, categories and products come from the catalogue. Secret key
+only; changes bump the account's configuration version like any merchandising change.
+
+| Route | What it does |
+|---|---|
+| `GET /v1/merchandising/suggestion-blocks` | `{"blocks": [{"block_id", "term", "created_at"}]}`, oldest first |
+| `POST /v1/merchandising/suggestion-blocks` `{"term"}` | Blocks a term: 201 with the block; 409 if already blocked or past the limit |
+| `DELETE /v1/merchandising/suggestion-blocks/{block_id}` | Unblocks: 204, or 404 |
+
+**The mining command.** Run it from the service directory with the API's environment, for example nightly:
+
+```bash
+PYTHONPATH=. python3 -m app.suggestions.mine --account-id ACCOUNT          # or --all-accounts
+PYTHONPATH=. python3 -m app.suggestions.mine --all-accounts --days 30 --min-searches 5 --min-days 2 --limit 1000
+```
+
+It prints a JSON report per account (`candidates`, `private_dropped`, `blocked`, `zero_now`, `search_failures`, `stored`) and
+never prints query text. Up to 1000 completions per account. Storing a new set bumps the account's configuration
+version, so a data plane picks it up on its next poll.
+
+**Keys, quotas and limits.**
+
+- Secret keys and public `dpk_` keys, with the same origin check and CORS as search (it is a `POST`, so the existing
+  preflight rules apply unchanged).
+- A suggest request is not counted as a search and is not metered, like the merchandising preview: typing must not
+  use up the monthly search quota. When a `free` account has reached its monthly search limit, suggest answers the
+  same 429 `quota_exceeded`, since the searches it leads to would be refused.
+- Public-key requests count toward `DISCOVERY_PUBLIC_KEY_RATE_LIMIT` and `DISCOVERY_PUBLIC_IP_RATE_LIMIT`, shared
+  with search and events. Debounce in the page (the demo waits 150 ms and needs 2 characters).
+- 503 when OpenSearch cannot be reached.
+
+The demo search box in the web app uses `POST /v1/products/suggest`, the same product matching over the shared demo
+index (no completions, no merchandising), with keyboard support and ARIA combobox roles.
+
 ## Search analytics
 
 Every catalogue search is logged for the account that made it, and the response carries a `query_id` so later
@@ -575,12 +679,12 @@ their own schedule), server logs, and backups or snapshots of the cluster or the
   delete another account's products.
 - Keys are 256-bit random values. Secret keys have the prefix `dsk_` (full power); public keys have the prefix `dpk_`
   (search and events only, from allowed origins). Only their SHA-256 digest is stored.
-- Every route that is not search or events refuses a public key with 403 `key_scope`, without looking the key up.
+- Every route that is not search, suggest or events refuses a public key with 403 `key_scope`, without looking the key up.
 
 ## Public keys and browsers
 
 **Key kinds.** A secret key (`dsk_`) has full power and must never be in a web page. A public key (`dpk_`) can only
-call `POST /v1/catalog/search` and `POST /v1/catalog/events`, and only from a browser page whose origin the key lists.
+call `POST /v1/catalog/search`, `POST /v1/catalog/suggest` and `POST /v1/catalog/events`, and only from a browser page whose origin the key lists.
 Every other route refuses it.
 
 **Creating one** (with a secret key):
@@ -598,7 +702,7 @@ because browsers leave them out of `Origin`. Bad origins answer 422 with the rea
 **Listing and revoking.** `GET /v1/account/keys` shows each active key's hint, kind and origins.
 `DELETE /v1/account/keys/{key_hint}` revokes either kind; a revoked public key answers 401 at once.
 
-**CORS.** Only `POST /v1/catalog/search` and `POST /v1/catalog/events` answer a preflight, and only for an origin that
+**CORS.** Only `POST /v1/catalog/search`, `POST /v1/catalog/suggest` and `POST /v1/catalog/events` answer a preflight, and only for an origin that
 some active public key lists. The answer is 204 with the exact origin in `Access-Control-Allow-Origin` (never `*`),
 `Vary: Origin`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: Content-Type, X-API-Key` and
 `Access-Control-Max-Age: 600`. A preflight asking for another method or header, or from another origin, gets 403 with

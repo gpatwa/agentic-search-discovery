@@ -75,6 +75,7 @@ Updated: 2026-12-17, after PR #113 (control and data plane roles). Supersedes th
 | Rebuild sweep across hosts | #97 | Owner heartbeat table `rebuild_owners` (Postgres migration `0002_rebuild_owners`); a restart or `kill -9` no longer strands jobs |
 | Admin console at `/admin` (part 1) | #109 | React Router 7.18.8; sign-in with the account's secret key (sessionStorage only, `dpk_` refused); merchandising rules with before/after preview. Radix switch, tabs and toast only; the browser's own dialog and select, because Radix dialog and select inject `<style>` tags the CSP blocks |
 | Control and data plane roles | #113 | `DISCOVERY_ROLE=all\|control\|data` (default `all`, unchanged). `data` mounts only catalogue search and events, `/health` and `/ready`, and runs no rebuilds. Demo routes and MCP are control plane. `app/planes.py` assigns every route; an unassigned route fails a test and stops a `control` or `data` process |
+| Autocomplete | this PR (feat/autocomplete) | `POST /v1/catalog/suggest` (data plane, secret and `dpk_` keys, not metered, not logged): mined query completions (`python -m app.suggestions.mine`, 5 searches on 2 days, privacy filter) plus `bool_prefix` product, brand and category matches with no re-index; demo type-ahead with an ARIA combobox |
 | MCP tools | #107 | `POST /api/discovery/v1/mcp`, off unless `DISCOVERY_MCP_ENABLED=true`; secret keys only (`X-API-Key` or Bearer), `dpk_` and browser `Origin` refused; 9 read tools; `propose_rewrite` (stored as suggested) and `create_rule` (always disabled); no approve, enable or delete tool; no synonym write tool; `search_preview` counts toward the monthly quota; MCP 2025-11-25, stateless, JSON only, no SDK |
 | Admin console | #109, #110 | `/admin` in the web app (front end only): sign-in with a pasted secret key (`sessionStorage`); rules with preview; synonyms and rewrites (with source); analytics with links to a rule or rewrite; keys and usage. Native `<dialog>`, CSP unchanged. Live-checked locally in the Docker image; no Keycloak sign-in yet |
 
@@ -190,7 +191,7 @@ Updated: 2026-12-17, after PR #113 (control and data plane roles). Supersedes th
    for rate limits and the config-version signal; region pinning; a rebuild job queue; console sign-in through an
    identity provider with team roles; billing; privacy (query-text scrubbing, a residency and privacy page,
    subprocessors); tenant isolation tests. Other candidates: disjunctive facets; keyword search over attribute values;
-   a draft state for synonym sets; autocomplete and query suggestions; the Meilisearch engine. See `docs/BACKLOG.md`.
+   a draft state for synonym sets; the Meilisearch engine. See `docs/BACKLOG.md`.
 2. Needs the owner's yes: connect a real MCP client to a local stack with `DISCOVERY_MCP_ENABLED=true` (it changes their
    Claude configuration); submit the sitemap in Google Search Console (their Google account).
 3. Still the owner's: decisions 15 to 19 in `docs/gtm/POSITIONING.md` (the hosted service's first customer, licence,

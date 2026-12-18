@@ -51,9 +51,18 @@ export type ProductSearchResponse = {
   error: { code: string; message: string } | null;
 };
 
+export type SuggestRequest = { query: string; limit?: number; locale?: string };
+
+export type Suggestion = { text: string; kind: 'query' | 'brand' | 'category' };
+
+export type SuggestedProduct = { product_id: string; title: string; brand: string };
+
+export type SuggestResponse = { query: string; suggestions: Suggestion[]; products: SuggestedProduct[] };
+
 export type DiscoveryClient = {
   search(request: SearchRequest): Promise<SearchResponse>;
   searchProducts(request: ProductSearchRequest): Promise<ProductSearchResponse>;
+  suggestProducts(request: SuggestRequest, signal?: AbortSignal): Promise<SuggestResponse>;
 };
 
 export function createDiscoveryClient(baseUrl = '', getToken?: TokenSource): DiscoveryClient {
@@ -63,19 +72,20 @@ export function createDiscoveryClient(baseUrl = '', getToken?: TokenSource): Dis
     if (!getToken) return base;
     return getToken(forceRefresh ? { forceRefresh: true } : undefined).then((token) => (token ? { ...base, authorization: `Bearer ${token}` } : base));
   }
-  const send = (path: string, body: unknown, resolved: Record<string, string>) =>
-    fetch(`${baseUrl}${path}`, { method: 'POST', headers: resolved, body: JSON.stringify(body) });
+  const send = (path: string, body: unknown, resolved: Record<string, string>, signal?: AbortSignal) =>
+    fetch(`${baseUrl}${path}`, { method: 'POST', headers: resolved, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
 
   /** POST; on a 401 take one silent token refresh and retry the request once. A 403 is never retried. */
-  async function post<T>(path: string, body: unknown, label: string): Promise<T> {
+  async function post<T>(path: string, body: unknown, label: string, signal?: AbortSignal): Promise<T> {
     const pending = headers();
-    let response = await send(path, body, pending instanceof Promise ? await pending : pending);
-    if (response.status === 401 && getToken) response = await send(path, body, await headers(true));
+    let response = await send(path, body, pending instanceof Promise ? await pending : pending, signal);
+    if (response.status === 401 && getToken) response = await send(path, body, await headers(true), signal);
     if (!response.ok) throw new DiscoveryApiError(`${label} failed with status ${response.status}`, response.status);
     return (await response.json()) as T;
   }
   return {
     search: (request) => post<SearchResponse>('/api/discovery/v1/search', request, 'Discovery search'),
     searchProducts: (request) => post<ProductSearchResponse>('/api/discovery/v1/products/search', request, 'Product search'),
+    suggestProducts: (request, signal) => post<SuggestResponse>('/api/discovery/v1/products/suggest', request, 'Product suggest', signal),
   };
 }

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.accounts import Account
 from app.merchandising import (
+    DuplicateBlock,
     DuplicateRewrite,
     LimitReached,
     MerchandisingStore,
@@ -23,6 +24,8 @@ from app.merchandising import (
     RewriteStatus,
     Rule,
     RuleBody,
+    SuggestionBlock,
+    SuggestionBlockBody,
     SynonymBody,
     SynonymSet,
 )
@@ -43,6 +46,10 @@ class RuleList(_Model):
 
 class SynonymList(_Model):
     synonyms: tuple[SynonymSet, ...]
+
+
+class SuggestionBlockList(_Model):
+    blocks: tuple[SuggestionBlock, ...]
 
 
 class RewriteList(_Model):
@@ -208,3 +215,30 @@ def preview(request: ProductSearchRequest, account: Account = Depends(require_ac
 
 
 __all__ = ["router"]
+
+
+# Blocked terms for query completions (docs/CATALOG_API.md, Autocomplete) -------------------------------------------
+
+
+@router.get("/v1/merchandising/suggestion-blocks", response_model=SuggestionBlockList)
+def list_suggestion_blocks(account: Account = Depends(require_account)) -> SuggestionBlockList:
+    return SuggestionBlockList(blocks=tuple(_store().list_suggestion_blocks(account.account_id)))
+
+
+@router.post("/v1/merchandising/suggestion-blocks", response_model=SuggestionBlock, status_code=201)
+def add_suggestion_block(body: SuggestionBlockBody, account: Account = Depends(require_account)) -> SuggestionBlock:
+    """Block a word or phrase: no query completion containing it is served, from the next request on, and the
+    mining job skips it. Product, brand and category suggestions come from the catalogue and are not affected."""
+    try:
+        return _store().add_suggestion_block(account.account_id, body)
+    except LimitReached as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except DuplicateBlock as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.delete("/v1/merchandising/suggestion-blocks/{block_id}", status_code=204)
+def delete_suggestion_block(block_id: str, account: Account = Depends(require_account)) -> Response:
+    if not _store().delete_suggestion_block(account.account_id, block_id):
+        raise _not_found("blocked term")
+    return Response(status_code=204)

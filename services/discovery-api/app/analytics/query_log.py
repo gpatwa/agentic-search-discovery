@@ -182,6 +182,12 @@ class QueryLog(Protocol):
         self, account_id: str, since: datetime, limit: int, min_searches: int
     ) -> list[EngagementCount]: ...
 
+    def popular_queries(
+        self, account_id: str, since: datetime, min_searches: int, min_days: int, limit: int
+    ) -> list[tuple[str, int]]: ...
+
+    def accounts_with_searches(self, since: datetime) -> list[str]: ...
+
     def record_events(self, account_id: str, events: Sequence[EventInput]) -> EventResult: ...
 
     def export_queries(self, account_id: str, since: datetime, limit: int) -> list[dict]: ...
@@ -316,6 +322,26 @@ class SqlQueryLog(SqlStore):
             )
             for row in rows
         ]
+
+    def popular_queries(
+        self, account_id: str, since: datetime, min_searches: int, min_days: int, limit: int
+    ) -> list[tuple[str, int]]:
+        """Queries that found products as typed (first page, no approved rewrite), searched at least ``min_searches``
+        times on at least ``min_days`` distinct UTC days, most searched first. Counts, never per-search rows."""
+        rows = self._db.execute(
+            "SELECT user_query, COUNT(*) FROM query_log WHERE account_id = ? AND timestamp >= ? AND page = 1 "
+            "AND total_matches > 0 AND rewritten_query IS NULL GROUP BY user_query "
+            "HAVING COUNT(*) >= ? AND COUNT(DISTINCT substr(timestamp, 1, 10)) >= ? "
+            "ORDER BY COUNT(*) DESC, user_query LIMIT ?",
+            (account_id, _iso(since), min_searches, min_days, limit),
+        ).rows
+        return [(row[0], int(row[1])) for row in rows]
+
+    def accounts_with_searches(self, since: datetime) -> list[str]:
+        rows = self._db.execute(
+            "SELECT DISTINCT account_id FROM query_log WHERE timestamp >= ? ORDER BY account_id", (_iso(since),)
+        ).rows
+        return [row[0] for row in rows]
 
     def record_events(self, account_id: str, events: Sequence[EventInput]) -> EventResult:
         accepted = duplicates = 0

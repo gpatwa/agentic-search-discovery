@@ -77,6 +77,7 @@ def create_app() -> FastAPI:
             timeout=settings.request_timeout_seconds,
         )
         products.service = products.OpenSearchProductService(client)
+        products.suggest_client = client
         catalog.client = client
         catalog.embedder = embedder if settings.features.hybrid else None
         search.service = OpenSearchSearchService(
@@ -94,6 +95,7 @@ def create_app() -> FastAPI:
         )
     else:
         products.service = products.UnconfiguredProductService()
+        products.suggest_client = None
         catalog.client = None
         catalog.embedder = None
         search.service = search.LocalSearchService(
@@ -154,6 +156,7 @@ def create_app() -> FastAPI:
     catalog.usage = storage.usage() if storage else None
     catalog.free_max_products = settings.free_max_products
     catalog.free_max_searches_per_month = settings.free_max_searches_per_month
+    catalog.suggestion_max_age_days = settings.query_log_retention_days
     if storage:  # after every store has created its tables
         storage.guard()
     poller: Poller | None = None
