@@ -14,6 +14,11 @@ const rule = {
 };
 const set = { synonym_id: 's1', kind: 'two_way', enabled: false, terms: ['sofa', 'couch'], input: null, synonyms: [], created_at: '2026-12-01T10:00:00Z' };
 const routes = {
+  'GET /v1/merchandising/rewrite-suggestions': { body: {
+    available: true, provider: 'scripted', enabled: true, automatic: true, interval_seconds: 21600, state: 'succeeded',
+    last_run_started_at: null, last_run_finished_at: '2026-12-01T10:00:00Z', last_run_trigger: 'manual', next_run_at: null, last_error: null,
+    pending: 1, max_pending: 50, counts: null,
+  } },
   'GET /v1/merchandising/rewrites': { body: { rewrites: [rewrite] } },
   'GET /v1/merchandising/rules': { body: { rules: [rule] } },
   'GET /v1/merchandising/synonyms': { body: { synonyms: [set] } },
@@ -36,6 +41,14 @@ describe('Proposals: keyboard and names', () => {
     }
     expect(container.querySelectorAll('svg:not([aria-hidden="true"])')).toHaveLength(0);
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+  });
+
+  it('names the switch and the run button in the automatic suggestions panel', async () => {
+    renderConsole('/admin/proposals', routes);
+    const region = await screen.findByRole('region', { name: 'Automatic rewrite suggestions' });
+    expect(await within(region).findByRole('switch', { name: 'Suggest rewrites with a model' })).toBeChecked();
+    expect(within(region).getByRole('button', { name: 'Run now' })).toBeEnabled();
+    expect(within(region).getByRole('heading', { level: 2 })).toBeInTheDocument();
   });
 
   it('exposes each section as a named region with a heading', async () => {

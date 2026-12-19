@@ -49,6 +49,8 @@ services:
       DISCOVERY_MCP_ENABLED: "${DISCOVERY_MCP_ENABLED:-false}"
       # Query completions are mined in the background, once a day per account; 0 turns the schedule off (docs/SELF_RUN.md).
       DISCOVERY_SUGGESTION_MINING_SECONDS: "${DISCOVERY_SUGGESTION_MINING_SECONDS:-86400}"
+      # Model-proposed rewrites for zero-result searches: off unless a provider is named here (docs/SELF_RUN.md).
+      DISCOVERY_REWRITE_PROVIDER: "${DISCOVERY_REWRITE_PROVIDER:-none}"
       DISCOVERY_EMBEDDING_PROVIDER: "${DISCOVERY_EMBEDDING_PROVIDER:-hashing}"
       DISCOVERY_NO_MODEL: "${DISCOVERY_NO_MODEL:-true}"
     volumes:

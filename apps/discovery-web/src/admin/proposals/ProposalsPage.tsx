@@ -6,6 +6,7 @@ import { ConfirmDialog, EmptyState, ErrorNotice, formatDateTime, Loading, PageHe
 import { useAdmin, useLoad, type Loaded } from '../context';
 import { describeActions, describeCondition, describeSchedule, ruleBody, turnOnText } from '../rules/RulesPage';
 import { sourceLabel, summarySynonym, synonymBody } from '../synonyms/SynonymsPage';
+import { RewriteSuggestionsPanel } from './RewriteSuggestionsPanel';
 import './proposals.css';
 
 const previewNote = (noun: 'rule' | 'set') =>
@@ -97,6 +98,7 @@ export function ProposalsPage() {
   return <>
     <PageHeader title="Proposals"
       description="What AI agents proposed through MCP, and other items waiting for a person. Nothing here changes search until you approve it or turn it on." />
+    <RewriteSuggestionsPanel onRunFinished={() => { rewrites.reload(); refreshProposals(); }} />
     {allEmpty && <EmptyState>Nothing is waiting for review.</EmptyState>}
 
     <Section id="proposals-rewrites" title="Rewrites waiting for review" count={rewrites.data?.length ?? null} load={rewrites}

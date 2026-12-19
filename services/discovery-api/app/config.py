@@ -123,6 +123,13 @@ class DiscoverySettings(BaseModel):
     # account is mined (0 turns the schedule off; "Refresh now" still works), how often the scheduler looks for due
     # accounts, and how many accounts one look may mine, one at a time.
     suggestion_mining_seconds: int = Field(default=86400, ge=0, le=30 * 86400)
+    # Model-proposed rewrites for zero-result searches, scheduled per account (app/merchandising/rewrite_job.py). Off
+    # unless the operator names a provider here AND the merchant opts the account in. "scripted" (a fixed reply, no
+    # model) is for the local and test environments only. Proposals wait for a person's approval.
+    rewrite_provider: Literal["none", "azure_openai_chat", "claude_cli", "scripted"] = "none"
+    rewrite_seconds: int = Field(default=86400, ge=0, le=30 * 86400)
+    rewrite_claude_model: str = Field(default="haiku", min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    rewrite_scripted_text: str = Field(default="", max_length=500)  # comma-separated replies of the scripted provider
     job_tick_seconds: float = Field(default=60.0, ge=1.0, le=3600.0)
     job_accounts_per_tick: int = Field(default=20, ge=1, le=1000)
     # Control and data plane roles (docs/PLANES.md): all (one process, self-run), control or data.
@@ -192,6 +199,15 @@ class DiscoverySettings(BaseModel):
 
         if 0 < self.suggestion_mining_seconds < 60:
             raise ValueError("suggestion_mining_seconds must be 0 (off) or at least 60")
+        if 0 < self.rewrite_seconds < 60:
+            raise ValueError("rewrite_seconds must be 0 (off) or at least 60")
+        if self.rewrite_provider == "scripted" and self.environment not in {Environment.LOCAL, Environment.TEST}:
+            raise ValueError("rewrite_provider=scripted is for the local and test environments only")
+        if self.rewrite_provider in {"azure_openai_chat", "claude_cli"} and self.no_model:
+            raise ValueError(f"rewrite_provider={self.rewrite_provider} is a model call and requires no_model=False")
+        if self.rewrite_provider == "azure_openai_chat" and self.intent_provider != "azure_openai_chat":
+            raise ValueError("rewrite_provider=azure_openai_chat uses the intent provider's Azure settings: set "
+                             "intent_provider=azure_openai_chat")
 
         if self.local_embedding_service_host and self.environment is not Environment.LOCAL:
             raise ValueError("local_embedding_service_host is only allowed in the local environment")
@@ -377,6 +393,10 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "ROLE": "role",
         "SUGGESTION_MINING_SECONDS": "suggestion_mining_seconds",
         "JOB_TICK_SECONDS": "job_tick_seconds",
+        "REWRITE_PROVIDER": "rewrite_provider",
+        "REWRITE_SECONDS": "rewrite_seconds",
+        "REWRITE_CLAUDE_MODEL": "rewrite_claude_model",
+        "REWRITE_SCRIPTED_TEXT": "rewrite_scripted_text",
         "JOB_ACCOUNTS_PER_TICK": "job_accounts_per_tick",
         "CONFIG_POLL_SECONDS": "config_poll_seconds",
         "CONFIG_MAX_STALE_SECONDS": "config_max_stale_seconds",
@@ -422,7 +442,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts",
         "query_log_retention_days", "rebuild_workers", "rebuild_lease_seconds", "free_max_products",
         "free_max_searches_per_month", "database_pool_size", "config_max_stale_seconds",
-        "write_queue_size", "suggestion_mining_seconds", "job_accounts_per_tick",
+        "write_queue_size", "suggestion_mining_seconds", "job_accounts_per_tick", "rewrite_seconds",
     }
     float_fields = {
         "request_timeout_seconds", "hybrid_vector_weight", "hybrid_vector_weight_cjk", "config_poll_seconds",
@@ -442,7 +462,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
             values[field_name] = float(raw)
         elif field_name == "environment":
             values[field_name] = Environment(raw.strip().lower())
-        elif field_name in {"search_backend", "azure_openai_auth", "signup_mode", "role"}:
+        elif field_name in {"search_backend", "azure_openai_auth", "signup_mode", "role", "rewrite_provider"}:
             values[field_name] = raw.strip().lower()
         elif field_name == "local_embedding_service_host":
             values[field_name] = raw.strip().lower() or None

@@ -29,6 +29,7 @@ from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.precompute import PrecomputedQueryUnderstanding, SnapshotError, load_snapshot
 from app.intelligence.telemetry import InstrumentedIntentProvider
 from app.jobs import JobScheduler
+from app.merchandising.rewrite_job import provider_factory, rewrite_job
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
@@ -54,8 +55,9 @@ MINER_TIMEOUT_SECONDS = 3.0  # the background miner's own OpenSearch timeout: it
 
 def build_scheduler(settings, storage: Storage | None) -> JobScheduler | None:  # type: ignore[no-untyped-def]
     """The background job scheduler, on the control plane only (``all`` or ``control``, never ``data``), and only where
-    suggestion mining can run: an accounts database, the OpenSearch backend and the query log. It schedules nothing
-    but suggestion mining (the zero-result rewrite job, ``app.merchandising.suggest``, stays an operator command)."""
+    suggestion mining can run: an accounts database, the OpenSearch backend and the query log. Model-proposed
+    rewrites are added only when the operator names a provider (``DISCOVERY_REWRITE_PROVIDER``), and then run only for
+    accounts that opted in."""
     if (
         storage is None or settings.role == "data" or settings.search_backend != "opensearch"
         or catalog.query_log is None or catalog.store is None or catalog.merchandising is None
@@ -73,8 +75,15 @@ def build_scheduler(settings, storage: Storage | None) -> JobScheduler | None:  
         accounts=catalog.store, query_log=catalog.query_log, merchandising=catalog.merchandising, runs=runs,
         interval_seconds=settings.suggestion_mining_seconds, opensearch=miner_client,
     )
+    jobs = [job]
+    factory = provider_factory(settings)
+    if factory is not None:
+        jobs.append(rewrite_job(
+            accounts=catalog.store, query_log=catalog.query_log, merchandising=catalog.merchandising, runs=runs,
+            provider=factory, interval_seconds=settings.rewrite_seconds, opensearch=miner_client,
+        ))
     return JobScheduler(
-        runs, [job], tick_seconds=settings.job_tick_seconds, accounts_per_tick=settings.job_accounts_per_tick,
+        runs, jobs, tick_seconds=settings.job_tick_seconds, accounts_per_tick=settings.job_accounts_per_tick,
     )
 
 
@@ -191,6 +200,7 @@ def create_app() -> FastAPI:
     catalog.suggestion_max_age_days = settings.query_log_retention_days
     scheduler = build_scheduler(settings, storage)
     merchandising.scheduler = scheduler
+    merchandising.rewrite_provider = settings.rewrite_provider if settings.rewrite_provider != "none" else None
     merchandising.job_runs = storage.job_runs() if storage else None
     if storage:  # after every store has created its tables
         storage.guard()

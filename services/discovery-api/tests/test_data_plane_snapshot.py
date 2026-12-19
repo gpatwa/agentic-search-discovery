@@ -492,6 +492,8 @@ READS = {"list_rules", "get_rule", "list_synonyms", "get_synonyms", "list_rewrit
 WRITES = {"create_rule", "replace_rule", "delete_rule", "create_synonyms", "replace_synonyms", "delete_synonyms",
           "add_rewrite", "set_rewrite_status", "delete_rewrite", "replace_suggestions",
           "add_suggestion_block", "delete_suggestion_block"}  # each one is checked for a bump above
+# Control-plane settings the data plane never reads, so they need no version bump: the rewrite-suggestion opt-in.
+CONTROL_ONLY = {"rewrite_suggestions_enabled", "set_rewrite_suggestions", "rewrite_suggestion_accounts"}
 
 
 def test_every_store_method_is_classed_as_a_read_or_a_version_bumping_write() -> None:
@@ -500,4 +502,7 @@ def test_every_store_method_is_classed_as_a_read_or_a_version_bumping_write() ->
     from app.merchandising.store import MerchandisingStore  # noqa: PLC0415
 
     methods = {name for name in vars(MerchandisingStore) if not name.startswith("_")}
-    assert methods == READS | WRITES, methods ^ (READS | WRITES)
+    assert methods == READS | WRITES | CONTROL_ONLY, methods ^ (READS | WRITES | CONTROL_ONLY)
+    from app.dataplane.snapshot import ConfigSnapshot  # noqa: PLC0415
+
+    assert not CONTROL_ONLY & set(vars(ConfigSnapshot))  # the data plane's snapshot does not serve them

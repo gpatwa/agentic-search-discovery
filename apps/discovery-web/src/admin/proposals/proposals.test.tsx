@@ -28,10 +28,16 @@ const FULL = (r: Rule) => ({
   pins: r.pins, boosts: r.boosts, hide: r.hide,
 });
 
+const idle = {
+  available: true, provider: 'scripted', enabled: false, automatic: true, interval_seconds: 21600, state: 'never',
+  last_run_started_at: null, last_run_finished_at: null, last_run_trigger: null, next_run_at: null, last_error: null,
+  pending: 0, max_pending: 50, counts: null,
+};
 type Data = { rewrites?: QueryRewrite[]; rules?: Rule[]; synonyms?: SynonymSet[] };
 /** Routes that read the data lazily, so a test can change it between loads. */
 function routes(data: Data, extra: Record<string, Handler> = {}): Record<string, Handler> {
   return {
+    'GET /v1/merchandising/rewrite-suggestions': { body: { ...idle, available: false, provider: null } },
     'GET /v1/merchandising/rewrites': (_b, url) => ({
       body: { rewrites: (data.rewrites ?? []).filter((item) => !url.searchParams.get('status') || item.status === url.searchParams.get('status')) },
     }),

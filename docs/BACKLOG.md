@@ -32,8 +32,9 @@ remove it when the pull request that delivers it merges.
   load. Changing it (text to number, say) needs a rebuild that rewrites the stored values; there is no route for that.
 - **Zero-result rewrites, follow-ups:** the offline suggestion job, review routes and the once-only fallback exist (see
   CATALOG_API.md). Left: measure the rescued share on real traffic (`rescued_searches` against zero-result searches)
-  and whether rescued searches get clicks; scheduled suggestion runs per account (the job scheduler in `app/jobs` can
-  run it, but the job can use a model, so scheduling it needs the owner's decision); a UI for review. Blanket expansion
+  and whether rescued searches get clicks; scheduled runs exist behind two gates (an operator-named provider and a
+  per-account opt-in); owner sign-off on their defaults (daily, 50 queries, 3 candidates, 50 pending, the disclosure
+  text); a local chat model for self-run, if wanted (none is bundled). Blanket expansion
   stays off (it lowered hybrid nDCG@10 by 0.046 on WANDS).
 - **Autocomplete, follow-ups:** suggest exists (see CATALOG_API.md, Autocomplete and query suggestions). Left: a
   `search_as_you_type` or edge n-gram field for very large catalogues (needs a rebuild); typo tolerance in prefixes; logging which suggestion a shopper

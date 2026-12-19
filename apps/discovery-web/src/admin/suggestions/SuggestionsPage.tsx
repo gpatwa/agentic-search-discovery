@@ -69,6 +69,12 @@ function StatusPanel() {
     <h2 id="sug-status-title">Mining status</h2>
     {loading && !status && <Loading label="Loading status…" />}
     {error && !status && <ErrorNotice message={error} onRetry={reload} />}
+    {/* Always present, so assistive technology announces the state when it changes. */}
+    <div aria-live="polite" className="admin-status-note">
+      {status?.state === 'running' && <p>Mining now…</p>}
+      {status?.state === 'failed' && <p>The last run failed ({status.last_error ?? 'unknown error'}). The previous completions are still served.</p>}
+      {status?.state === 'interrupted' && <p>The last run stopped before finishing; it will be retried.</p>}
+    </div>
     {status && <>
       <dl className="admin-status-list">
         <dt>Last mined</dt><dd>{status.last_mined_at ? formatDateTime(status.last_mined_at) : 'Not mined yet'}</dd>
@@ -76,11 +82,6 @@ function StatusPanel() {
         <dt>Schedule</dt><dd>{scheduleText(status)}</dd>
         {status.available && status.automatic && status.next_run_at && <><dt>Next run</dt><dd>{formatDateTime(status.next_run_at)}</dd></>}
       </dl>
-      <div aria-live="polite" className="admin-status-note">
-        {status.state === 'running' && <p>Mining now…</p>}
-        {status.state === 'failed' && <p>The last run failed ({status.last_error ?? 'unknown error'}). The previous completions are still served.</p>}
-        {status.state === 'interrupted' && <p>The last run stopped before finishing; it will be retried.</p>}
-      </div>
       {counts && <>
         <h3>Last run</h3>
         <dl className="admin-status-list">

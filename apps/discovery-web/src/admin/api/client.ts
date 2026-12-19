@@ -1,7 +1,7 @@
 import { AdminApiError, messageFor, NETWORK_STATUS, parseRetryAfter } from './errors';
 import type {
   Account, CreatedKey, CreateKeyRequest, EngagementList, KeyInfo, PreviewResponse, ProductSearchRequest, QueryList,
-  QueryRewrite, RewriteBody, RewriteStatus, Rule, RuleBody, SuggestionBlock, SuggestionStatus, Summary, SynonymBody, SynonymSet, Usage,
+  QueryRewrite, RewriteBody, RewriteStatus, RewriteSuggestionStatus, Rule, RuleBody, SuggestionBlock, SuggestionStatus, Summary, SynonymBody, SynonymSet, Usage,
 } from './types';
 
 export type AdminClientOptions = {
@@ -37,6 +37,9 @@ export type AdminClient = {
   approveRewrite(rewriteId: string): Promise<QueryRewrite>;
   rejectRewrite(rewriteId: string): Promise<QueryRewrite>;
   deleteRewrite(rewriteId: string): Promise<void>;
+  rewriteSuggestionStatus(): Promise<RewriteSuggestionStatus>;
+  setRewriteSuggestions(enabled: boolean): Promise<RewriteSuggestionStatus>;
+  runRewriteSuggestions(): Promise<RewriteSuggestionStatus>;
   suggestionStatus(): Promise<SuggestionStatus>;
   refreshSuggestions(): Promise<SuggestionStatus>;
   listSuggestionBlocks(): Promise<SuggestionBlock[]>;
@@ -114,6 +117,9 @@ export function createAdminClient(options: AdminClientOptions): AdminClient {
     approveRewrite: (id) => post<QueryRewrite>(`/v1/merchandising/rewrites/${seg(id)}/approve`),
     rejectRewrite: (id) => post<QueryRewrite>(`/v1/merchandising/rewrites/${seg(id)}/reject`),
     deleteRewrite: (id) => request<void>('DELETE', `/v1/merchandising/rewrites/${seg(id)}`),
+    rewriteSuggestionStatus: () => get<RewriteSuggestionStatus>('/v1/merchandising/rewrite-suggestions'),
+    setRewriteSuggestions: (enabled) => request<RewriteSuggestionStatus>('PUT', '/v1/merchandising/rewrite-suggestions', { enabled }),
+    runRewriteSuggestions: () => post<RewriteSuggestionStatus>('/v1/merchandising/rewrite-suggestions/run'),
     suggestionStatus: () => get<SuggestionStatus>('/v1/merchandising/suggestions/status'),
     refreshSuggestions: () => post<SuggestionStatus>('/v1/merchandising/suggestions/refresh'),
     listSuggestionBlocks: async () => (await get<{ blocks: SuggestionBlock[] }>('/v1/merchandising/suggestion-blocks')).blocks,

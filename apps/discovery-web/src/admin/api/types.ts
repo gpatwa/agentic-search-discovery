@@ -132,4 +132,24 @@ export type SuggestionStatus = {
   last_error: string | null;
   counts: MiningCounts | null;
 };
+export type RewriteRunCounts = {
+  queries_seen: number; private_dropped: number; skipped_existing: number; skipped_now_found: number; provider_failures: number;
+  candidates: number; suggested: number; search_failures: number; queue_full: number;
+};
+export type RewriteSuggestionStatus = {
+  available: boolean;
+  provider: string | null;
+  enabled: boolean;
+  automatic: boolean;
+  interval_seconds: number;
+  state: 'never' | 'running' | 'succeeded' | 'failed' | 'interrupted';
+  last_run_started_at: string | null;
+  last_run_finished_at: string | null;
+  last_run_trigger: 'schedule' | 'manual' | null;
+  next_run_at: string | null;
+  last_error: string | null;
+  pending: number;
+  max_pending: number;
+  counts: RewriteRunCounts | null;
+};
 export type SuggestionBlock = { block_id: string; term: string; created_at: string };
