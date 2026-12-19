@@ -119,6 +119,12 @@ class DiscoverySettings(BaseModel):
     # rebuild lease lasts without renewal (a rebuild renews it every third of this).
     rebuild_workers: int = Field(default=1, ge=1, le=8)
     rebuild_lease_seconds: int = Field(default=60, ge=15, le=3600)
+    # Query completions are mined in the background on the control plane (app/suggestions/job.py): how often each
+    # account is mined (0 turns the schedule off; "Refresh now" still works), how often the scheduler looks for due
+    # accounts, and how many accounts one look may mine, one at a time.
+    suggestion_mining_seconds: int = Field(default=86400, ge=0, le=30 * 86400)
+    job_tick_seconds: float = Field(default=60.0, ge=1.0, le=3600.0)
+    job_accounts_per_tick: int = Field(default=20, ge=1, le=1000)
     # Control and data plane roles (docs/PLANES.md): all (one process, self-run), control or data.
     role: Literal["all", "control", "data"] = "all"
     # Data plane: how often it checks the database for changed search configuration, and how long it keeps serving a
@@ -183,6 +189,9 @@ class DiscoverySettings(BaseModel):
                 raise ValueError("local and test environments require a matching profile")
         elif self.profile in {"local", "test"}:
             raise ValueError("staging and production require a non-local profile")
+
+        if 0 < self.suggestion_mining_seconds < 60:
+            raise ValueError("suggestion_mining_seconds must be 0 (off) or at least 60")
 
         if self.local_embedding_service_host and self.environment is not Environment.LOCAL:
             raise ValueError("local_embedding_service_host is only allowed in the local environment")
@@ -366,6 +375,9 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "REBUILD_WORKERS": "rebuild_workers",
         "REBUILD_LEASE_SECONDS": "rebuild_lease_seconds",
         "ROLE": "role",
+        "SUGGESTION_MINING_SECONDS": "suggestion_mining_seconds",
+        "JOB_TICK_SECONDS": "job_tick_seconds",
+        "JOB_ACCOUNTS_PER_TICK": "job_accounts_per_tick",
         "CONFIG_POLL_SECONDS": "config_poll_seconds",
         "CONFIG_MAX_STALE_SECONDS": "config_max_stale_seconds",
         "WRITE_QUEUE_SIZE": "write_queue_size",
@@ -410,10 +422,11 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts",
         "query_log_retention_days", "rebuild_workers", "rebuild_lease_seconds", "free_max_products",
         "free_max_searches_per_month", "database_pool_size", "config_max_stale_seconds",
-        "write_queue_size",
+        "write_queue_size", "suggestion_mining_seconds", "job_accounts_per_tick",
     }
     float_fields = {
         "request_timeout_seconds", "hybrid_vector_weight", "hybrid_vector_weight_cjk", "config_poll_seconds",
+        "job_tick_seconds",
     }
     for suffix, field_name in names.items():
         raw = source.get(f"DISCOVERY_{suffix}")

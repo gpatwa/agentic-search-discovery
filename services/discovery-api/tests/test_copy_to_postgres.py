@@ -83,6 +83,12 @@ def source(tmp_path: Path) -> Source:
     rebuilds.finish(job.job_id, ok=True, documents=5, reused_vectors=True)
     rebuilds.create(aid, "fast", "owner-1")
     assert rebuilds.acquire(other, "holder-1", "write", 3600.0)
+
+    # Scheduled job runs (app/jobs) are copied like any table: the last run's counts and when the job is next due.
+    runs = storage.job_runs()
+    assert runs.claim("suggestion-mining", aid, "holder-2", 300.0, trigger="schedule")
+    assert runs.finish("suggestion-mining", aid, "holder-2", ok=True, next_due_in=86400.0, output_count=1,
+                       result={"stored": 1})
     storage.close()
 
     connection = sqlite3.connect(path)

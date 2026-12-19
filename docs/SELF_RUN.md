@@ -59,6 +59,7 @@ sign-up mode built in).
 | `DISCOVERY_FREE_MAX_PRODUCTS` | `0` | Most products a free-plan account may hold; `0` is no limit |
 | `DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH` | `0` | Most searches a free-plan account may run per calendar month (UTC); `0` is no limit |
 | `DISCOVERY_MCP_ENABLED` | `false` | `true` turns on the MCP tools for your own AI agent at `http://127.0.0.1:8110/api/discovery/v1/mcp` (see [CATALOG_API.md](CATALOG_API.md#mcp-tools)). Agents authenticate with the account's secret key |
+| `DISCOVERY_SUGGESTION_MINING_SECONDS` | `86400` | How often the API mines each account's query completions from its own searches, in the background (see [CATALOG_API.md](CATALOG_API.md#autocomplete-and-query-suggestions)); `0` turns the schedule off (the console's "Refresh now" still works). No command or cron is needed |
 | `SEARCH_MODE` | `hybrid` | `hybrid`: keyword plus vector search, with the embedder container. `keyword`: no model and no embedder, lexical search only |
 | `EMBEDDER_THREADS` | `2` | CPU threads the embedder uses (hybrid only) |
 | `KEYCLOAK_ADMIN_USER` | `admin` | Keycloak admin login |
