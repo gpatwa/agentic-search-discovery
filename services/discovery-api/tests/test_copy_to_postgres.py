@@ -72,6 +72,7 @@ def source(tmp_path: Path) -> Source:
     )
     merch.replace_suggestions(aid, [QuerySuggestion("sofa", 5, False)], datetime.now(timezone.utc))
     merch.add_suggestion_block(aid, SuggestionBlockBody(term="badword"))
+    merch.set_rewrite_suggestions(aid, True)
     usage = storage.usage()
     usage.record_search(aid)
     usage.record_events(aid, 4)

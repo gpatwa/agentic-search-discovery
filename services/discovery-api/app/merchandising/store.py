@@ -78,6 +78,11 @@ CREATE TABLE IF NOT EXISTS query_suggestions (
     mined_at TEXT NOT NULL,
     PRIMARY KEY (account_id, query)
 );
+CREATE TABLE IF NOT EXISTS merch_settings (
+    account_id TEXT PRIMARY KEY,
+    rewrite_suggestions INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS suggestion_blocks (
     block_id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL,
@@ -160,6 +165,12 @@ class MerchandisingStore(Protocol):
     def add_suggestion_block(self, account_id: str, body: SuggestionBlockBody) -> SuggestionBlock: ...
 
     def delete_suggestion_block(self, account_id: str, block_id: str) -> bool: ...
+
+    def rewrite_suggestions_enabled(self, account_id: str) -> bool: ...
+
+    def set_rewrite_suggestions(self, account_id: str, enabled: bool) -> None: ...
+
+    def rewrite_suggestion_accounts(self) -> list[str]: ...
 
     def config_versions(self, account_ids: Sequence[str]) -> dict[str, int]: ...
 
@@ -396,6 +407,28 @@ class SqlMerchandisingStore(SqlStore):
             if changed:
                 _bump(db, account_id)
         return changed > 0
+
+    # Settings (control plane only: no config version bump) ----------------------------------------------------
+
+    def rewrite_suggestions_enabled(self, account_id: str) -> bool:
+        """Whether the account opted in to model-proposed rewrites for its zero-result searches. Off by default."""
+        row = self._db.execute(
+            "SELECT rewrite_suggestions FROM merch_settings WHERE account_id = ?", (account_id,)
+        ).first
+        return bool(row and row[0])
+
+    def set_rewrite_suggestions(self, account_id: str, enabled: bool) -> None:
+        self._db.execute(
+            "INSERT INTO merch_settings (account_id, rewrite_suggestions, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (account_id) DO UPDATE SET rewrite_suggestions = excluded.rewrite_suggestions, "
+            "updated_at = excluded.updated_at",
+            (account_id, 1 if enabled else 0, _now()),
+        )
+
+    def rewrite_suggestion_accounts(self) -> list[str]:
+        return [row[0] for row in self._db.execute(
+            "SELECT account_id FROM merch_settings WHERE rewrite_suggestions = 1 ORDER BY account_id"
+        ).rows]
 
     # Versions and snapshots (the data plane) --------------------------------------------------------------------
 

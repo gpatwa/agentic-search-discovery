@@ -35,6 +35,7 @@ events_limit: str = "600/minute"
 public_key_limit: str = "600/minute"
 public_ip_limit: str = "60/minute"
 suggestion_refresh_limit: str = "10/hour"  # per account: "Refresh now" for query completions
+rewrite_run_limit: str = "4/hour"  # per account: "Run now" for model-proposed rewrites (each run may call a model)
 
 limiter = Limiter(key_func=get_remote_address, storage_uri="memory://", headers_enabled=False)
 
@@ -56,6 +57,10 @@ def configure(
 
 def reset() -> None:
     limiter.reset()
+
+
+def rewrite_run_limit_value() -> str:
+    return rewrite_run_limit
 
 
 def suggestion_refresh_limit_value() -> str:

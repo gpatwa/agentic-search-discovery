@@ -7,8 +7,8 @@ working while the control plane is down, as with Elastic Cloud Serverless and Am
 
 | Role | Routes (under `/api/discovery`) | Background work |
 |---|---|---|
-| `all` (default) | Every route | Rebuilds, stale-job sweep, suggestion mining |
-| `control` | Accounts and keys, sign-up, merchandising (rules, synonyms, rewrites, preview), product loads, vector profile and rebuilds, usage, analytics and the UBI export, MCP, and the demo routes | Rebuilds, stale-job sweep, suggestion mining |
+| `all` (default) | Every route | Rebuilds, stale-job sweep, suggestion mining, rewrite suggestions (when a provider is named) |
+| `control` | Accounts and keys, sign-up, merchandising (rules, synonyms, rewrites, preview), product loads, vector profile and rebuilds, usage, analytics and the UBI export, MCP, and the demo routes | Rebuilds, stale-job sweep, suggestion mining, rewrite suggestions (when a provider is named) |
 | `data` | `POST /v1/catalog/search` and `POST /v1/catalog/events` only | Config poller, query-log and event writer |
 
 Every role also serves `GET /health` (liveness) and `GET /ready` (readiness). A route outside the process's role

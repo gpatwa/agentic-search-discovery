@@ -95,6 +95,7 @@ and reports only the rejections it can decide at once. Bounds, readiness and the
 | `GET`/`POST /v1/merchandising/synonyms`, `GET`/`PUT`/`DELETE /v1/merchandising/synonyms/{synonym_id}` | Synonym sets |
 | `POST /v1/merchandising/preview` | The same search with and without merchandising; not logged |
 | `GET`/`POST /v1/merchandising/suggestion-blocks`, `DELETE /v1/merchandising/suggestion-blocks/{block_id}` | Terms no query completion may contain (see Autocomplete and query suggestions) |
+| `GET`/`PUT /v1/merchandising/rewrite-suggestions`, `POST /v1/merchandising/rewrite-suggestions/run` | The account's opt-in to model-proposed rewrites, their last run, and "Run now" (see Zero-result rewrites) |
 | `GET /v1/merchandising/suggestions/status`, `POST /v1/merchandising/suggestions/refresh` | When query completions were last mined, and "Refresh now" (see Autocomplete and query suggestions) |
 | `POST /v1/mcp` | MCP tools for a customer's own AI agent, when `DISCOVERY_MCP_ENABLED` is on (see MCP tools) |
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
@@ -569,7 +570,32 @@ Routes (`X-API-Key`):
   rewrite is kept, so the job does not suggest that query again.
 - `DELETE /v1/merchandising/rewrites/{id}`: 204, or 404.
 
-The suggestion job is a command, not a route; nothing over HTTP can start a model call. Run it from the service
+**Scheduled, behind two gates, both off by default.** The API can run the suggestion job itself, on the control
+plane, once a day per account (`DISCOVERY_REWRITE_SECONDS`, default 86400; `0` turns the schedule off):
+
+1. **The operator names a provider:** `DISCOVERY_REWRITE_PROVIDER` is `none` (the default: the job is not registered,
+   and nothing can start a model call), `azure_openai_chat` (uses the `DISCOVERY_INTENT_PROVIDER=azure_openai_chat`
+   settings), `claude_cli` (model `DISCOVERY_REWRITE_CLAUDE_MODEL`, default `haiku`), or `scripted` (fixed replies from
+   `DISCOVERY_REWRITE_SCRIPTED_TEXT`, comma-separated, and no model; the `local` and `test` environments only). The live
+   providers need `DISCOVERY_NO_MODEL=false`. The repository has no local chat model, so self-run has none to offer.
+2. **The merchant opts the account in** on the console's Proposals screen, which says plainly that the text of the
+   shop's zero-result searches is sent to the configured model. The setting is per account, stored with the
+   merchandising settings on the control plane; the data plane never reads it.
+
+Each run takes at most 50 zero-result queries and tries 3 candidates for each. It stops once 50 suggestions wait for
+review, so the queue cannot flood. A query that looks private (as for query completions: `@`, `http`, `www.`, long
+digit runs) is never sent. Every proposal is stored as `suggested` and changes nothing until a person approves it.
+The run uses the same lease and time budget as suggestion mining (15 minutes here), and stops early, as failed, when
+more than a tenth of its model calls or catalogue checks fail. A run that proposed nothing waits the full interval,
+since every check can call the model. Failures are logged by type only; query text and model replies are never logged.
+
+| Route | What it does |
+|---|---|
+| `GET /v1/merchandising/rewrite-suggestions` | `available` (a provider is configured), `provider`, `enabled` (the account's opt-in), `automatic`, `interval_seconds`, `state`, the last run's times, trigger and error type, `next_run_at`, `pending` and `max_pending` (suggestions waiting for review), and `counts` of the last run. Never query text |
+| `PUT /v1/merchandising/rewrite-suggestions` `{"enabled"}` | Opts in or out. 409 when turning it on without a provider. Turning it off stops runs; proposals already made stay for review |
+| `POST /v1/merchandising/rewrite-suggestions/run` | Runs now, in the background: 202 with the status. 409 unless opted in, 503 without a provider, 4 an hour per account (429). Starts nothing while a run holds the account |
+
+**The command.** Operators can still run it by hand. Run it from the service
 directory with the same environment as the API (`DISCOVERY_ACCOUNTS_DB` or `DISCOVERY_DATABASE_URL`, OpenSearch and embedding settings):
 
 ```bash
@@ -584,8 +610,8 @@ PYTHONPATH=. python3 -m app.merchandising.suggest --account-id ACCOUNT --provide
 `--days` (default 30) and `--limit` (default 50) pick the zero-result queries; `--max-per-query` (default 3) caps the
 candidates tried for each. Queries that already have a rewrite in any status, and queries that now find products, are
 skipped. A model failure for one query is counted and skipped without stopping the run, and the query text is not
-printed with it. The job prints a JSON report: `queries_seen`, `skipped_existing`, `skipped_now_found`,
-`provider_failures`, `candidates`, `suggested` and `search_failures`. `azure_openai_chat` uses the existing
+printed with it. The job prints a JSON report: `queries_seen`, `private_dropped`, `skipped_existing`, `skipped_now_found`,
+`provider_failures`, `candidates`, `suggested`, `search_failures` and `queue_full`. `azure_openai_chat` uses the existing
 `DISCOVERY_INTENT_PROVIDER=azure_openai_chat` settings.
 
 ## MCP tools

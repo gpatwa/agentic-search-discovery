@@ -6,7 +6,11 @@
 A model is used only here, never while serving a search. Each candidate is checked against the account's catalogue
 (it must find at least one product) and stored as ``suggested``; it affects search only after a person approves it
 through the merchandising API, and then only for searches that find nothing. Model failures are counted, and neither
-the query text nor the model's reply is printed with them.
+the query text nor the model's reply is printed with them. A query that looks private (``app.suggestions.privacy``:
+emails, long digit runs, web addresses) is never sent to the provider.
+
+The API can also run this job on its own, on the control plane, when the operator names a provider
+(``DISCOVERY_REWRITE_PROVIDER``) and the merchant turns it on for the account (``app/merchandising/rewrite_job.py``).
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from app.analytics import QueryLog, normalize_query
 from app.intelligence.intent import StructuredDiscoveryIntent
 from app.merchandising.models import RewriteBody
 from app.merchandising.store import DuplicateRewrite, LimitReached, MerchandisingStore
+from app.suggestions.privacy import looks_private
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +40,22 @@ _LIVE_PROVIDERS = ("claude_cli", "azure_openai_chat")
 @dataclass(frozen=True)
 class SuggestReport:
     queries_seen: int = 0
+    private_dropped: int = 0  # never sent to the provider
     skipped_existing: int = 0
     skipped_now_found: int = 0
     provider_failures: int = 0
     candidates: int = 0
     suggested: int = 0
     search_failures: int = 0  # a candidate or query whose catalogue check failed; it is skipped
+    queue_full: int = 0  # 1 when the run stopped because ``max_pending`` suggestions already wait for review
+
+
+class TooManyFailures(RuntimeError):
+    """With ``stop_on_failures``: the provider or the catalogue keeps failing, so the run stops (what it stored stays)."""
+
+
+def _too_many(failures: int, limit: int) -> bool:
+    return failures > max(2, limit // 10)
 
 
 def _candidates(intent: StructuredDiscoveryIntent, query: str, limit: int) -> list[str]:
@@ -68,14 +83,37 @@ def suggest_rewrites(
     max_per_query: int = 3,
     provider_label: str = "provider",
     now: datetime | None = None,
+    max_pending: int | None = None,
+    keep_alive: Callable[[], None] | None = None,
+    stop_on_failures: bool = False,
 ) -> SuggestReport:
-    """Ask ``provider`` for rewrites of the account's recent zero-result queries and store those that find products."""
+    """Ask ``provider`` for rewrites of the account's recent zero-result queries and store those that find products.
+
+    ``max_pending`` stops the run once that many suggestions wait for review; ``keep_alive`` is called before each
+    query (the scheduler renews its lease there); ``stop_on_failures`` raises ``TooManyFailures`` once more than a
+    tenth of ``limit`` (and more than two) provider calls or catalogue checks have failed."""
     since = (now or datetime.now(timezone.utc)) - timedelta(days=days)
-    known = {rewrite.query for rewrite in store.list_rewrites(account.account_id)}  # any status: rejected stay rejected
+    existing = store.list_rewrites(account.account_id)
+    known = {rewrite.query for rewrite in existing}  # any status: rejected stay rejected
+    pending = sum(1 for rewrite in existing if rewrite.status == "suggested")
     counts = dict.fromkeys(SuggestReport.__dataclass_fields__, 0)
+
+    def failed(kind: str) -> None:
+        counts[kind] += 1
+        if stop_on_failures and _too_many(counts[kind], limit):
+            raise TooManyFailures(kind)
+
     for row in query_log.zero_result_queries(account.account_id, since, limit):
+        if keep_alive is not None:
+            keep_alive()
+        if max_pending is not None and pending >= max_pending:
+            counts["queue_full"] = 1
+            break
         counts["queries_seen"] += 1
         query = normalize_query(row.query)
+        if looks_private(query):
+            counts["private_dropped"] += 1
+            continue
         if query in known:
             counts["skipped_existing"] += 1
             continue
@@ -83,7 +121,7 @@ def suggest_rewrites(
             total, _ = search(query)
         except Exception as exc:  # noqa: BLE001 - one bad query must not stop the batch
             logger.warning("catalogue check failed: %s", type(exc).__name__)
-            counts["search_failures"] += 1
+            failed("search_failures")
             continue
         if total > 0:
             counts["skipped_now_found"] += 1
@@ -92,7 +130,7 @@ def suggest_rewrites(
             intent = StructuredDiscoveryIntent.model_validate(provider.generate(query))  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001 - refusals, timeouts, misses and bad output are all skipped
             logger.warning("provider gave no usable suggestion: %s", type(exc).__name__)
-            counts["provider_failures"] += 1
+            failed("provider_failures")
             continue
         for text in _candidates(intent, query, max_per_query):
             counts["candidates"] += 1
@@ -112,9 +150,12 @@ def suggest_rewrites(
                 continue  # not a valid rewrite, or already stored
             except Exception as exc:  # noqa: BLE001
                 logger.warning("catalogue check failed: %s", type(exc).__name__)
-                counts["search_failures"] += 1
+                failed("search_failures")
                 continue
             counts["suggested"] += 1
+            pending += 1
+            if max_pending is not None and pending >= max_pending:
+                break
     return SuggestReport(**counts)
 
 

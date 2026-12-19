@@ -31,6 +31,8 @@ from app.merchandising import (
     SynonymBody,
     SynonymSet,
 )
+from app.merchandising.rewrite_job import JOB_NAME as REWRITE_JOB
+from app.merchandising.rewrite_job import MAX_PENDING as REWRITE_MAX_PENDING
 from app.routes import catalog
 from app.routes.catalog import _account_limit_key, require_account
 from app.routes.products import ProductSearchRequest, ProductSearchResponse
@@ -332,3 +334,87 @@ def refresh_suggestions(request: Request, account: Account = Depends(require_acc
         )
     scheduler.request_now(MINING_JOB, account.account_id)
     return _suggestion_status(account.account_id)
+
+
+# Model-proposed rewrites for zero-result searches: the account's opt-in, last run and "Run now" -----------------
+
+
+class RewriteSuggestionStatus(_Model):
+    available: bool  # the operator configured a provider (DISCOVERY_REWRITE_PROVIDER)
+    provider: Literal["azure_openai_chat", "claude_cli", "scripted"] | None
+    enabled: bool  # this account opted in (off by default)
+    automatic: bool
+    interval_seconds: int
+    state: Literal["never", "running", "succeeded", "failed", "interrupted"]
+    last_run_started_at: datetime | None
+    last_run_finished_at: datetime | None
+    last_run_trigger: Literal["schedule", "manual"] | None
+    next_run_at: datetime | None
+    last_error: str | None
+    pending: int  # suggested rewrites waiting for review
+    max_pending: int
+    counts: dict[str, int] | None  # the last successful run's report (counts only)
+
+
+class RewriteSuggestionSetting(_Model):
+    enabled: bool
+
+
+def _rewrite_status(account_id: str) -> RewriteSuggestionStatus:
+    store = _store()
+    job = scheduler.jobs.get(REWRITE_JOB) if scheduler is not None else None
+    interval = int(job.interval_seconds) if job is not None else 0
+    run = job_runs.get(REWRITE_JOB, account_id) if job_runs is not None else None
+    state: str = "never"
+    if run is not None:
+        state = run.status
+        if run.status == "running" and job_runs is not None and not run.live(job_runs.now()):
+            state = "interrupted"
+    enabled = store.rewrite_suggestions_enabled(account_id)
+    return RewriteSuggestionStatus(
+        available=job is not None, provider=rewrite_provider if job is not None else None,  # type: ignore[arg-type]
+        enabled=enabled, automatic=job is not None and interval > 0 and enabled, interval_seconds=interval,
+        state=state,  # type: ignore[arg-type]
+        last_run_started_at=_at(run.started_at) if run else None,
+        last_run_finished_at=_at(run.finished_at) if run else None,
+        last_run_trigger=run.trigger if run and run.trigger in ("schedule", "manual") else None,  # type: ignore[arg-type]
+        next_run_at=_at(run.next_due_at) if run and enabled and interval > 0 and run.next_due_at > 0 else None,
+        last_error=run.error if run and run.status == "failed" else None,
+        pending=len(store.list_rewrites(account_id, "suggested")), max_pending=REWRITE_MAX_PENDING,
+        counts=dict(run.result) if run and run.result else None,
+    )
+
+
+rewrite_provider: str | None = None  # set by create_app: the kind named in DISCOVERY_REWRITE_PROVIDER, or None
+
+
+@router.get("/v1/merchandising/rewrite-suggestions", response_model=RewriteSuggestionStatus)
+def rewrite_suggestion_status(account: Account = Depends(require_account)) -> RewriteSuggestionStatus:
+    """Whether model-proposed rewrites are available here and on for the account, and how the last run went.
+    Counts only: never query text or model replies."""
+    return _rewrite_status(account.account_id)
+
+
+@router.put("/v1/merchandising/rewrite-suggestions", response_model=RewriteSuggestionStatus)
+def set_rewrite_suggestions(
+    body: RewriteSuggestionSetting, account: Account = Depends(require_account)
+) -> RewriteSuggestionStatus:
+    """Opt the account in or out. When on, the text of its zero-result searches (minus any that look private) is sent
+    to the provider the operator configured; proposals wait for approval. Turning it off stops runs from the next
+    tick; proposals already made stay for review."""
+    if body.enabled and (scheduler is None or REWRITE_JOB not in scheduler.jobs):
+        raise HTTPException(status_code=409, detail="No model provider is configured on this server.")
+    _store().set_rewrite_suggestions(account.account_id, body.enabled)
+    return _rewrite_status(account.account_id)
+
+
+@router.post("/v1/merchandising/rewrite-suggestions/run", response_model=RewriteSuggestionStatus, status_code=202)
+@rate_limit.limit(rate_limit.rewrite_run_limit_value, key_func=_account_limit_key)
+def run_rewrite_suggestions(request: Request, account: Account = Depends(require_account)) -> RewriteSuggestionStatus:
+    """Propose rewrites for the account now, in the background. Does nothing new while a run holds the account."""
+    if scheduler is None or REWRITE_JOB not in scheduler.jobs:
+        raise HTTPException(status_code=503, detail="No model provider is configured on this server.")
+    if not _store().rewrite_suggestions_enabled(account.account_id):
+        raise HTTPException(status_code=409, detail="Turn on rewrite suggestions for this account first.")
+    scheduler.request_now(REWRITE_JOB, account.account_id)
+    return _rewrite_status(account.account_id)
