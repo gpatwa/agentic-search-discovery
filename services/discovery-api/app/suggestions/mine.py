@@ -6,8 +6,13 @@
 No model runs here or while serving. A query becomes a completion only if it was searched at least ``--min-searches``
 times on at least ``--min-days`` distinct UTC days in the last ``--days`` days, found products as typed (first page, no
 approved rewrite), does not look private (``app.suggestions.privacy``), and still finds a product now, with the
-account's enabled synonyms and rules but without approved rewrites. Each run replaces the account's whole set, so
-stale completions go away. Only counts are printed; query text never is.
+account's enabled synonyms and rules but without approved rewrites. When more than a tenth of the checks (and more than
+two) fail, the run stops and writes nothing, so a cluster outage never empties an account's set. Each run replaces the account's whole set, so
+stale completions go away (a run that finds nothing for an account that has nothing writes nothing). Only counts are
+printed; query text never is.
+
+The API also runs this job on its own, on the control plane, for every account with searches (``app/suggestions/job.py``
+and ``app/jobs``): this command is for operators who want a run now, or who run the API with the schedule off.
 """
 
 from __future__ import annotations
@@ -34,6 +39,14 @@ logger = logging.getLogger(__name__)
 Verify = Callable[[str], tuple[int, int]]
 
 
+class CatalogueUnavailable(RuntimeError):
+    """Too many checks failed: the run stops and writes nothing, so the account keeps its last set."""
+
+
+def _too_many_failures(failures: int, candidates: int) -> bool:
+    return failures > max(2, candidates // 10)
+
+
 @dataclass(frozen=True)
 class MineReport:
     candidates: int = 0
@@ -55,14 +68,19 @@ def mine_suggestions(
     min_days: int = 2,
     limit: int = MAX_SUGGESTIONS,
     now: datetime | None = None,
+    keep_alive: Callable[[], None] | None = None,
 ) -> MineReport:
-    """Replace the account's stored completions with the verified popular queries of the last ``days`` days."""
+    """Replace the account's stored completions with the verified popular queries of the last ``days`` days.
+    ``keep_alive`` is called before each check (the scheduler renews its lease there, and it may raise to stop the run
+    before anything is written)."""
     moment = now or datetime.now(timezone.utc)
     rows = query_log.popular_queries(account.account_id, moment - timedelta(days=days), min_searches, min_days, limit)
     counts = {"candidates": len(rows), "private_dropped": 0, "blocked": 0, "zero_now": 0, "search_failures": 0}
     terms = [block.term for block in store.list_suggestion_blocks(account.account_id)]
     kept: list[QuerySuggestion] = []
     for text, searches in rows:
+        if keep_alive is not None:
+            keep_alive()
         if looks_private(text):
             counts["private_dropped"] += 1
             continue
@@ -74,13 +92,40 @@ def mine_suggestions(
         except Exception as exc:  # noqa: BLE001 - one bad query must not stop the run; never log its text
             logger.warning("completion check failed: %s", type(exc).__name__)
             counts["search_failures"] += 1
+            if _too_many_failures(counts["search_failures"], counts["candidates"]):
+                raise CatalogueUnavailable("too many completion checks failed; the last set is kept") from None
             continue
         if with_merch <= 0:
             counts["zero_now"] += 1
             continue
         kept.append(QuerySuggestion(text=text, searches=searches, via_synonyms=without_merch == 0))
-    stored = store.replace_suggestions(account.account_id, kept, moment)  # always: an empty set clears stale ones
+    if keep_alive is not None:
+        keep_alive()
+    if not kept and not store.list_suggestions(account.account_id)[0]:
+        return MineReport(stored=0, **counts)  # nothing before, nothing now: no write, so no config reload either
+    stored = store.replace_suggestions(account.account_id, kept, moment)  # an empty set clears stale ones
     return MineReport(stored=stored, **counts)
+
+
+def catalogue_verify(account: Account, *, opensearch: object | None = None) -> Verify:
+    """The check a completion must pass, as search runs it: (matches with the account's synonyms and rules and no
+    approved rewrite, matches without merchandising). Raises when the catalogue search fails."""
+    from app.routes import catalog  # noqa: PLC0415
+    from app.routes.products import ProductSearchRequest  # noqa: PLC0415
+
+    def verify(text: str) -> tuple[int, int]:
+        request = ProductSearchRequest(query=text, page_size=1)
+        with_merch = catalog.run_search(account, request, merchandise=True, rewrite=False, opensearch=opensearch)  # type: ignore[arg-type]
+        if with_merch.error is not None:
+            raise RuntimeError("catalogue search failed")
+        if with_merch.total_matches == 0:
+            return 0, 0
+        plain = catalog.run_search(account, request, merchandise=False, opensearch=opensearch)  # type: ignore[arg-type]
+        if plain.error is not None:
+            raise RuntimeError("catalogue search failed")
+        return with_merch.total_matches, plain.total_matches
+
+    return verify
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -131,7 +176,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from app.config import settings_from_env  # noqa: PLC0415
     from app.routes import catalog  # noqa: PLC0415
-    from app.routes.products import ProductSearchRequest  # noqa: PLC0415
     from app.storage.stores import open_storage  # noqa: PLC0415
 
     settings = settings_from_env()
@@ -157,23 +201,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps({"account_id": account_id, "error": "no account with that ID"}))
             status = 2
             continue
-
-        def verify(text: str, account: Account = account) -> tuple[int, int]:
-            request = ProductSearchRequest(query=text, page_size=1)
-            with_merch = catalog.run_search(account, request, merchandise=True, rewrite=False)
-            if with_merch.error is not None:
-                raise RuntimeError("catalogue search failed")
-            if with_merch.total_matches == 0:
-                return 0, 0
-            plain = catalog.run_search(account, request, merchandise=False)
-            if plain.error is not None:
-                raise RuntimeError("catalogue search failed")
-            return with_merch.total_matches, plain.total_matches
-
-        report = mine_suggestions(
-            account=account, query_log=query_log, store=store, verify=verify, days=args.days,
-            min_searches=args.min_searches, min_days=args.min_days, limit=args.limit,
-        )
+        try:
+            report = mine_suggestions(
+                account=account, query_log=query_log, store=store, verify=catalogue_verify(account), days=args.days,
+                min_searches=args.min_searches, min_days=args.min_days, limit=args.limit,
+            )
+        except CatalogueUnavailable as exc:
+            print(json.dumps({"account_id": account_id, "error": str(exc)}))
+            status = 1
+            continue
         print(json.dumps({"account_id": account_id, **asdict(report)}, sort_keys=True))
     return status
 

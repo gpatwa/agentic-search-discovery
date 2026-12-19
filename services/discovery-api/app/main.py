@@ -27,6 +27,7 @@ from app.intelligence.adapter import GuardedIntentGenerator
 from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.precompute import PrecomputedQueryUnderstanding, SnapshotError, load_snapshot
 from app.intelligence.telemetry import InstrumentedIntentProvider
+from app.jobs import JobScheduler
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.retriever import OpenSearchRetriever
 from app.opensearch.service import OpenSearchSearchService
@@ -35,7 +36,8 @@ from app.routes import catalog, home, interactions, mcp, merchandising, products
 from app.routes.rebuild_runner import RebuildRunner
 from app.security import TokenVerifier, public_keys, rate_limit
 from app.security.signup_identity import SignupIdentityVerifier
-from app.storage.stores import open_storage
+from app.storage.stores import Storage, open_storage
+from app.suggestions.job import mining_job
 
 API_PREFIX = "/api/discovery"
 # Every router mounted under API_PREFIX (public_keys.install and the route-guard test read this list).
@@ -45,6 +47,34 @@ API_ROUTERS = (
 
 
 logger = logging.getLogger(__name__)
+
+MINER_TIMEOUT_SECONDS = 3.0  # the background miner's own OpenSearch timeout: it gives up sooner than a shop search
+
+
+def build_scheduler(settings, storage: Storage | None) -> JobScheduler | None:  # type: ignore[no-untyped-def]
+    """The background job scheduler, on the control plane only (``all`` or ``control``, never ``data``), and only where
+    suggestion mining can run: an accounts database, the OpenSearch backend and the query log. It schedules nothing
+    but suggestion mining (the zero-result rewrite job, ``app.merchandising.suggest``, stays an operator command)."""
+    if (
+        storage is None or settings.role == "data" or settings.search_backend != "opensearch"
+        or catalog.query_log is None or catalog.store is None or catalog.merchandising is None
+    ):
+        return None
+    runs = storage.job_runs()
+    miner_client = OpenSearchClient(
+        settings.opensearch_url or "",
+        username=settings.opensearch_username,
+        password=settings.opensearch_password,
+        verify_tls=settings.opensearch_verify_tls,
+        timeout=min(settings.request_timeout_seconds, MINER_TIMEOUT_SECONDS),
+    )
+    job = mining_job(
+        accounts=catalog.store, query_log=catalog.query_log, merchandising=catalog.merchandising, runs=runs,
+        interval_seconds=settings.suggestion_mining_seconds, opensearch=miner_client,
+    )
+    return JobScheduler(
+        runs, [job], tick_seconds=settings.job_tick_seconds, accounts_per_tick=settings.job_accounts_per_tick,
+    )
 
 
 def build_intent_observer(snapshot_path: str | None) -> InstrumentedIntentProvider | None:
@@ -157,6 +187,9 @@ def create_app() -> FastAPI:
     catalog.free_max_products = settings.free_max_products
     catalog.free_max_searches_per_month = settings.free_max_searches_per_month
     catalog.suggestion_max_age_days = settings.query_log_retention_days
+    scheduler = build_scheduler(settings, storage)
+    merchandising.scheduler = scheduler
+    merchandising.job_runs = storage.job_runs() if storage else None
     if storage:  # after every store has created its tables
         storage.guard()
     poller: Poller | None = None
@@ -192,7 +225,11 @@ def create_app() -> FastAPI:
             poller.start()
         if writer is not None:
             writer.start()
+        if scheduler is not None:
+            scheduler.start()  # its first tick comes a tick after start-up
         yield
+        if scheduler is not None:
+            scheduler.stop()  # a run in progress is not waited for: its lease expires and another host takes over
         if writer is not None:
             writer.close(timeout=5.0)  # drains before the poller stops and before storage closes at exit
         if poller is not None:

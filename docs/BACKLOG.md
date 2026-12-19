@@ -32,16 +32,17 @@ remove it when the pull request that delivers it merges.
   load. Changing it (text to number, say) needs a rebuild that rewrites the stored values; there is no route for that.
 - **Zero-result rewrites, follow-ups:** the offline suggestion job, review routes and the once-only fallback exist (see
   CATALOG_API.md). Left: measure the rescued share on real traffic (`rescued_searches` against zero-result searches)
-  and whether rescued searches get clicks; scheduled suggestion runs per account; a UI for review. Blanket expansion
+  and whether rescued searches get clicks; scheduled suggestion runs per account (the job scheduler in `app/jobs` can
+  run it, but the job can use a model, so scheduling it needs the owner's decision); a UI for review. Blanket expansion
   stays off (it lowered hybrid nDCG@10 by 0.046 on WANDS).
 - **Autocomplete, follow-ups:** suggest exists (see CATALOG_API.md, Autocomplete and query suggestions). Left: a
-  `search_as_you_type` or edge n-gram field for very large catalogues (needs a rebuild); scheduled mining per account
-  (today an operator runs `app.suggestions.mine`); typo tolerance in prefixes; logging which suggestion a shopper
+  `search_as_you_type` or edge n-gram field for very large catalogues (needs a rebuild); typo tolerance in prefixes; logging which suggestion a shopper
   picked (UBI events need a product from a search's results, so a suggestion pick does not fit them today); a
   separate per-IP limit for suggest if the shared public-key limits prove tight; owner sign-off on the mining
   thresholds (5 searches on 2 days) and on suggest not being metered. The thresholds count searches, not people (no
   end-user identity), so one person can still make a completion; the merchant's block list is the control today.
-  Left: block-list screens in the admin console; a review step so new completions wait for a person, as rewrites do;
+  Mining now runs on its own on the control plane (`app/jobs`), with status, "Refresh now" and block-list screens in
+  the console. Left: a review step so new completions wait for a person, as rewrites do;
   a shared list of offensive words applied by default.
 - **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters.
   The filters themselves exist now (`filters` on search); what is left is the model step that proposes them from the

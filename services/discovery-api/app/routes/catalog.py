@@ -773,28 +773,34 @@ def search_catalog(
 
 
 def run_search(
-    account: Account, request: ProductSearchRequest, *, merchandise: bool = True, rewrite: bool = True
+    account: Account, request: ProductSearchRequest, *, merchandise: bool = True, rewrite: bool = True,
+    opensearch: OpenSearchClient | None = None,
 ) -> ProductSearchResponse:
     """Search the account's catalogue, with its synonyms and rules unless ``merchandise`` is False, and without
-    approved rewrites when ``rewrite`` is False (query completions are checked that way).
+    approved rewrites when ``rewrite`` is False (query completions are checked that way). ``opensearch`` replaces the
+    shared client (the background suggestion miner uses its own, with a shorter timeout).
 
     When the query finds nothing and the account has an approved rewrite for it, the rewrite is searched instead
     (same filters, locale and paging), once. No model runs here: rewrites are proposed offline and approved by a person.
     """
-    response = _search_once(account, request, merchandise=merchandise)
+    response = _search_once(account, request, merchandise=merchandise, opensearch=opensearch)
     if not (merchandise and rewrite) or merchandising is None or response.error is not None or response.total_matches != 0:
         return response
     approved = merchandising.approved_rewrite(account.account_id, request.query)
     if approved is None:
         return response
-    rescued = _search_once(account, request.model_copy(update={"query": approved.rewrite}), merchandise=True)
+    rescued = _search_once(
+        account, request.model_copy(update={"query": approved.rewrite}), merchandise=True, opensearch=opensearch
+    )
     if rescued.error is not None or rescued.total_matches == 0:
         return response
     return rescued.model_copy(update={"rewritten_query": approved.rewrite})
 
 
-def _search_once(account: Account, request: ProductSearchRequest, *, merchandise: bool) -> ProductSearchResponse:
-    opensearch = _client()
+def _search_once(
+    account: Account, request: ProductSearchRequest, *, merchandise: bool, opensearch: OpenSearchClient | None = None
+) -> ProductSearchResponse:
+    opensearch = opensearch or _client()
     try:
         if not opensearch.index_exists(account.product_index):
             return ProductSearchResponse(page=request.page, page_size=request.page_size)

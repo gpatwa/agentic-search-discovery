@@ -12,6 +12,7 @@ import { RulesPage } from './rules/RulesPage';
 import { RuleEditorPage } from './rules/RuleEditorPage';
 import { PreviewPage } from './rules/PreviewPage';
 import { SynonymsPage } from './synonyms/SynonymsPage';
+import { SuggestionsPage } from './suggestions/SuggestionsPage';
 import { AnalyticsPage } from './analytics/AnalyticsPage';
 import { KeysPage } from './keys/KeysPage';
 import { ProposalsPage } from './proposals/ProposalsPage';
@@ -89,6 +90,7 @@ export default function AdminConsole(props: Props) {
         <Route path="rules/preview" element={<PreviewPage />} />
         <Route path="rules/:ruleId" element={<RuleEditorPage />} />
         <Route path="synonyms" element={<SynonymsPage />} />
+        <Route path="suggestions" element={<SuggestionsPage />} />
         <Route path="analytics" element={<AnalyticsPage />} />
         <Route path="keys" element={<KeysPage />} />
         <Route path="*" element={<Navigate to="/admin/rules" replace />} />

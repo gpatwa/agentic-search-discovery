@@ -1,7 +1,7 @@
 import { AdminApiError, messageFor, NETWORK_STATUS, parseRetryAfter } from './errors';
 import type {
   Account, CreatedKey, CreateKeyRequest, EngagementList, KeyInfo, PreviewResponse, ProductSearchRequest, QueryList,
-  QueryRewrite, RewriteBody, RewriteStatus, Rule, RuleBody, Summary, SynonymBody, SynonymSet, Usage,
+  QueryRewrite, RewriteBody, RewriteStatus, Rule, RuleBody, SuggestionBlock, SuggestionStatus, Summary, SynonymBody, SynonymSet, Usage,
 } from './types';
 
 export type AdminClientOptions = {
@@ -37,6 +37,11 @@ export type AdminClient = {
   approveRewrite(rewriteId: string): Promise<QueryRewrite>;
   rejectRewrite(rewriteId: string): Promise<QueryRewrite>;
   deleteRewrite(rewriteId: string): Promise<void>;
+  suggestionStatus(): Promise<SuggestionStatus>;
+  refreshSuggestions(): Promise<SuggestionStatus>;
+  listSuggestionBlocks(): Promise<SuggestionBlock[]>;
+  addSuggestionBlock(term: string): Promise<SuggestionBlock>;
+  deleteSuggestionBlock(blockId: string): Promise<void>;
   summary(days: number): Promise<Summary>;
   topQueries(range: AnalyticsRange): Promise<QueryList>;
   zeroResultQueries(range: AnalyticsRange): Promise<QueryList>;
@@ -109,6 +114,11 @@ export function createAdminClient(options: AdminClientOptions): AdminClient {
     approveRewrite: (id) => post<QueryRewrite>(`/v1/merchandising/rewrites/${seg(id)}/approve`),
     rejectRewrite: (id) => post<QueryRewrite>(`/v1/merchandising/rewrites/${seg(id)}/reject`),
     deleteRewrite: (id) => request<void>('DELETE', `/v1/merchandising/rewrites/${seg(id)}`),
+    suggestionStatus: () => get<SuggestionStatus>('/v1/merchandising/suggestions/status'),
+    refreshSuggestions: () => post<SuggestionStatus>('/v1/merchandising/suggestions/refresh'),
+    listSuggestionBlocks: async () => (await get<{ blocks: SuggestionBlock[] }>('/v1/merchandising/suggestion-blocks')).blocks,
+    addSuggestionBlock: (term) => post<SuggestionBlock>('/v1/merchandising/suggestion-blocks', { term }),
+    deleteSuggestionBlock: (id) => request<void>('DELETE', `/v1/merchandising/suggestion-blocks/${seg(id)}`),
     summary: (days) => get<Summary>(`/v1/analytics/summary?days=${days}`),
     topQueries: (range) => get<QueryList>(`/v1/analytics/top-queries?${rangeQuery(range)}`),
     zeroResultQueries: (range) => get<QueryList>(`/v1/analytics/zero-result-queries?${rangeQuery(range)}`),

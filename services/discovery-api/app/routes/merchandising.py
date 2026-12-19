@@ -8,12 +8,14 @@ and used in search only after a person approves them here.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from app.accounts import Account
+from app.jobs import JobRunStore, JobScheduler
 from app.merchandising import (
     DuplicateBlock,
     DuplicateRewrite,
@@ -30,10 +32,17 @@ from app.merchandising import (
     SynonymSet,
 )
 from app.routes import catalog
-from app.routes.catalog import require_account
+from app.routes.catalog import _account_limit_key, require_account
 from app.routes.products import ProductSearchRequest, ProductSearchResponse
+from app.security import rate_limit
+from app.suggestions.job import JOB_NAME as MINING_JOB
 
 router = APIRouter(tags=["merchandising"])
+
+# Set by create_app on the control plane: the background job scheduler (None where mining cannot run: no OpenSearch
+# backend, no query log, or the data plane) and the store of its runs.
+scheduler: JobScheduler | None = None
+job_runs: JobRunStore | None = None
 
 
 class _Model(BaseModel):
@@ -242,3 +251,84 @@ def delete_suggestion_block(block_id: str, account: Account = Depends(require_ac
     if not _store().delete_suggestion_block(account.account_id, block_id):
         raise _not_found("blocked term")
     return Response(status_code=204)
+
+
+# Mined query completions: when they were last mined, and "Refresh now" -------------------------------------------
+
+
+class MiningCounts(_Model):
+    """What the last successful run did, in counts. Never query text."""
+
+    candidates: int
+    private_dropped: int
+    blocked: int
+    zero_now: int
+    search_failures: int
+    stored: int
+
+
+class SuggestionStatus(_Model):
+    state: Literal["never", "running", "succeeded", "failed", "interrupted"]
+    available: bool  # this deployment can mine (OpenSearch backend and the query log on)
+    automatic: bool  # and does so on a schedule
+    interval_seconds: int  # how often each account is mined; 0 when the schedule is off
+    completions: int  # stored now (the block list is applied when serving, so some may be hidden)
+    last_mined_at: datetime | None
+    last_run_started_at: datetime | None
+    last_run_finished_at: datetime | None
+    last_run_trigger: Literal["schedule", "manual"] | None
+    next_run_at: datetime | None
+    last_error: str | None  # the failure's type, for example CatalogueUnavailable
+    counts: MiningCounts | None
+
+
+def _at(value: float | None) -> datetime | None:
+    return None if value is None else datetime.fromtimestamp(value, tz=timezone.utc)
+
+
+def _suggestion_status(account_id: str) -> SuggestionStatus:
+    stored, mined_at = _store().list_suggestions(account_id)
+    job = scheduler.jobs.get(MINING_JOB) if scheduler is not None else None
+    interval = int(job.interval_seconds) if job is not None else 0
+    run = job_runs.get(MINING_JOB, account_id) if job_runs is not None else None
+    if run is None:
+        state: str = "succeeded" if mined_at is not None else "never"  # mined by the operator command
+        return SuggestionStatus(
+            state=state, available=job is not None, automatic=interval > 0, interval_seconds=interval,  # type: ignore[arg-type]
+            completions=len(stored), last_mined_at=mined_at, last_run_started_at=None, last_run_finished_at=None,
+            last_run_trigger=None, next_run_at=None, last_error=None, counts=None,
+        )
+    assert job_runs is not None
+    state = run.status
+    if run.status == "running" and not run.live(job_runs.now()):
+        state = "interrupted"  # its process stopped; the next tick takes the account over
+    last = _at(run.last_success_at)
+    return SuggestionStatus(
+        state=state, available=job is not None, automatic=interval > 0, interval_seconds=interval,  # type: ignore[arg-type]
+        completions=len(stored), last_mined_at=max(filter(None, (last, mined_at)), default=None),
+        last_run_started_at=_at(run.started_at), last_run_finished_at=_at(run.finished_at),
+        last_run_trigger=run.trigger if run.trigger in ("schedule", "manual") else None,  # type: ignore[arg-type]
+        next_run_at=_at(run.next_due_at) if interval > 0 and run.next_due_at > 0 else None,
+        last_error=run.error if run.status == "failed" else None,
+        counts=MiningCounts.model_validate(run.result) if run.result else None,
+    )
+
+
+@router.get("/v1/merchandising/suggestions/status", response_model=SuggestionStatus)
+def suggestion_status(account: Account = Depends(require_account)) -> SuggestionStatus:
+    """When the account's query completions were last mined, how many there are and how the last run went. Counts
+    only: never query text."""
+    return _suggestion_status(account.account_id)
+
+
+@router.post("/v1/merchandising/suggestions/refresh", response_model=SuggestionStatus, status_code=202)
+@rate_limit.limit(rate_limit.suggestion_refresh_limit_value, key_func=_account_limit_key)
+def refresh_suggestions(request: Request, account: Account = Depends(require_account)) -> SuggestionStatus:
+    """Mine the account's query completions now, in the background, with the same thresholds and privacy filter as
+    the schedule. While a run is in progress (here or on another host) this starts nothing and reports that run."""
+    if scheduler is None or MINING_JOB not in scheduler.jobs:
+        raise HTTPException(
+            status_code=503, detail="Suggestion mining needs the OpenSearch backend and the query log on this server."
+        )
+    scheduler.request_now(MINING_JOB, account.account_id)
+    return _suggestion_status(account.account_id)

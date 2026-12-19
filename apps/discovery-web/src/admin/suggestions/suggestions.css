@@ -1,0 +1,6 @@
+.admin-status-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0 0 14px; font-size: 14px; }
+.admin-status-list dt { color: #c5d2ca; font-weight: 600; }
+.admin-status-list dd { margin: 0; }
+.admin-status-note { margin: 0 0 14px; font-size: 14px; }
+.admin-inline-form { display: flex; gap: 10px; align-items: flex-end; }
+.admin-inline-form .admin-field { flex: 1; margin-bottom: 0; }

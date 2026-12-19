@@ -114,3 +114,22 @@ export type QueryCount = { query: string; searches: number; zero_result_searches
 export type QueryList = { days: number; queries: QueryCount[] };
 export type EngagementCount = { query: string; searches: number; clicked_searches: number; click_through_rate: number };
 export type EngagementList = { days: number; min_searches: number; queries: EngagementCount[] };
+
+export type MiningCounts = {
+  candidates: number; private_dropped: number; blocked: number; zero_now: number; search_failures: number; stored: number;
+};
+export type SuggestionStatus = {
+  state: 'never' | 'running' | 'succeeded' | 'failed' | 'interrupted';
+  available: boolean;
+  automatic: boolean;
+  interval_seconds: number;
+  completions: number;
+  last_mined_at: string | null;
+  last_run_started_at: string | null;
+  last_run_finished_at: string | null;
+  last_run_trigger: 'schedule' | 'manual' | null;
+  next_run_at: string | null;
+  last_error: string | null;
+  counts: MiningCounts | null;
+};
+export type SuggestionBlock = { block_id: string; term: string; created_at: string };

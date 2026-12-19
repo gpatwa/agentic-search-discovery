@@ -15,6 +15,7 @@ from app.accounts.store import AccountStore, SqlAccountStore, SqliteAccountStore
 from app.accounts.usage import SqliteUsageStore, SqlUsageStore, UsageStore, utc_now
 from app.analytics.query_log import DEFAULT_RETENTION_DAYS, QueryLog, SqliteQueryLog, SqlQueryLog
 from app.config import DiscoverySettings
+from app.jobs.runs import JobRunStore, SqliteJobRunStore, SqlJobRunStore
 from app.merchandising.store import MerchandisingStore, SqliteMerchandisingStore, SqlMerchandisingStore
 from app.storage.database import SqlStore
 from app.storage.sqlite import SqliteDatabase
@@ -32,6 +33,10 @@ class Storage(Protocol):
     def merchandising(self) -> MerchandisingStore: ...
 
     def query_log(self, *, retention_days: int = DEFAULT_RETENTION_DAYS) -> QueryLog: ...
+
+    def job_runs(self, *, clock: Callable[[], float] | None = None) -> JobRunStore:
+        """The scheduled jobs' runs and leases (``app/jobs``). ``clock`` is for tests, as for ``rebuilds``."""
+        ...
 
     def guard(self) -> list[str]:
         """Drop inserts for accounts that no longer exist (``accounts.deletion``). Call once every store is open."""
@@ -67,6 +72,9 @@ class SqliteStorage:
 
     def query_log(self, *, retention_days: int = DEFAULT_RETENTION_DAYS) -> SqliteQueryLog:
         return self._track(SqliteQueryLog(self._path, retention_days=retention_days))
+
+    def job_runs(self, *, clock: Callable[[], float] | None = None) -> SqliteJobRunStore:
+        return self._track(SqliteJobRunStore(self._path, clock=clock or time.time))
 
     def guard(self) -> list[str]:
         db = SqliteDatabase(self._path)
@@ -114,6 +122,9 @@ class PostgresStorage:
 
     def query_log(self, *, retention_days: int = DEFAULT_RETENTION_DAYS) -> SqlQueryLog:
         return SqlQueryLog(self.db, retention_days=retention_days)
+
+    def job_runs(self, *, clock: Callable[[], float] | None = None) -> SqlJobRunStore:
+        return SqlJobRunStore(self.db, clock=clock)
 
     def guard(self) -> list[str]:
         return guard_account_tables(self.db)

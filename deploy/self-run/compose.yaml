@@ -46,6 +46,8 @@ services:
       DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH: "${DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH:-0}"
       # MCP tools for your own AI agent at /api/discovery/v1/mcp; off unless set to true in .env (docs/CATALOG_API.md).
       DISCOVERY_MCP_ENABLED: "${DISCOVERY_MCP_ENABLED:-false}"
+      # Query completions are mined in the background, once a day per account; 0 turns the schedule off (docs/SELF_RUN.md).
+      DISCOVERY_SUGGESTION_MINING_SECONDS: "${DISCOVERY_SUGGESTION_MINING_SECONDS:-86400}"
       DISCOVERY_EMBEDDING_PROVIDER: "${DISCOVERY_EMBEDDING_PROVIDER:-hashing}"
       DISCOVERY_NO_MODEL: "${DISCOVERY_NO_MODEL:-true}"
     volumes:

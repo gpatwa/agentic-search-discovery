@@ -95,6 +95,7 @@ and reports only the rejections it can decide at once. Bounds, readiness and the
 | `GET`/`POST /v1/merchandising/synonyms`, `GET`/`PUT`/`DELETE /v1/merchandising/synonyms/{synonym_id}` | Synonym sets |
 | `POST /v1/merchandising/preview` | The same search with and without merchandising; not logged |
 | `GET`/`POST /v1/merchandising/suggestion-blocks`, `DELETE /v1/merchandising/suggestion-blocks/{block_id}` | Terms no query completion may contain (see Autocomplete and query suggestions) |
+| `GET /v1/merchandising/suggestions/status`, `POST /v1/merchandising/suggestions/refresh` | When query completions were last mined, and "Refresh now" (see Autocomplete and query suggestions) |
 | `POST /v1/mcp` | MCP tools for a customer's own AI agent, when `DISCOVERY_MCP_ENABLED` is on (see MCP tools) |
 | `POST /v1/catalog/search` | Same request and response as `/v1/products/search`, over the account's own products; hybrid when the index holds vectors (below) |
 | `POST /v1/catalog/suggest` `{"query", "limit"?, "locale"?}` | Autocomplete: query completions and matching products, brands and categories as the shopper types (see Autocomplete and query suggestions) |
@@ -360,15 +361,15 @@ categories, without repeats.
 
 **Where suggestions come from.**
 
-- **Query completions** are the account's own popular searches, mined offline by a command (below) and stored per
-  account. A completion is offered when it starts with the typed text, or failing that when one of its words does.
+- **Query completions** are the account's own popular searches, mined in the background by the API itself (below)
+  and stored per account. A completion is offered when it starts with the typed text, or failing that when one of its words does.
   Order is fixed: whole-text prefix first, then most searched, then alphabetical.
 - **Products, brands and categories** come from the account's index at request time: products whose title or brand
   matches every typed word, the last one as a prefix; brands with a word that starts with the typed text; and values
   of the `category` attribute (if the catalogue has one, as text) that start with it, ignoring case. Product,
   brand and category lookups start at 2 characters (1 for Japanese and Chinese).
-- **A new account** with no search history gets products, brands and categories only. Completions appear once the
-  command has run and some queries pass the thresholds below.
+- **A new account** with no search history gets products, brands and categories only. Completions appear at the
+  next mining run after some queries pass the thresholds below (within an hour, see Automatic mining).
 
 **No re-index.** The product part uses OpenSearch's `bool_prefix` matching on the existing `title` and `brand` fields,
 so every existing index works as it is. A dedicated `search_as_you_type` or edge n-gram field would be faster on very
@@ -377,7 +378,7 @@ large catalogues but needs a mapping change and a rebuild; it is a follow-up, no
 **Merchandising.**
 
 - A completion is stored only if the account's search, with its enabled synonyms and rules but without approved
-  rewrites, finds at least one product for it when the command runs. A completion that found products only through a
+  rewrites, finds at least one product for it when mining runs. A completion that found products only through a
   synonym is dropped at once when that synonym set is disabled or deleted (it no longer expands).
 - Queries whose searches found nothing, including ones an approved rewrite rescued, are never mined.
 - On a hybrid index the model side finds products for almost any text, so the at-least-one-product check mostly
@@ -390,7 +391,7 @@ large catalogues but needs a mapping change and a rebuild; it is a follow-up, no
 - Only aggregates are stored: the normalised query text, its count and when it was mined. Counts are never returned
   by the API.
 - A query becomes a completion only after at least 5 first-page searches that found products, on at least 2
-  different days (UTC), in the window (default 30 days). Both thresholds are flags of the command.
+  different days (UTC), in the window (30 days). The schedule uses these values; the operator command takes them as flags.
 - **Known gap: the thresholds count searches and days, not people.** The query log has no end-user identity, by
   design, so nothing can tell five people from one person searching five times. One person who searches, say, their
   own name plus a product word 5 times over 2 days makes it a completion shown to every shopper; the filter below
@@ -406,7 +407,7 @@ large catalogues but needs a mapping change and a rebuild; it is a follow-up, no
 
 **Block list.** Each account keeps up to 1000 blocked terms (a word or phrase, 1 to 100 characters, normalised like
 queries). A completion that contains a blocked term, as whole words (or characters for Japanese and Chinese), is
-never served, and the mining command skips it. Blocking `jane` removes `jane doe sofa` and `sofa jane`, not `janet`.
+never served, and mining skips it. No re-mining is needed after a block: the next request already hides it. Blocking `jane` removes `jane doe sofa` and `sofa jane`, not `janet`.
 It applies to mined query completions only; brands, categories and products come from the catalogue. Secret key
 only; changes bump the account's configuration version like any merchandising change.
 
@@ -416,7 +417,39 @@ only; changes bump the account's configuration version like any merchandising ch
 | `POST /v1/merchandising/suggestion-blocks` `{"term"}` | Blocks a term: 201 with the block; 409 if already blocked or past the limit |
 | `DELETE /v1/merchandising/suggestion-blocks/{block_id}` | Unblocks: 204, or 404 |
 
-**The mining command.** Run it from the service directory with the API's environment, for example nightly:
+**Automatic mining.** The API keeps every account's completions fresh itself; no operator command or cron is needed,
+self-run or hosted. On the control plane (`DISCOVERY_ROLE` `all` or `control`, never `data`), with the OpenSearch
+backend and the query log on, a background loop looks for due accounts every `DISCOVERY_JOB_TICK_SECONDS` (default
+60) and mines up to `DISCOVERY_JOB_ACCOUNTS_PER_TICK` (default 20) of them, one at a time on one worker thread.
+
+- **Which accounts.** Every account with searches in the last 30 days, and every account whose last run stored
+  completions (so a set whose searches stopped is cleared rather than left to age out).
+- **How often.** Each account every `DISCOVERY_SUGGESTION_MINING_SECONDS` (default 86400, one day; at least 60, or
+  `0` to turn the schedule off). An account whose last run stored nothing is checked again after an hour, so a new
+  account's first completions appear soon after its searches qualify; that check is one query-log count when nothing
+  qualifies, and writes nothing. A failed run is retried after an hour.
+- **One run per account.** The last run of each account is a row in the accounts database (`job_runs`, SQLite or
+  Postgres), and that row is the lease: a run takes it in one atomic statement and renews it while it works, so with
+  several control-plane hosts only one mines a given account per period. A run whose process died stops renewing and
+  is taken over once its lease (5 minutes) expires.
+- **Never slows search.** Mining runs off the request path, one search at a time, through its own OpenSearch
+  client with a 3-second timeout (or the request timeout, if shorter). A run stops after 10 minutes. When more than a
+  tenth of its checks (and more than two) fail, a run stops and writes nothing (`CatalogueUnavailable`), so a cluster
+  outage never empties a set; the data plane keeps serving the last set either way. Failures are logged by exception
+  type only, never with query text.
+- Same thresholds, privacy filter and block list as above; no model runs. The zero-result rewrite job
+  (`app.merchandising.suggest`) is not scheduled: it stays an operator command.
+
+**Status and "Refresh now".** Secret key only; the admin console's Query suggestions screen shows both, with the
+block list.
+
+| Route | What it does |
+|---|---|
+| `GET /v1/merchandising/suggestions/status` | `state` (`never`, `running`, `succeeded`, `failed`, `interrupted`), `available`, `automatic`, `interval_seconds`, `completions`, `last_mined_at`, `last_run_started_at`, `last_run_finished_at`, `last_run_trigger` (`schedule` or `manual`), `next_run_at`, `last_error` (an exception type) and `counts` of the last successful run (`candidates`, `private_dropped`, `blocked`, `zero_now`, `search_failures`, `stored`). Never query text |
+| `POST /v1/merchandising/suggestions/refresh` | Mines the account now, in the background: 202 with the status. While a run holds the account (here or on another host) it starts nothing and reports that run. 10 an hour per account (429 beyond); 503 where mining cannot run (no OpenSearch backend or query log). Works with the schedule off |
+
+**The mining command.** Operators can still run a pass by hand, from the service directory with the API's
+environment (for example with the schedule off):
 
 ```bash
 PYTHONPATH=. python3 -m app.suggestions.mine --account-id ACCOUNT          # or --all-accounts

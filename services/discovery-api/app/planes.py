@@ -70,6 +70,8 @@ ROUTE_PLANES: dict[tuple[str, str], Plane] = {
     ("GET", "/v1/merchandising/suggestion-blocks"): CONTROL,
     ("POST", "/v1/merchandising/suggestion-blocks"): CONTROL,
     ("DELETE", "/v1/merchandising/suggestion-blocks/{block_id}"): CONTROL,
+    ("GET", "/v1/merchandising/suggestions/status"): CONTROL,
+    ("POST", "/v1/merchandising/suggestions/refresh"): CONTROL,
     # MCP (off by default).
     ("GET", "/v1/mcp"): CONTROL,
     ("POST", "/v1/mcp"): CONTROL,
