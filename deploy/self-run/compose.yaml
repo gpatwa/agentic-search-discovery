@@ -33,7 +33,8 @@ services:
     environment:
       DISCOVERY_HOST: "0.0.0.0"
       DISCOVERY_ACCOUNTS_DB: /data/accounts.db
-      # Set in .env to use your own Postgres instead of the SQLite file (docs/SELF_RUN.md).
+      # Set in .env to use your own Postgres instead of the SQLite file; the API then copies the file above into the
+      # empty Postgres once, on its first start (docs/SELF_RUN.md). Keep DISCOVERY_ACCOUNTS_DB set for that copy.
       DISCOVERY_DATABASE_URL: "${DISCOVERY_DATABASE_URL:-}"
       DISCOVERY_SEARCH_BACKEND: opensearch
       DISCOVERY_OPENSEARCH_URL: http://opensearch:9200

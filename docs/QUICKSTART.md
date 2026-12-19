@@ -35,7 +35,8 @@ PYTHONPATH=. python3 -m uvicorn app.main:create_app --factory --host 127.0.0.1 -
 `DISCOVERY_SIGNUP_MODE=open` lets anyone who can reach the API create an account. Use it only locally.
 
 To keep the data in Postgres instead of the SQLite file, set `DISCOVERY_DATABASE_URL=postgresql://...` in place of
-`DISCOVERY_ACCOUNTS_DB`. Nothing else changes. See [CATALOG_API.md](CATALOG_API.md#postgres-for-several-hosts).
+`DISCOVERY_ACCOUNTS_DB` (or next to it, to have the API copy the file's accounts into an empty Postgres on its first
+start). Nothing else changes. See [CATALOG_API.md](CATALOG_API.md#postgres-for-several-hosts).
 
 ## 3. Create an account and key
 

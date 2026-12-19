@@ -82,11 +82,42 @@ committed would still see the account, and its row would outlive it. So:
 An insert already in progress commits first and is purged; a later one waits, then finds no account and is dropped. This is the
 lock a foreign key takes, but a foreign key would raise an error in a search that only wanted to log its query.
 
+## Moving from SQLite at start-up
+
+An install moves to Postgres by setting `DISCOVERY_DATABASE_URL` and nothing else: with `DISCOVERY_ACCOUNTS_DB` still
+naming the old file, the API copies that file into Postgres when it starts (`app/accounts/sqlite_import.py`), after the
+migrations and before it serves. It is the copy below, run by the API instead of an operator.
+
+- **Which file.** `DISCOVERY_ACCOUNTS_DB`, not a new setting. Before this, setting the URL made the API ignore that
+  variable, so an existing install already has both set at the moment it switches (the self-run package sets the SQLite
+  path in `compose.yaml` and the URL in `.env`). A second variable would be one more step to forget, and forgetting it
+  would start on an empty database. To start empty on purpose, unset `DISCOVERY_ACCOUNTS_DB`.
+- **When.** Only when every table in the schema is empty, the file exists and holds at least one row, and no copy has
+  committed before. A committed copy leaves the row `copied_from_sqlite` in `discovery_migrations`, in the same
+  transaction as the data; `migrate` reads that table only for the names of migration files, so the marker needs no
+  table or migration of its own. With the marker, later starts never copy again (they log that the file can be
+  removed), even if every account is later deleted. A schema that already holds rows is left alone with a warning that
+  names the tables. The copy command writes the same marker, so the API does not repeat a copy made by hand.
+- **Roles.** `all` and `control` only. A `data` process never copies: start the control process first, since a data
+  process that starts before the copy commits serves an empty database (keys do not authenticate) until it does.
+- **Several hosts at once.** The copy runs inside one transaction holding the advisory lock the command takes
+  (`copy_to_postgres`), with the lock wait raised to 15 minutes for that transaction. A second host blocks on the lock
+  before it serves, then sees the marker and starts without copying. No host can read a half copy: other connections
+  see nothing until the commit, and then everything.
+- **Failure.** Any error, or a refusal (a table or column the schema lacks, for a file from a newer version), rolls the
+  copy back and raises `SqliteCopyFailed`, so the API does not start. Serving an empty Postgres would look like every
+  account had vanished, and keys would stop working; failing start-up makes the operator see the cause in the log
+  first. The message names the file and the first line of the cause, never the URL; the cause's own traceback is
+  suppressed. The operator fixes the cause and starts again, or unsets `DISCOVERY_ACCOUNTS_DB` to start empty.
+- **The SQLite file** is opened read-only (`mode=ro`), never changed or removed. After the copy the log says it can be
+  removed once the data is checked, with `DISCOVERY_ACCOUNTS_DB` unset. Clearing the URL goes back to the file as it was.
+
 ## Copying SQLite data
 
 `python -m app.accounts.copy_to_postgres --sqlite PATH [--postgres-url URL] [--schema NAME] [--dry-run]` moves an existing
-SQLite file into an empty Postgres schema, once. The URL defaults to `DISCOVERY_DATABASE_URL` and is never printed. Stop
-the API that uses the SQLite file first, so nothing is written during the copy.
+SQLite file into an empty Postgres schema, once. The API now runs the same copy at start-up (above), so the command is no
+longer needed for a move; it stays for `--dry-run` and for a copy by hand. The URL defaults to `DISCOVERY_DATABASE_URL`
+and is never printed. Stop the API that uses the SQLite file first, so nothing is written during the copy.
 
 - **Tables are discovered, not listed.** The tables come from the SQLite file and the Postgres schema, so a table added by
   a later migration is copied without changing the command. A SQLite table or column that Postgres lacks refuses the copy

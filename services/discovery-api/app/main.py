@@ -15,6 +15,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI
 
+from app.accounts import sqlite_import
 from app.config import settings_from_env
 from app.dataplane.health import DatabaseHealth
 from app.dataplane.poller import Poller
@@ -138,6 +139,7 @@ def create_app() -> FastAPI:
     if storage is not None:
         # At exit, not at shutdown: a rebuild still running then records its result before the process ends.
         atexit.register(storage.close)
+        sqlite_import.copy_once(storage, settings)  # Postgres with the old SQLite file still set: copy it, once
     catalog.storage = storage
     catalog.store = storage.accounts() if storage else None
     catalog.signup_mode = settings.signup_mode
