@@ -185,7 +185,7 @@ def test_a_schema_mismatch_blocks_start_up(source, postgres):  # noqa: F811
 def test_the_api_copies_at_start_up_and_serves_the_copy(source, postgres, monkeypatch):  # noqa: F811
     from fastapi.testclient import TestClient  # noqa: PLC0415
 
-    from app.main import API_PREFIX, create_app  # noqa: PLC0415
+    from app.main import create_app  # noqa: PLC0415
 
     _keep_app_state(monkeypatch)
     postgres.setenv(monkeypatch)
@@ -196,8 +196,10 @@ def test_the_api_copies_at_start_up_and_serves_the_copy(source, postgres, monkey
     try:
         assert _marker(postgres)
         with TestClient(app) as client:  # leaving it stops the rebuild runner
-            account = client.get(f"{API_PREFIX}/v1/account", headers={"X-API-Key": source.secret_key})
-            assert account.status_code == 200 and account.json()["account_id"] == source.account_id
+            assert client.get("/health").status_code == 200
+            # The catalogue routes also need OpenSearch (503 here), so ask the store the app serves from.
+            key = catalog.store.authenticate_key(source.secret_key)
+            assert key is not None and key.account.account_id == source.account_id
     finally:
         catalog.storage.close()
     assert postgres.query("SELECT COUNT(*) FROM accounts") == [(2,)]
