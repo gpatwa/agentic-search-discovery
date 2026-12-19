@@ -80,6 +80,12 @@ export function RewriteSuggestionsPanel({ onRunFinished }: { onRunFinished: () =
     <p className="admin-help">For searches that found nothing, a model proposes other wordings that do find products. Proposals wait here until you approve them; nothing changes search before that.</p>
     {loading && !status && <Loading label="Loading status…" />}
     {error && !status && <ErrorNotice message={error} onRetry={reload} />}
+    {/* Always present, so assistive technology announces the state when it changes. */}
+    <div aria-live="polite" className="admin-status-note">
+      {status?.available && status.state === 'running' && <p>Looking for rewrites now…</p>}
+      {status?.available && status.state === 'failed' && <p>The last run failed ({status.last_error ?? 'unknown error'}).</p>}
+      {status?.available && status.state === 'interrupted' && <p>The last run stopped before finishing; it will be retried.</p>}
+    </div>
     {status && <>
       <p className="admin-help">When on, the text of your shop's zero-result searches is sent to the model configured on this server ({status.provider ?? 'none configured'}). Searches that look like emails, phone numbers, card numbers or web addresses are never sent.</p>
       <div className="admin-switch-row">
@@ -98,11 +104,6 @@ export function RewriteSuggestionsPanel({ onRunFinished }: { onRunFinished: () =
           <dt>Waiting for review</dt><dd>{status.pending} of {status.max_pending}</dd>
         </dl>
         {status.pending >= status.max_pending && <p className="admin-status-note">The review queue is full; new suggestions wait until you approve or reject some.</p>}
-        <div aria-live="polite" className="admin-status-note">
-          {status.state === 'running' && <p>Looking for rewrites now…</p>}
-          {status.state === 'failed' && <p>The last run failed ({status.last_error ?? 'unknown error'}).</p>}
-          {status.state === 'interrupted' && <p>The last run stopped before finishing; it will be retried.</p>}
-        </div>
         {counts && <>
           <h3>Last run</h3>
           <dl className="admin-status-list">

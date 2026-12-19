@@ -17,6 +17,7 @@ describe('Query suggestions: names and structure', () => {
   it('gives every enabled control a name, one h1, a polite status region and no unnamed icons', async () => {
     const { container } = renderConsole('/admin/suggestions', routes);
     await screen.findByRole('button', { name: 'Remove "badword"' });
+    await screen.findByText('Mining now…'); // the status loads separately from the block list
     const controls = Array.from(container.querySelectorAll<HTMLElement>('button, input')).filter((el) => !el.hasAttribute('disabled'));
     expect(controls.length).toBeGreaterThan(1);
     for (const element of controls) {
