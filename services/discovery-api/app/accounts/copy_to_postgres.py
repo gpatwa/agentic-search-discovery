@@ -21,6 +21,10 @@ tables, it also runs the checks above (tables, columns, empty target); if not, i
 
 Exit 0 on success, 1 on failure (rolled back), 2 for a refusal: no URL, no SQLite file, a table or column the target
 lacks, or a target that is not empty.
+
+The API now does the same copy by itself when it starts on an empty Postgres with ``DISCOVERY_ACCOUNTS_DB`` still set
+(``app.accounts.sqlite_import``), so this command is no longer needed for a move. It stays for ``--dry-run`` and for a
+copy by hand. Both record the copy in the migrations table and take the same lock, so neither runs after the other.
 """
 
 from __future__ import annotations
@@ -37,6 +41,8 @@ from app.storage.database import Session, StorageUnavailable
 BATCH_SIZE = 1000
 POOL_SIZE = 2
 MIGRATIONS_TABLE = "discovery_migrations"
+COPIED_MARKER = "copied_from_sqlite"  # a row in MIGRATIONS_TABLE once a copy has committed
+LOCK = "copy_to_postgres"  # the command and the start-up copy (app.accounts.sqlite_import) take the same lock
 
 
 class _Refusal(Exception):
@@ -99,6 +105,37 @@ def _sqlite_tables(source: sqlite3.Connection) -> dict[str, list[str]]:
 # Postgres -------------------------------------------------------------------------------------------------------
 
 
+def _pg_tables(session: Session, schema: str) -> list[str]:
+    return [
+        row[0] for row in session.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' "
+            "AND table_name <> ? ORDER BY table_name",
+            (schema, MIGRATIONS_TABLE),
+        ).rows
+    ]
+
+
+def _filled(session: Session, tables: Sequence[str]) -> list[str]:
+    """``table (N rows)`` for every table in ``tables`` that holds rows."""
+    filled = []
+    for table in tables:
+        ((count,),) = session.execute(f"SELECT COUNT(*) FROM {_quote(table)}").rows
+        if count:
+            filled.append(f"{table} ({count} rows)")
+    return filled
+
+
+def _copied_at(session: Session) -> object | None:
+    """When a copy from SQLite was committed into this schema, or None. The marker is a row in the migrations table,
+    which ``migrate`` reads only for names of migration files, so it needs no table of its own."""
+    row = session.execute(f"SELECT applied_at FROM {MIGRATIONS_TABLE} WHERE name = ?", (COPIED_MARKER,)).first
+    return row[0] if row else None
+
+
+def _record(session: Session) -> None:
+    session.execute(f"INSERT INTO {MIGRATIONS_TABLE} (name) VALUES (?)", (COPIED_MARKER,))
+
+
 def _analyse(session: Session, schema: str, source: sqlite3.Connection) -> _Plan:
     """Match the SQLite tables to the Postgres ones and refuse when the target cannot take the copy."""
     sqlite_tables = _sqlite_tables(source)
@@ -122,11 +159,7 @@ def _analyse(session: Session, schema: str, source: sqlite3.Connection) -> _Plan
     if unknown:
         raise _Refusal(f"the SQLite file has columns the Postgres schema lacks: {', '.join(unknown)}")
 
-    filled = []
-    for table in sorted(pg_columns):
-        ((count,),) = session.execute(f"SELECT COUNT(*) FROM {_quote(table)}").rows
-        if count:
-            filled.append(f"{table} ({count} rows)")
+    filled = _filled(session, sorted(pg_columns))
     if filled:
         raise _Refusal(f"the Postgres schema is not empty, and this command never merges: {', '.join(filled)}")
 
@@ -255,9 +288,10 @@ def _run(url: str, schema: str, source: sqlite3.Connection) -> int:
     try:
         storage.guard()
         try:
-            with storage.db.transaction(lock="copy_to_postgres") as session:
+            with storage.db.transaction(lock=LOCK) as session:
                 plan = _analyse(session, schema, source)
                 counts = _copy(session, schema, source, plan)
+                _record(session)
         except _Refusal:
             raise
         except Exception as exc:  # noqa: BLE001 - the transaction rolled back; say why, without data or the URL

@@ -10,7 +10,7 @@ searches them, tunes results with merchandising and reads search analytics. Code
 | Setting | Default | Meaning |
 |---|---|---|
 | `DISCOVERY_ACCOUNTS_DB` | unset (API off) | Path of the SQLite file that holds accounts, keys, jobs and logs. One host |
-| `DISCOVERY_DATABASE_URL` | unset | `postgresql://...`: keep the same data in Postgres instead, for several hosts (below). Wins over `DISCOVERY_ACCOUNTS_DB` |
+| `DISCOVERY_DATABASE_URL` | unset | `postgresql://...`: keep the same data in Postgres instead, for several hosts (below). Wins over `DISCOVERY_ACCOUNTS_DB`, whose file is then copied into an empty Postgres once at start-up |
 | `DISCOVERY_DATABASE_SCHEMA` | `discovery` | The Postgres schema that holds the tables; created if missing |
 | `DISCOVERY_DATABASE_POOL_SIZE` | `10` | Most Postgres connections per API process (1 to 100) |
 | `DISCOVERY_SIGNUP_MODE` | `off` | `off` (route answers 404), `open` (anyone; local use only) or `verified` (needs a sign-in token) |
@@ -52,9 +52,11 @@ export DISCOVERY_DATABASE_URL='postgresql://discovery@db.example.com/discovery?s
   `account_id` column.
 - **PgBouncer** must use session pooling. Allow `DISCOVERY_DATABASE_POOL_SIZE` connections per API process.
 - **Rate limits** are counted per process unless `DISCOVERY_RATE_LIMIT_STORAGE_URI` is shared (see Sign-up protection).
-- **Existing SQLite data** is copied once with `python -m app.accounts.copy_to_postgres --sqlite PATH` into an empty
-  schema (see [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md#copying-sqlite-data)). Without it, switching starts with an empty
-  database.
+- **Existing SQLite data** is copied by the API itself: set `DISCOVERY_DATABASE_URL` and keep `DISCOVERY_ACCOUNTS_DB`
+  naming the old file. On its first start against an empty schema the API copies the file once, then serves from
+  Postgres; a failed copy stops start-up. Unset `DISCOVERY_ACCOUNTS_DB` to start with an empty database instead. See
+  [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md#moving-from-sqlite-at-start-up). The command
+  `python -m app.accounts.copy_to_postgres --sqlite PATH [--dry-run]` remains for checks and copies by hand.
 
 The operator commands (`app.accounts.delete`, `app.accounts.plan`, `app.merchandising.suggest`, `app.suggestions.mine`, `app.accounts.copy_to_postgres`) read the same settings.
 Design and reasons: [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md).
@@ -885,8 +887,8 @@ These are tracked in [BACKLOG.md](BACKLOG.md).
 
 - Sign-up runs locally only: the web app's `/signup` page with Keycloak as the provider ([KEYCLOAK.md](KEYCLOAK.md)).
   No hosted identity provider is connected. Per-key search limits do not exist.
-- With SQLite everything holds on one host only; several hosts need Postgres (above). There is no tool to copy a SQLite
-  file into Postgres.
+- With SQLite everything holds on one host only; several hosts need Postgres (above). Moving to Postgres copies the
+  SQLite file once (above); there is no way back from Postgres to SQLite.
 - A rebuild job cannot be cancelled. A queued job is not handed to another process: if its process stops or is killed,
   the job is failed as `interrupted` after three lease periods and must be started again. A rolling restart no longer
   fails jobs that other live processes hold.

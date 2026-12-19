@@ -107,8 +107,12 @@ class PostgresDatabase:
             yield _PostgresSession(connection)
 
     @contextmanager
-    def transaction(self, lock: str | None = None) -> Iterator[Session]:
+    def transaction(self, lock: str | None = None, *, lock_timeout: str | None = None) -> Iterator[Session]:
+        """``lock_timeout`` (a Postgres interval, e.g. ``'15min'``) replaces the session's 10 seconds for this
+        transaction, for a lock held by work that takes longer, such as the start-up copy from SQLite."""
         with self._pool.connection() as connection, connection.transaction():
+            if lock_timeout is not None:
+                connection.execute("SELECT set_config('lock_timeout', %s, true)", (lock_timeout,))
             if lock is not None:
                 connection.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{self._schema}:{lock}",)
