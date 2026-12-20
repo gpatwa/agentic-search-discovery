@@ -1,7 +1,6 @@
 # Claude Code Handoff: agentic-search-discovery
 
-Updated: 2026-12-17, after PR #113 (control and data plane roles). Supersedes the 2026-12-16 notes; history is in
-`git log`.
+Updated: 2026-12-19, after PR #122 (scheduled rewrites). Supersedes the 2026-12-17 notes; history is in `git log`.
 
 ## Read first
 
@@ -45,17 +44,9 @@ Updated: 2026-12-17, after PR #113 (control and data plane roles). Supersedes th
 
 ## State
 
-- `origin/main` after PR #113. CI (full suite on Postgres 17) runs on every PR. The API is not deployed anywhere; only
-  the static landing page is live.
-- In flight on 2026-12-17:
-  - **Admin console, part 2: PR #110** (synonyms and rewrites, analytics, keys and usage, docs). It is open with
-    auto-merge on. Its CI never started after it was re-pointed at `main`, so the branch was updated from `main` on
-    2026-12-17 to start it.
-  - **Plane split, parts 2 and 3.** The session "Control and data plane roles, config snapshot" is building the config
-    snapshot on the data plane (a per-account config version, polled about every 2 s; the last snapshot is served for
-    up to 24 h when the database is down, with `/ready` reporting degraded), then background query-log and event
-    writes, the docs, a Compose example with both roles and a live check. Its notes are in `plane-split-HANDOFF.md` in
-    the shared side-session notes folder.
+- `origin/main` after PR #122 (`8418556`); CI on main passed with #121 and #122 together. CI (full suite on Postgres
+  17) runs on every PR. The API is not deployed anywhere; only the static landing page is live.
+- Nothing in flight on 2026-12-19: no open PRs, no running side sessions.
 - Catalogue API (the SaaS track), all merged:
 
 | Area | PRs | What exists |
@@ -72,11 +63,16 @@ Updated: 2026-12-17, after PR #113 (control and data plane roles). Supersedes th
 | Plans, quotas, usage | #85 | `free`/`usage` plans (operator command only); monthly counters; free caps `DISCOVERY_FREE_MAX_*` (0 = unlimited); `GET /v1/usage` |
 | Public keys and CORS | #88 | `dpk_` keys: search and events only (default deny, route-walk test); 1 to 20 exact origins; CORS on those two routes only; per-key and per-IP limits; `GET /v1/account/keys` |
 | SQLite to Postgres copy | #96 | `python -m app.accounts.copy_to_postgres --sqlite PATH [--postgres-url] [--schema] [--dry-run]` |
-| SQLite to Postgres move at start-up | this PR (claude/auto-postgres-26690d) | Setting `DISCOVERY_DATABASE_URL` with `DISCOVERY_ACCOUNTS_DB` still set copies the file into an empty schema once (`app/accounts/sqlite_import.py`; marker row `copied_from_sqlite` in `discovery_migrations`; advisory lock; `all`/`control` only; a failed copy stops start-up). The command stays for `--dry-run` |
+| SQLite to Postgres move at start-up | #121 | Setting `DISCOVERY_DATABASE_URL` with `DISCOVERY_ACCOUNTS_DB` still set copies the file into an empty schema once (`app/accounts/sqlite_import.py`; marker row `copied_from_sqlite` in `discovery_migrations`; advisory lock; `all`/`control` only; a failed copy stops start-up). The command stays for `--dry-run` |
 | Rebuild sweep across hosts | #97 | Owner heartbeat table `rebuild_owners` (Postgres migration `0002_rebuild_owners`); a restart or `kill -9` no longer strands jobs |
 | Admin console at `/admin` (part 1) | #109 | React Router 7.18.8; sign-in with the account's secret key (sessionStorage only, `dpk_` refused); merchandising rules with before/after preview. Radix switch, tabs and toast only; the browser's own dialog and select, because Radix dialog and select inject `<style>` tags the CSP blocks |
 | Control and data plane roles | #113 | `DISCOVERY_ROLE=all\|control\|data` (default `all`, unchanged). `data` mounts only catalogue search and events, `/health` and `/ready`, and runs no rebuilds. Demo routes and MCP are control plane. `app/planes.py` assigns every route; an unassigned route fails a test and stops a `control` or `data` process |
-| Autocomplete | this PR (feat/autocomplete) | `POST /v1/catalog/suggest` (data plane, secret and `dpk_` keys, not metered, not logged): mined query completions (`python -m app.suggestions.mine`, 5 searches on 2 days, privacy filter) plus `bool_prefix` product, brand and category matches with no re-index; demo type-ahead with an ARIA combobox |
+| Autocomplete | #119 | `POST /v1/catalog/suggest` (data plane, secret and `dpk_` keys, not metered, not logged): mined query completions (`python -m app.suggestions.mine`, 5 searches on 2 days, privacy filter) plus `bool_prefix` product, brand and category matches with no re-index; demo type-ahead with an ARIA combobox |
+| Data plane config snapshot and writes | #115, #117 | A `data` process polls a per-account config version about every 2 s and serves the last snapshot for up to 24 h if the database is down (`/ready` reports `degraded`); query-log and event writes are queued in the background with a database deadline. Live-checked with one `control`, two `data` and one `all` process on Postgres |
+| Synonym drafts | #116 | Synonym sets have an `enabled` state; MCP `create_synonym_set` creates disabled sets only |
+| Proposals screen | #118 | Console screen to review MCP proposals (suggested rewrites, disabled rules and synonym sets) |
+| Automatic suggestion mining | #120 | Job scheduler on the control plane (`app/jobs`, `job_runs` table as lease); mining daily by default (`DISCOVERY_SUGGESTION_MINING_SECONDS`, `0` = off); status, "Refresh now" (rate-limited) and block-list screens in the console |
+| Scheduled rewrites | #122 | `DISCOVERY_REWRITE_PROVIDER=none` (default) \| `azure_openai_chat` \| `claude_cli` \| `scripted` (local and test only); live providers need `DISCOVERY_NO_MODEL=false` and a per-account opt-in with a notice on the Proposals screen; daily, 50 queries, 3 candidates, stops at 50 pending; `looks_private` runs before anything reaches a model; model replies stay `suggested` until a person approves |
 | MCP tools | #107 | `POST /api/discovery/v1/mcp`, off unless `DISCOVERY_MCP_ENABLED=true`; secret keys only (`X-API-Key` or Bearer), `dpk_` and browser `Origin` refused; 9 read tools; `propose_rewrite` (stored as suggested) and `create_rule` (always disabled); no approve, enable or delete tool; no synonym write tool; `search_preview` counts toward the monthly quota; MCP 2025-11-25, stateless, JSON only, no SDK |
 | Admin console | #109, #110 | `/admin` in the web app (front end only): sign-in with a pasted secret key (`sessionStorage`); rules with preview; synonyms and rewrites (with source); analytics with links to a rule or rewrite; keys and usage. Native `<dialog>`, CSP unchanged. Live-checked locally in the Docker image; no Keycloak sign-in yet |
 
@@ -121,6 +117,8 @@ Updated: 2026-12-17, after PR #113 (control and data plane roles). Supersedes th
 | `hybrid_vector_weight_cjk` | 2.0 | The same for queries with kana or CJK characters (`DISCOVERY_HYBRID_VECTOR_WEIGHT_CJK`). Chosen on Japanese; Chinese not benchmarked. |
 | `no_model` | `True` | Model use is optional and off by default. |
 | `intent_provider` | `none` | The intent layer stays off. |
+| `rewrite_provider` | `none` | Scheduled rewrites stay off; a live provider also needs `no_model=false` and the account's opt-in. |
+| Suggestion mining | daily | `DISCOVERY_SUGGESTION_MINING_SECONDS=86400`; control plane only. |
 
 ## Evidence behind the defaults
 
@@ -151,7 +149,11 @@ Updated: 2026-12-17, after PR #113 (control and data plane roles). Supersedes th
 - Chinese: the CJK vector weight comes from Japanese data only.
 - Real head, torso and tail by traffic: no production traffic exists yet.
 - Admin console: the Vite dev server, a real MCP client proposing a rewrite, and browsers other than Chromium.
-- Plane roles: no live run of separate `control` and `data` processes yet (planned in the plane-split session).
+- Start-up copy to Postgres (#121): CI only; no live local run (the only Postgres on this machine belongs to another
+  project, and `psycopg` is not installed locally).
+- Scheduled rewrites (#122): live-checked with the `scripted` provider only; no call to Azure OpenAI or the Claude CLI.
+  No local chat model is bundled for self-run.
+- Suggestion mining and rewrites on real traffic: none exists yet, so the thresholds and the rescued share are unmeasured.
 - Anything on Azure.
 
 ## Gotchas
@@ -187,13 +189,11 @@ Updated: 2026-12-17, after PR #113 (control and data plane roles). Supersedes th
 
 ## Next actions
 
-1. The owner picks the next item. Under way: finish the plane split (snapshot, background writes, live
-   check) and merge #110. Then, from section 3 of `docs/gtm/HOSTED_PLAN.md` (each must keep working self-run): Redis
-   for rate limits and the config-version signal; region pinning; a rebuild job queue; console sign-in through an
-   identity provider with team roles; billing; privacy (query-text scrubbing, a residency and privacy page,
-   subprocessors); tenant isolation tests. Other candidates: disjunctive facets; keyword search over attribute values;
-   a draft state for synonym sets; the Meilisearch engine. See `docs/BACKLOG.md`.
-2. Needs the owner's yes: connect a real MCP client to a local stack with `DISCOVERY_MCP_ENABLED=true` (it changes their
+1. Under way: disjunctive facets (counts for the other values of a filtered key). Other candidates: keyword search over
+   attribute values; rebuild cancellation and orphan clean-up; the engine interface for Meilisearch; from section 3 of
+   `docs/gtm/HOSTED_PLAN.md`: Redis for rate limits and the config-version signal, region pinning, console sign-in
+   through an identity provider with team roles, billing, privacy, tenant isolation tests. See `docs/BACKLOG.md`.
+2. Needs the owner's yes: sign-off on the mining thresholds and the scheduled-rewrite defaults; connect a real MCP client to a local stack with `DISCOVERY_MCP_ENABLED=true` (it changes their
    Claude configuration); submit the sitemap in Google Search Console (their Google account).
 3. Still the owner's: decisions 15 to 19 in `docs/gtm/POSITIONING.md` (the hosted service's first customer, licence,
    cloud and first region, prices, lifting the Azure hold), and any public claim beyond built features. Do not decide
