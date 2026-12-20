@@ -16,8 +16,8 @@ remove it when the pull request that delivers it merges.
   deletes it automatically. A failed poll of the OpenSearch task fails the whole job instead of retrying.
 - **Measure `compact` memory:** the k-NN native memory statistic read 0 on OpenSearch 3.10.1, so the memory saving of
   the `compact` profile is unmeasured. See `docs/CATALOG_API.md`.
-- **Postgres store, follow-ups:** the store exists (see [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md)). Left: a
-  command that copies an existing SQLite file into Postgres; shared rate limits for several hosts (Redis); and
+- **Postgres store, follow-ups:** the store exists (see [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md)). The copy command
+  (#96) and the automatic copy at start-up (#121) exist. Left: shared rate limits for several hosts (Redis); and
   passwordless cloud sign-in to the database (for example Entra tokens).
 - **Account deletion, follow-ups:** deletion exists (see CATALOG_API.md). Left: a grace period or undo; removing an
   account's queries from OpenSearch query-insights data and from backups; and a scheduled sweep for orphaned
@@ -62,8 +62,7 @@ remove it when the pull request that delivers it merges.
 - **MCP tools (recommended first):** built: `POST /v1/mcp`, off by default (`DISCOVERY_MCP_ENABLED`), with read tools
   over analytics, rules, synonyms and rewrites, a search preview, and proposal-only writes (a `suggested` rewrite, a
   disabled rule, a disabled synonym set). See CATALOG_API.md, MCP tools. Waiting for the owner's sign-off on the auth
-  surface and the proposal-only scope. Follow-ups: the admin console to show and toggle a synonym set's `enabled`
-  state; OAuth for hosted clients; a per-key rate limit on tool calls; the 2026-07-28 MCP revision (stateless, no
+  surface and the proposal-only scope. Follow-ups: OAuth for hosted clients; a per-key rate limit on tool calls; the 2026-07-28 MCP revision (stateless, no
   `initialize`); an audit trail of MCP writes beyond the API log and the rewrite's `source`.
 - **Customer-enabled agentic backend (optional):** let a customer route searches through their own OpenSearch agentic
   pipeline and model, as a setting they switch on. The query-time model call is theirs, in their cluster.
