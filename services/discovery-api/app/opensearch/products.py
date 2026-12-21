@@ -26,40 +26,44 @@ import argparse
 import math
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 from app.analytics import normalize_query
 from app.config import settings_from_env
+
+# Engine-neutral types, moved to app.engine.types; re-exported here for existing imports.
+from app.engine.types import (  # noqa: F401
+    DEFAULT_PRODUCT_INDEX,
+    DEFAULT_VECTOR_PROFILE,
+    FACET_BRAND,
+    MAX_VARIANTS,
+    MAX_WINDOW,
+    PRODUCT_INDEX_PREFIX,
+    PRODUCT_MAPPING_VERSION,
+    VECTOR_PROFILES,
+    DocumentEmbedder,
+    EmbeddingSpec,
+    Facet,
+    FacetValue,
+    LoadEvidence,
+    ProductHit,
+    ProductPage,
+    Rebuild,
+    Rerank,
+    SuggestedProduct,
+    SuggestPage,
+    VectorProfile,
+    facet_kinds,
+)
 from app.ingest import IngestError, ProductRecord, verify_subset
 from app.opensearch.client import OpenSearchClient, OpenSearchError
 
-PRODUCT_INDEX_PREFIX = "discovery-products"
-PRODUCT_MAPPING_VERSION = "v2"  # v2: cjk_bigram analyzer for Japanese and Chinese text
-DEFAULT_PRODUCT_INDEX = f"{PRODUCT_INDEX_PREFIX}-{PRODUCT_MAPPING_VERSION}"
 BATCH_SIZE = 500
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
 PRODUCT_FIELDS = ("product_id", "locale", "title", "description", "bullets", "brand", "color", "attributes")
-
-VectorProfile = Literal["accurate", "compact", "exact"]
-VECTOR_PROFILES: tuple[str, ...] = get_args(VectorProfile)
-DEFAULT_VECTOR_PROFILE: VectorProfile = "accurate"
-
-
-@dataclass(frozen=True)
-class EmbeddingSpec:
-    """The model whose vectors an index holds, and how they are indexed. Vectors from different models are not
-    comparable; the profile changes speed, memory and recall, not the scores' meaning."""
-
-    model_version: str
-    dimensions: int
-    profile: VectorProfile = DEFAULT_VECTOR_PROFILE
-
-    def same_model(self, other: EmbeddingSpec | None) -> bool:
-        return other is not None and (self.model_version, self.dimensions) == (other.model_version, other.dimensions)
-
 
 def _vector_field(embedding: EmbeddingSpec) -> dict[str, object]:
     if embedding.profile == "compact":
@@ -142,13 +146,6 @@ def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]
 
 
 @dataclass(frozen=True)
-class LoadEvidence:
-    received: int
-    accepted: int
-    failed: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class Reconciliation:
     expected: int
     indexed: int
@@ -209,14 +206,6 @@ def create_aliased_index(client: OpenSearchClient, alias: str, embedding: Embedd
     concrete = _dated(alias)
     client.create_index(concrete, {**product_mapping(embedding), "aliases": {alias: {"is_write_index": True}}})
     return concrete
-
-
-@dataclass(frozen=True)
-class Rebuild:
-    previous_index: str
-    index: str
-    documents: int
-    reused_vectors: bool  # True: vectors were copied inside the cluster; False: products were embedded again
 
 
 def rebuild_product_index(
@@ -344,7 +333,6 @@ def product_document_text(record: ProductRecord) -> str:
     )
 
 
-DocumentEmbedder = Callable[[list[str]], Sequence["tuple[float, ...] | None"]]
 
 
 def load_products(
@@ -423,53 +411,6 @@ class ProductRetriever:
         return [str(hit["_id"]) for hit in hits]
 
 
-@dataclass(frozen=True)
-class ProductHit:
-    product_id: str
-    title: str
-    brand: str
-    color: str
-    snippet: str
-    score: float
-    locale: str = ""
-    attributes: Mapping[str, object] = field(default_factory=dict)
-
-
-# Reorders a ranked candidate list (merchandising rules). Given, search ranks a fixed window and pages it in Python.
-Rerank = Callable[[list[ProductHit]], list[ProductHit]]
-
-
-@dataclass(frozen=True)
-class FacetValue:
-    value: str | bool
-    count: int
-
-
-@dataclass(frozen=True)
-class Facet:
-    """Counts for one attribute (or ``brand``) over the products ``total`` counts.
-
-    ``values`` holds the commonest values of a text or boolean field; a numeric field is a ``range`` with its
-    ``min``, ``max`` and the number of products that have a value.
-    """
-
-    type: Literal["values", "range"] = "values"
-    values: tuple[FacetValue, ...] = ()
-    min: float | None = None
-    max: float | None = None
-    count: int = 0
-
-
-@dataclass(frozen=True)
-class ProductPage:
-    total: int
-    hits: tuple[ProductHit, ...]
-    match: str = "all"  # "all": every word matched; "any": nothing matched them all, so any single word counts
-    retrieval: str = "lexical"  # "hybrid": keyword and vector results fused
-    facets: Mapping[str, Facet] = field(default_factory=dict)
-
-
-MAX_WINDOW = 1000  # deepest result position a caller can page to; keeps from+size far below OpenSearch's limit
 SNIPPET_CHARS = 240
 HYBRID_DEPTH = 100  # results each side contributes to fusion, as in scripts/fusion_weight_benchmark.py
 RRF_K = 60
@@ -477,7 +418,6 @@ RRF_K = 60
 # the same cut-off experience search uses (app/routes/search.py).
 MIN_VECTOR_SCORE = 0.625
 _DISPLAY_FIELDS = ["title", "brand", "color", "bullets", "description", "locale", "attributes"]
-MAX_VARIANTS = 5  # synonym variants of one query
 
 
 def _snippet(source: dict[str, object]) -> str:
@@ -531,7 +471,6 @@ def attribute_filters(filters: Mapping[str, object] | None) -> list[dict[str, ob
 # What a facet key is, by index mapping: attribute keys map to their type; ``brand`` is the brand field; None means
 # no product has that key, so it has no values.
 FacetKind = Literal["keyword", "boolean", "double", "brand"]
-FACET_BRAND = "brand"
 _FACET_TYPES = ("keyword", "boolean", "double")
 
 
@@ -543,11 +482,6 @@ def attribute_types(client: OpenSearchClient, index: str) -> dict[str, str]:
         key: spec["type"] for key, spec in properties.items()
         if isinstance(spec, dict) and spec.get("type") in _FACET_TYPES
     }
-
-
-def facet_kinds(keys: Sequence[str], types: Mapping[str, str]) -> dict[str, str | None]:
-    """The kind of each requested facet key, given the index's attribute types."""
-    return {key: FACET_BRAND if key == FACET_BRAND else types.get(key) for key in keys}
 
 
 def _facet_field(key: str) -> str:
@@ -768,23 +702,6 @@ def fetch_products(
     }
     hits = client.search(index, body).get("hits", {}).get("hits", [])
     return {str(hit["_id"]): _hit(hit, 0.0) for hit in hits}
-
-
-@dataclass(frozen=True)
-class SuggestedProduct:
-    product_id: str
-    title: str
-    brand: str
-
-
-@dataclass(frozen=True)
-class SuggestPage:
-    """Autocomplete matches: products, and the brand and category values that start with (or have a word starting
-    with) the typed text, commonest first."""
-
-    products: tuple[SuggestedProduct, ...] = ()
-    brands: tuple[str, ...] = ()
-    categories: tuple[str, ...] = ()
 
 
 _SUGGEST_AGG_ORDER = [{"_count": "desc"}, {"_key": "asc"}]

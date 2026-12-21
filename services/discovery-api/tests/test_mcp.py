@@ -280,7 +280,7 @@ def test_create_app_reads_the_setting(monkeypatch) -> None:
     from app.main import create_app  # noqa: PLC0415
 
     saved = {name: getattr(catalog, name) for name in (
-        "store", "client", "embedder", "signup_mode", "usage", "rebuilds", "rebuild_runner", "merchandising",
+        "store", "engine", "embedder", "signup_mode", "usage", "rebuilds", "rebuild_runner", "merchandising",
         "query_log", "storage", "signup_verifier",
     )}
     monkeypatch.setattr(mcp, "enabled", False)

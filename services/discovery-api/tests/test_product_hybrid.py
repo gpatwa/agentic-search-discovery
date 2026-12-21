@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.embedding.azure_openai import EmbeddingError
+from app.engine.opensearch import OpenSearchEngine
 from app.ingest import ProductRecord
 from app.opensearch.products import (
     RRF_K,
@@ -12,7 +13,7 @@ from app.opensearch.products import (
     product_document_text,
     product_mapping,
 )
-from app.routes.products import OpenSearchProductService, ProductSearchRequest
+from app.routes.products import ProductSearchRequest, ProductSearchService
 
 
 class StubClient:
@@ -85,7 +86,7 @@ class StubEmbedder:
 
 def test_service_uses_the_lower_weight_for_japanese_queries() -> None:
     client = StubClient(lexical=["KEYWORD"], dense=[("VECTOR", 0.9)])
-    service = OpenSearchProductService(client, "i", embedder=StubEmbedder(), vector_weight=3.0, cjk_vector_weight=0.5)  # type: ignore[arg-type]
+    service = ProductSearchService(OpenSearchEngine(client), "i", embedder=StubEmbedder(), vector_weight=3.0, cjk_vector_weight=0.5)  # type: ignore[arg-type]
     english = service.search(ProductSearchRequest(query="shoes"))
     japanese = service.search(ProductSearchRequest(query="靴"))
     assert english.retrieval == "hybrid" and english.results[0].product_id == "VECTOR"
@@ -94,7 +95,7 @@ def test_service_uses_the_lower_weight_for_japanese_queries() -> None:
 
 def test_service_falls_back_to_keywords_when_the_query_cannot_be_embedded() -> None:
     client = StubClient(lexical=["KEYWORD"], dense=[("VECTOR", 0.9)])
-    response = OpenSearchProductService(client, "i", embedder=StubEmbedder(fail=True)).search(  # type: ignore[arg-type]
+    response = ProductSearchService(OpenSearchEngine(client), "i", embedder=StubEmbedder(fail=True)).search(  # type: ignore[arg-type]
         ProductSearchRequest(query="shoes")
     )
     assert response.retrieval == "lexical" and [r.product_id for r in response.results] == ["KEYWORD"]

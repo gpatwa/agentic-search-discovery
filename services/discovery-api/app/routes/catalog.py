@@ -10,7 +10,7 @@ defaults on with a model): an account's index is then created with a vector fiel
 and search fuses keyword and vector results. An index created without vectors, or for a different model, stays
 lexical until it is re-indexed, because vectors from different models are not comparable.
 
-Each account picks a vector profile (``accurate``, ``compact`` or ``exact``; see ``app.opensearch.products``). The
+Each account picks a vector profile (``accurate``, ``compact`` or ``exact``; see ``app.engine.types``). The
 account's index name is an alias over a dated concrete index, so changing the profile or the model rebuilds the index
 behind the alias and swaps it atomically. The rebuild is a background job (``app.routes.rebuild_runner``): the request
 answers 202 with the job, search keeps working, and loads and deletes for that account answer 409 until it ends.
@@ -52,23 +52,11 @@ from app.analytics import EngagementCount, EventInput, QueryCount, QueryLog, Sea
 from app.analytics.query_log import EVENT_ACTIONS
 from app.dataplane.writer import BackgroundWriter
 from app.embedding.azure_openai import EmbeddingError
+from app.engine import EngineError, SearchEngine
+from app.engine.types import DEFAULT_VECTOR_PROFILE, EmbeddingSpec, VectorProfile
 from app.ingest import ProductRecord
 from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
-from app.opensearch.client import OpenSearchClient, OpenSearchError
-from app.opensearch.products import (
-    DEFAULT_VECTOR_PROFILE,
-    EmbeddingSpec,
-    VectorProfile,
-    attribute_types,
-    create_aliased_index,
-    ensure_attributes_mapping,
-    fetch_products,
-    index_embedding,
-    load_products,
-    rebuild_product_index,
-    suggest_products,
-)
-from app.routes.products import OpenSearchProductService, ProductSearchRequest, ProductSearchResponse
+from app.routes.products import ProductSearchRequest, ProductSearchResponse, ProductSearchService
 from app.routes.rebuild_runner import Progress, RebuildResult, RebuildRunner
 from app.security import public_keys, rate_limit
 from app.security.auth import AuthError
@@ -87,7 +75,7 @@ REBUILD_POLL_SECONDS = 1.0  # how often a rebuild asks the cluster how far its c
 
 # Set by ``create_app``; None means the catalogue API is not configured.
 store: AccountStore | None = None
-client: OpenSearchClient | None = None
+engine: SearchEngine | None = None  # set by create_app; None means the catalogue API is not configured
 signup_mode: str = "off"  # off, open or verified (see docs/CATALOG_API.md)
 signup_verifier: SignupIdentityVerifier | None = None
 query_log: QueryLog | None = None
@@ -213,7 +201,7 @@ def _job_response(job: RebuildJob) -> RebuildJobResponse:
 
 
 def _store() -> AccountStore:
-    if store is None or client is None:
+    if store is None or engine is None:
         raise HTTPException(status_code=503, detail="The catalogue API is not configured.")
     return store
 
@@ -245,9 +233,9 @@ def require_search_account(
     return key.account
 
 
-def _client() -> OpenSearchClient:
-    assert client is not None  # _store() has already checked
-    return client
+def _engine() -> SearchEngine:
+    assert engine is not None  # _store() has already checked
+    return engine
 
 
 def _unavailable(exc: Exception) -> HTTPException:
@@ -271,21 +259,21 @@ def _fresh(index: str) -> None:
         _cached_swap[index] = swapped
 
 
-def _index_spec(opensearch: OpenSearchClient, index: str) -> EmbeddingSpec | None:
+def _index_spec(engine: SearchEngine, index: str) -> EmbeddingSpec | None:
     """What the existing ``index`` holds vectors for, or None."""
     _fresh(index)
     if index not in _index_specs:
-        _index_specs[index] = index_embedding(opensearch, index)
+        _index_specs[index] = engine.index_embedding(index)
     return _index_specs[index]
 
 
-def _facet_types(opensearch: OpenSearchClient, index: str, keys: Sequence[str]) -> dict[str, str]:
+def _facet_types(engine: SearchEngine, index: str, keys: Sequence[str]) -> dict[str, str]:
     """The attribute types of ``index``, kept until the next load or rebuild. A requested key the cache lacks triggers
     one re-read, since another worker process may have loaded products that added it."""
     _fresh(index)
     cached = _attribute_types.get(index)
     if cached is None or any(key != "brand" and key not in cached for key in keys):
-        cached = _attribute_types[index] = attribute_types(opensearch, index)
+        cached = _attribute_types[index] = engine.attribute_types(index)
     return cached
 
 
@@ -335,11 +323,11 @@ def _verified_owner(request: Request) -> str:
 @router.get("/v1/account", response_model=AccountResponse)
 def get_account(account: Account = Depends(require_account)) -> AccountResponse:
     try:
-        opensearch = _client()
-        exists = opensearch.index_exists(account.product_index)
-        count = opensearch.count(account.product_index) if exists else 0
-        spec = _index_spec(opensearch, account.product_index) if exists else None
-    except OpenSearchError as exc:
+        engine = _engine()
+        exists = engine.index_exists(account.product_index)
+        count = engine.count(account.product_index) if exists else 0
+        spec = _index_spec(engine, account.product_index) if exists else None
+    except EngineError as exc:
         raise _unavailable(exc) from None
     wanted = _spec(account.vector_profile)
     return AccountResponse(
@@ -420,7 +408,7 @@ def delete_account_route(
     try:
         with _account_locks[account.account_id]:
             report = delete_account(
-                account.account_id, purge=storage.purge_account, client=_client(), leases=rebuilds,
+                account.account_id, purge=storage.purge_account, engine=_engine(), leases=rebuilds,
                 lease_seconds=WRITE_LEASE_SECONDS,
             )
     except AccountBusy as busy:
@@ -431,7 +419,7 @@ def delete_account_route(
             status_code=409, detail="The account is busy (a rebuild, write or deletion is running); retry.",
             headers=headers,
         ) from None
-    except OpenSearchError as exc:
+    except EngineError as exc:
         raise _unavailable(exc) from None
     index = account.product_index
     _index_specs.pop(index, None)
@@ -457,8 +445,8 @@ def run_rebuild(job: RebuildJob, progress: Progress) -> RebuildResult | None:
         return None
     index = product_index_for(job.account_id)
     try:
-        return rebuild_product_index(
-            _client(), index, wanted, embed=embedder.embed_documents, progress=progress,  # type: ignore[union-attr]
+        return _engine().rebuild(
+            index, wanted, embed=embedder.embed_documents, progress=progress,  # type: ignore[union-attr]
             poll_seconds=REBUILD_POLL_SECONDS,
         )
     finally:
@@ -517,9 +505,9 @@ def set_vector_profile(
     updated = _store().set_vector_profile(account.account_id, request.vector_profile)
     assert updated is not None
     try:
-        exists = _client().index_exists(updated.product_index)
-        spec = _index_spec(_client(), updated.product_index) if exists else None
-    except OpenSearchError as exc:
+        exists = _engine().index_exists(updated.product_index)
+        spec = _index_spec(_engine(), updated.product_index) if exists else None
+    except EngineError as exc:
         raise _unavailable(exc) from None
     wanted = _spec(updated.vector_profile)
     if not exists or wanted is None or spec == wanted:
@@ -539,8 +527,8 @@ def reindex_catalog(response: Response, account: Account = Depends(require_accou
         raise HTTPException(status_code=409, detail="No embedding model is configured, so there is nothing to build.")
     _runner()
     try:
-        exists = _client().index_exists(account.product_index)
-    except OpenSearchError as exc:
+        exists = _engine().index_exists(account.product_index)
+    except EngineError as exc:
         raise _unavailable(exc) from None
     if not exists:
         return _nothing_to_rebuild(account, response)
@@ -608,24 +596,24 @@ def load_catalog_products(
     batch: ProductBatch, account: Account = Depends(require_account)
 ) -> LoadResponse | JSONResponse:
     """Add or replace products by ``product_id`` (up to 1000 per request). Re-sending a product updates it."""
-    opensearch = _client()
+    engine = _engine()
     with _account_locks[account.account_id], _write_lease(account.account_id):
         try:
-            exists = opensearch.index_exists(account.product_index)
-            refused = _product_quota(account, opensearch, exists, batch)
+            exists = engine.index_exists(account.product_index)
+            refused = _product_quota(account, engine, exists, batch)
             if refused is not None:
                 return refused
             if not exists:
-                create_aliased_index(opensearch, account.product_index, _spec(account.vector_profile))
+                engine.create_index(account.product_index, _spec(account.vector_profile))
                 _index_specs.pop(account.product_index, None)
             else:
-                ensure_attributes_mapping(opensearch, account.product_index)  # an index from before attributes
-            vectors = _usable(_index_spec(opensearch, account.product_index))
-            evidence = load_products(
-                opensearch, batch.products, account.product_index,
+                engine.ensure_attribute_fields(account.product_index)  # an index from before attributes
+            vectors = _usable(_index_spec(engine, account.product_index))
+            evidence = engine.load_products(
+                account.product_index, batch.products,
                 embed=embedder.embed_documents if vectors else None,  # type: ignore[union-attr]
             )
-        except (OpenSearchError, EmbeddingError) as exc:
+        except (EngineError, EmbeddingError) as exc:
             raise _unavailable(exc) from None
         finally:
             _attribute_types.pop(account.product_index, None)  # the load may have added attribute keys
@@ -638,11 +626,11 @@ def load_catalog_products(
 def delete_catalog_product(product_id: str, account: Account = Depends(require_account)) -> Response:
     with _account_locks[account.account_id], _write_lease(account.account_id):
         try:
-            opensearch = _client()
-            found = opensearch.index_exists(account.product_index) and opensearch.delete_document(
+            engine = _engine()
+            found = engine.index_exists(account.product_index) and engine.delete_product(
                 account.product_index, product_id
             )
-        except OpenSearchError as exc:
+        except EngineError as exc:
             raise _unavailable(exc) from None
     if not found:
         raise HTTPException(status_code=404, detail="No product with that ID.")
@@ -717,37 +705,35 @@ def suggest_catalog(
     completions, hidden = _completions(account, typed, body.limit, now)
     page = None
     if lookups_allowed(typed):
-        opensearch = _client()
+        engine = _engine()
         try:
-            if opensearch.index_exists(account.product_index):
-                category = _facet_types(opensearch, account.product_index, ["category"]).get("category") == "keyword"
-                page = suggest_products(
-                    opensearch, account.product_index, typed, size=body.limit, locale=body.locale, hidden=hidden,
+            if engine.index_exists(account.product_index):
+                category = _facet_types(engine, account.product_index, ["category"]).get("category") == "keyword"
+                page = engine.suggest(
+                    account.product_index, typed, size=body.limit, locale=body.locale, hidden=hidden,
                     category=category,
                 )
-        except OpenSearchError as exc:
+        except EngineError as exc:
             raise _unavailable(exc) from None
     return suggestion_response(typed, body.limit, completions, page)
 
 
-def _new_product_count(opensearch: OpenSearchClient, index: str, product_ids: Sequence[str]) -> int:
+def _new_product_count(engine: SearchEngine, index: str, product_ids: Sequence[str]) -> int:
     """How many of the distinct ``product_ids`` the index does not hold yet (ID lookup only, no documents)."""
     distinct = list(dict.fromkeys(product_ids))
-    hits = opensearch.search(index, {"size": len(distinct), "_source": False, "query": {"ids": {"values": distinct}}})
-    present = {str(hit["_id"]) for hit in hits.get("hits", {}).get("hits", [])}
-    return len(set(distinct) - present)
+    return len(set(distinct) - engine.existing_product_ids(index, distinct))
 
 
 def _product_quota(
-    account: Account, opensearch: OpenSearchClient, exists: bool, batch: ProductBatch
+    account: Account, engine: SearchEngine, exists: bool, batch: ProductBatch
 ) -> JSONResponse | None:
     """A refusal when loading ``batch`` would take a free account past its product cap, else None. Re-sending a
     product the index already holds is an update and does not count. Nothing has been written when this runs."""
     if usage is None or account.plan != "free" or free_max_products <= 0:
         return None
     incoming = [product.product_id for product in batch.products]
-    held = opensearch.count(account.product_index) if exists else 0
-    added = _new_product_count(opensearch, account.product_index, incoming) if exists else len(set(incoming))
+    held = engine.count(account.product_index) if exists else 0
+    added = _new_product_count(engine, account.product_index, incoming) if exists else len(set(incoming))
     if held + added <= free_max_products:
         return None
     return JSONResponse(
@@ -774,23 +760,23 @@ def search_catalog(
 
 def run_search(
     account: Account, request: ProductSearchRequest, *, merchandise: bool = True, rewrite: bool = True,
-    opensearch: OpenSearchClient | None = None,
+    engine: SearchEngine | None = None,
 ) -> ProductSearchResponse:
     """Search the account's catalogue, with its synonyms and rules unless ``merchandise`` is False, and without
-    approved rewrites when ``rewrite`` is False (query completions are checked that way). ``opensearch`` replaces the
-    shared client (the background suggestion miner uses its own, with a shorter timeout).
+    approved rewrites when ``rewrite`` is False (query completions are checked that way). ``engine`` replaces the
+    shared engine (the background jobs use their own, with a shorter timeout).
 
     When the query finds nothing and the account has an approved rewrite for it, the rewrite is searched instead
     (same filters, locale and paging), once. No model runs here: rewrites are proposed offline and approved by a person.
     """
-    response = _search_once(account, request, merchandise=merchandise, opensearch=opensearch)
+    response = _search_once(account, request, merchandise=merchandise, engine=engine)
     if not (merchandise and rewrite) or merchandising is None or response.error is not None or response.total_matches != 0:
         return response
     approved = merchandising.approved_rewrite(account.account_id, request.query)
     if approved is None:
         return response
     rescued = _search_once(
-        account, request.model_copy(update={"query": approved.rewrite}), merchandise=True, opensearch=opensearch
+        account, request.model_copy(update={"query": approved.rewrite}), merchandise=True, engine=engine
     )
     if rescued.error is not None or rescued.total_matches == 0:
         return response
@@ -798,15 +784,15 @@ def run_search(
 
 
 def _search_once(
-    account: Account, request: ProductSearchRequest, *, merchandise: bool, opensearch: OpenSearchClient | None = None
+    account: Account, request: ProductSearchRequest, *, merchandise: bool, engine: SearchEngine | None = None
 ) -> ProductSearchResponse:
-    opensearch = opensearch or _client()
+    engine = engine or _engine()
     try:
-        if not opensearch.index_exists(account.product_index):
+        if not engine.index_exists(account.product_index):
             return ProductSearchResponse(page=request.page, page_size=request.page_size)
-        spec = _index_spec(opensearch, account.product_index)
-        types = _facet_types(opensearch, account.product_index, request.facets) if request.facets else {}
-    except OpenSearchError as exc:
+        spec = _index_spec(engine, account.product_index)
+        types = _facet_types(engine, account.product_index, request.facets) if request.facets else {}
+    except EngineError as exc:
         raise _unavailable(exc) from None
     variants: tuple[str, ...] = ()
     rules: list = []  # type: ignore[type-arg]
@@ -817,13 +803,13 @@ def _search_once(
         )
 
     def fetch(product_ids: list[str]):  # type: ignore[no-untyped-def]
-        return fetch_products(
-            opensearch, account.product_index, product_ids, request.locale, request.filter_map()
+        return engine.fetch_products(
+            account.product_index, product_ids, request.locale, request.filter_map()
         )
 
     usable = _usable(spec)
-    response = OpenSearchProductService(
-        opensearch,
+    response = ProductSearchService(
+        engine,
         account.product_index,
         embedder=embedder if usable else None,
         vector_weight=vector_weight,
@@ -892,9 +878,9 @@ def get_usage(account: Account = Depends(require_account)) -> UsageResponse:
     if usage is None:
         raise HTTPException(status_code=503, detail="Usage metering is not enabled.")
     try:
-        opensearch = _client()
-        count = opensearch.count(account.product_index) if opensearch.index_exists(account.product_index) else 0
-    except OpenSearchError as exc:
+        engine = _engine()
+        count = engine.count(account.product_index) if engine.index_exists(account.product_index) else 0
+    except EngineError as exc:
         raise _unavailable(exc) from None
     snapshot = usage.get(account.account_id)
     capped = account.plan == "free"

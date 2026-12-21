@@ -21,7 +21,7 @@ from app.config import settings_from_env
 PASSWORD = "s3cret-not-real"
 # The module globals create_app sets; restored after each test that calls it.
 CATALOG_STATE = (
-    "storage", "store", "client", "signup_mode", "signup_verifier", "embedder", "vector_weight", "cjk_vector_weight",
+    "storage", "store", "engine", "signup_mode", "signup_verifier", "embedder", "vector_weight", "cjk_vector_weight",
     "query_log", "merchandising", "rebuilds", "rebuild_runner", "usage", "writer",
 )
 

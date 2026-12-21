@@ -107,7 +107,7 @@ def mine_suggestions(
     return MineReport(stored=stored, **counts)
 
 
-def catalogue_verify(account: Account, *, opensearch: object | None = None) -> Verify:
+def catalogue_verify(account: Account, *, engine: object | None = None) -> Verify:
     """The check a completion must pass, as search runs it: (matches with the account's synonyms and rules and no
     approved rewrite, matches without merchandising). Raises when the catalogue search fails."""
     from app.routes import catalog  # noqa: PLC0415
@@ -115,12 +115,12 @@ def catalogue_verify(account: Account, *, opensearch: object | None = None) -> V
 
     def verify(text: str) -> tuple[int, int]:
         request = ProductSearchRequest(query=text, page_size=1)
-        with_merch = catalog.run_search(account, request, merchandise=True, rewrite=False, opensearch=opensearch)  # type: ignore[arg-type]
+        with_merch = catalog.run_search(account, request, merchandise=True, rewrite=False, engine=engine)  # type: ignore[arg-type]
         if with_merch.error is not None:
             raise RuntimeError("catalogue search failed")
         if with_merch.total_matches == 0:
             return 0, 0
-        plain = catalog.run_search(account, request, merchandise=False, opensearch=opensearch)  # type: ignore[arg-type]
+        plain = catalog.run_search(account, request, merchandise=False, engine=engine)  # type: ignore[arg-type]
         if plain.error is not None:
             raise RuntimeError("catalogue search failed")
         return with_merch.total_matches, plain.total_matches
@@ -146,14 +146,11 @@ def _wire_catalogue(settings: object) -> None:
     """Point the catalogue module at the cluster and embedder the API uses, so search here ranks as it does there.
     Unlike the rewrite job, merchandising stays on: a completion is checked with enabled synonyms and rules."""
     from app.embedding import create_embedder  # noqa: PLC0415
-    from app.opensearch.client import OpenSearchClient  # noqa: PLC0415
+    from app.engine import create_engine  # noqa: PLC0415
     from app.routes import catalog  # noqa: PLC0415
 
     s = settings  # type: ignore[assignment]
-    catalog.client = OpenSearchClient(
-        s.opensearch_url or "", username=s.opensearch_username, password=s.opensearch_password,  # type: ignore[attr-defined]
-        verify_tls=s.opensearch_verify_tls, timeout=s.request_timeout_seconds,  # type: ignore[attr-defined]
-    )
+    catalog.engine = create_engine(s)
     catalog.embedder = create_embedder(s) if s.features.hybrid else None  # type: ignore[attr-defined]
     catalog.vector_weight = s.hybrid_vector_weight  # type: ignore[attr-defined]
     catalog.cjk_vector_weight = s.hybrid_vector_weight_cjk  # type: ignore[attr-defined]

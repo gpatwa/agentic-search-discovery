@@ -13,12 +13,12 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from tests.test_catalog_api import FakeEmbedder, _product, _sign_up, cluster, model  # noqa: F401 - fixtures
 
+from app.engine.opensearch import OpenSearchEngine
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.products import (
     Facet,
     FacetValue,
     ProductHit,
-    attribute_types,
     facet_aggregations,
     facet_kinds,
     facets_from_aggregations,
@@ -117,7 +117,9 @@ def test_no_facets_requested_means_none_and_no_aggs_are_sent(cluster, api, monke
             bodies.append(json.loads(request.content))
         return original(request)
 
-    monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    monkeypatch.setattr(
+        catalog, "engine", OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    )
     found = _search(api, key)
     assert found["facets"] == {} and found["total_matches"] == 5
     assert bodies and all("aggs" not in body for body in bodies)
@@ -161,7 +163,9 @@ def test_unknown_key_is_empty_and_sends_no_aggregation(cluster, api, monkeypatch
             bodies.append(json.loads(request.content))
         return original(request)
 
-    monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    monkeypatch.setattr(
+        catalog, "engine", OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    )
     found = _search(api, key, facets=["nothing", "category"])
     assert found["facets"]["nothing"] == {"type": "values", "values": [], "min": None, "max": None, "count": 0}
     assert _values(found["facets"]["category"])[0] == ("Sofas", 3)
@@ -189,7 +193,9 @@ def test_aggregations_come_from_the_widened_run(cluster, api, monkeypatch) -> No
             seen.append((body["query"]["multi_match"]["operator"], response.json()))
         return response
 
-    monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    monkeypatch.setattr(
+        catalog, "engine", OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    )
     found = _search(api, key, "grey chair", facets=["category"])  # no product has both words: widen to any word
     assert found["match"] == "any" and found["total_matches"] == 2
     assert [operator for operator, _ in seen] == ["and", "or"]
@@ -281,8 +287,8 @@ def test_the_type_cache_is_dropped_by_a_load_that_adds_a_key(cluster, api) -> No
 def test_the_types_are_read_once_per_index_until_a_load(cluster, api, monkeypatch) -> None:  # noqa: F811
     key = _catalogue(api)
     reads: list[str] = []
-    real = catalog.attribute_types
-    monkeypatch.setattr(catalog, "attribute_types", lambda c, i: reads.append(i) or real(c, i))
+    real = catalog.engine.attribute_types
+    monkeypatch.setattr(catalog.engine, "attribute_types", lambda i: reads.append(i) or real(i))
     for _ in range(3):
         _search(api, key, facets=["category"])
     assert len(reads) == 1
@@ -301,7 +307,7 @@ def _hit(pid: str, brand: str = "", **attributes) -> ProductHit:  # type: ignore
 def test_attribute_types_reads_the_mapping(cluster, api) -> None:  # noqa: F811
     key = _catalogue(api)
     index = next(iter(cluster.indexes))
-    assert attribute_types(catalog._client(), index) == {
+    assert catalog._engine().attribute_types(index) == {
         "category": "keyword", "in_stock": "boolean", "price": "double", "tags": "keyword",
     }
     assert key  # the account owns the index above

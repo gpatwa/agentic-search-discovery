@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from app.analytics import QueryLog
 from app.embedding.azure_openai import EmbeddingError
+from app.engine.opensearch import OpenSearchEngine
 from app.opensearch.client import OpenSearchClient
 from app.routes import catalog
 from app.routes.rebuild_runner import RebuildRunner
@@ -322,7 +323,9 @@ class InlineExecutor(Executor):
 def cluster(backend, monkeypatch) -> FakeCluster:
     fake = FakeCluster()
     monkeypatch.setattr(catalog, "store", backend.accounts())
-    monkeypatch.setattr(catalog, "client", OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(fake)))
+    monkeypatch.setattr(
+        catalog, "engine", OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(fake)))
+    )
     monkeypatch.setattr(catalog, "signup_mode", "open")
     monkeypatch.setattr(catalog, "storage", backend.storage)
     monkeypatch.setattr(catalog, "embedder", None)

@@ -24,6 +24,7 @@ from app.dataplane.snapshot import ConfigSnapshot
 from app.dataplane.writer import BackgroundWriter
 from app.demo_data import load_demo_catalog
 from app.embedding import HashingEmbedder, create_embedder
+from app.engine.opensearch import OpenSearchEngine
 from app.intelligence.adapter import GuardedIntentGenerator
 from app.intelligence.guardrail import CatalogGroundingGuardrail
 from app.intelligence.precompute import PrecomputedQueryUnderstanding, SnapshotError, load_snapshot
@@ -64,23 +65,19 @@ def build_scheduler(settings, storage: Storage | None) -> JobScheduler | None:  
     ):
         return None
     runs = storage.job_runs()
-    miner_client = OpenSearchClient(
-        settings.opensearch_url or "",
-        username=settings.opensearch_username,
-        password=settings.opensearch_password,
-        verify_tls=settings.opensearch_verify_tls,
-        timeout=min(settings.request_timeout_seconds, MINER_TIMEOUT_SECONDS),
+    miner_engine = OpenSearchEngine.from_settings(
+        settings, timeout=min(settings.request_timeout_seconds, MINER_TIMEOUT_SECONDS)
     )
     job = mining_job(
         accounts=catalog.store, query_log=catalog.query_log, merchandising=catalog.merchandising, runs=runs,
-        interval_seconds=settings.suggestion_mining_seconds, opensearch=miner_client,
+        interval_seconds=settings.suggestion_mining_seconds, engine=miner_engine,
     )
     jobs = [job]
     factory = provider_factory(settings)
     if factory is not None:
         jobs.append(rewrite_job(
             accounts=catalog.store, query_log=catalog.query_log, merchandising=catalog.merchandising, runs=runs,
-            provider=factory, interval_seconds=settings.rewrite_seconds, opensearch=miner_client,
+            provider=factory, interval_seconds=settings.rewrite_seconds, engine=miner_engine,
         ))
     return JobScheduler(
         runs, jobs, tick_seconds=settings.job_tick_seconds, accounts_per_tick=settings.job_accounts_per_tick,
@@ -116,9 +113,10 @@ def create_app() -> FastAPI:
             verify_tls=settings.opensearch_verify_tls,
             timeout=settings.request_timeout_seconds,
         )
-        products.service = products.OpenSearchProductService(client)
-        products.suggest_client = client
-        catalog.client = client
+        engine = OpenSearchEngine(client)
+        products.service = products.ProductSearchService(engine)
+        products.suggest_engine = engine
+        catalog.engine = engine
         catalog.embedder = embedder if settings.features.hybrid else None
         search.service = OpenSearchSearchService(
             OpenSearchRetriever(client),
@@ -135,8 +133,8 @@ def create_app() -> FastAPI:
         )
     else:
         products.service = products.UnconfiguredProductService()
-        products.suggest_client = None
-        catalog.client = None
+        products.suggest_engine = None
+        catalog.engine = None
         catalog.embedder = None
         search.service = search.LocalSearchService(
             documents, users, embedder=embedder, features=settings.features, intent_adapter=intent_observer,

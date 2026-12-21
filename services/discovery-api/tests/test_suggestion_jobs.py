@@ -382,9 +382,9 @@ def opensearch_env(monkeypatch, tmp_path):
     monkeypatch.setenv("DISCOVERY_OPENSEARCH_URL", "http://localhost:9")
     from app.routes import home, products, search  # noqa: PLC0415
 
-    for module, name in ((home, "service"), (products, "service"), (products, "suggest_client"), (search, "service")):
+    for module, name in ((home, "service"), (products, "service"), (products, "suggest_engine"), (search, "service")):
         monkeypatch.setattr(module, name, getattr(module, name))
-    for name in ("client", "embedder", "store", "storage", "merchandising", "query_log", "rebuilds",
+    for name in ("engine", "embedder", "store", "storage", "merchandising", "query_log", "rebuilds",
                  "rebuild_runner", "usage", "writer"):
         monkeypatch.setattr(catalog, name, getattr(catalog, name))
     monkeypatch.setattr(merchandising, "scheduler", merchandising.scheduler)

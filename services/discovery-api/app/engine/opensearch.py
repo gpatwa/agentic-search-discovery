@@ -1,0 +1,181 @@
+"""The OpenSearch implementation of ``SearchEngine``: thin wrappers over ``app.opensearch`` (client and products).
+
+OpenSearch specifics stay here: an account's index name is an alias over a dated concrete index
+(``<alias>-<20 digits>``), rebuilds copy inside the cluster as a task and swap the alias, hybrid search fuses two
+queries by weighted reciprocal rank fusion, and indexes from before product attributes get the mapping added.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+
+from app.engine.types import (
+    DEFAULT_VECTOR_PROFILE,
+    DocumentEmbedder,
+    EmbeddingSpec,
+    LoadEvidence,
+    ProductHit,
+    ProductPage,
+    Rebuild,
+    Rerank,
+    SuggestPage,
+    VectorProfile,
+)
+from app.ingest import ProductRecord
+from app.opensearch import products
+from app.opensearch.client import OpenSearchClient
+
+
+class OpenSearchEngine:
+    def __init__(self, client: OpenSearchClient) -> None:
+        self.client = client
+
+    def __repr__(self) -> str:
+        return f"OpenSearchEngine({self.client!r})"
+
+    @classmethod
+    def from_settings(cls, settings: object, *, timeout: float | None = None) -> OpenSearchEngine:
+        """An engine for the cluster in ``settings`` (``app.config.Settings``); ``timeout`` overrides the request
+        timeout."""
+        s = settings
+        return cls(OpenSearchClient(
+            s.opensearch_url or "",  # type: ignore[attr-defined]
+            username=s.opensearch_username,  # type: ignore[attr-defined]
+            password=s.opensearch_password,  # type: ignore[attr-defined]
+            verify_tls=s.opensearch_verify_tls,  # type: ignore[attr-defined]
+            timeout=s.request_timeout_seconds if timeout is None else timeout,  # type: ignore[attr-defined]
+        ))
+
+    def close(self) -> None:
+        self.client.close()
+
+    # Indexes
+
+    def index_exists(self, index: str) -> bool:
+        return self.client.index_exists(index)
+
+    def count(self, index: str) -> int:
+        return self.client.count(index)
+
+    def create_index(self, index: str, embedding: EmbeddingSpec | None) -> None:
+        products.create_aliased_index(self.client, index, embedding)
+
+    def ensure_attribute_fields(self, index: str) -> bool:
+        return products.ensure_attributes_mapping(self.client, index)
+
+    def index_embedding(self, index: str) -> EmbeddingSpec | None:
+        return products.index_embedding(self.client, index)
+
+    def attribute_types(self, index: str) -> dict[str, str]:
+        return products.attribute_types(self.client, index)
+
+    def rebuild(
+        self,
+        index: str,
+        embedding: EmbeddingSpec | None,
+        *,
+        embed: DocumentEmbedder | None = None,
+        progress: Callable[[int, int], None] | None = None,
+        poll_seconds: float = 1.0,
+    ) -> Rebuild | None:
+        return products.rebuild_product_index(
+            self.client, index, embedding, embed=embed, progress=progress, poll_seconds=poll_seconds
+        )
+
+    def account_indexes(self, index: str) -> list[str]:
+        """The concrete indexes behind ``index``: its alias targets, a plain index named exactly ``index`` (an
+        account from before aliases), and orphaned dated indexes (``<index>-`` plus 20 digits) no alias points at."""
+        found = set(self.client.alias_targets(index))
+        if not found and self.client.index_exists(index):
+            found.add(index)
+        dated = re.compile(rf"^{re.escape(index)}-\d{{20}}$")
+        found.update(name for name in self.client.indices_matching(f"{index}-*") if dated.match(name))
+        return sorted(found)
+
+    def delete_index(self, name: str) -> None:
+        self.client.delete_index(name)
+
+    # Products
+
+    def load_products(
+        self, index: str, records: Iterable[ProductRecord], *, embed: DocumentEmbedder | None = None
+    ) -> LoadEvidence:
+        return products.load_products(self.client, records, index, embed=embed)
+
+    def delete_product(self, index: str, product_id: str) -> bool:
+        return self.client.delete_document(index, product_id)
+
+    def existing_product_ids(self, index: str, product_ids: Sequence[str]) -> set[str]:
+        distinct = list(dict.fromkeys(product_ids))
+        hits = self.client.search(
+            index, {"size": len(distinct), "_source": False, "query": {"ids": {"values": distinct}}}
+        )
+        return {str(hit["_id"]) for hit in hits.get("hits", {}).get("hits", [])}
+
+    def fetch_products(
+        self,
+        index: str,
+        product_ids: Sequence[str],
+        locale: str | None = None,
+        filters: Mapping[str, object] | None = None,
+    ) -> dict[str, ProductHit]:
+        return products.fetch_products(self.client, index, product_ids, locale, filters)
+
+    # Queries
+
+    def search(
+        self,
+        index: str,
+        query: str,
+        *,
+        page: int = 1,
+        page_size: int = 10,
+        locale: str | None = None,
+        variants: Sequence[str] = (),
+        rerank: Rerank | None = None,
+        filters: Mapping[str, object] | None = None,
+        facets: Mapping[str, str | None] | None = None,
+        facet_size: int = 10,
+    ) -> ProductPage:
+        return products.search_page(
+            self.client, query, page=page, page_size=page_size, locale=locale, index=index, variants=variants,
+            rerank=rerank, filters=filters, facets=facets, facet_size=facet_size,
+        )
+
+    def hybrid_search(
+        self,
+        index: str,
+        query: str,
+        vector: Sequence[float],
+        *,
+        vector_weight: float,
+        profile: VectorProfile = DEFAULT_VECTOR_PROFILE,
+        page: int = 1,
+        page_size: int = 10,
+        locale: str | None = None,
+        variants: Sequence[str] = (),
+        rerank: Rerank | None = None,
+        filters: Mapping[str, object] | None = None,
+        facets: Mapping[str, str | None] | None = None,
+        facet_size: int = 10,
+    ) -> ProductPage:
+        return products.hybrid_search_page(
+            self.client, query, vector, vector_weight=vector_weight, profile=profile, page=page, page_size=page_size,
+            locale=locale, index=index, variants=variants, rerank=rerank, filters=filters, facets=facets,
+            facet_size=facet_size,
+        )
+
+    def suggest(
+        self,
+        index: str,
+        text: str,
+        *,
+        size: int,
+        locale: str | None = None,
+        hidden: Sequence[str] = (),
+        category: bool = False,
+    ) -> SuggestPage:
+        return products.suggest_products(
+            self.client, index, text, size=size, locale=locale, hidden=hidden, category=category
+        )

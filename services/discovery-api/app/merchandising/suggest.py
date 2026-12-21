@@ -198,14 +198,11 @@ def _build_provider(args: argparse.Namespace, settings: object) -> tuple[object,
 def _wire_catalogue(settings: object) -> None:
     """Point the catalogue module at the cluster and embedder the API uses, so search here ranks as it does there."""
     from app.embedding import create_embedder  # noqa: PLC0415
-    from app.opensearch.client import OpenSearchClient  # noqa: PLC0415
+    from app.engine import create_engine  # noqa: PLC0415
     from app.routes import catalog  # noqa: PLC0415
 
     s = settings  # type: ignore[assignment]
-    catalog.client = OpenSearchClient(
-        s.opensearch_url or "", username=s.opensearch_username, password=s.opensearch_password,  # type: ignore[attr-defined]
-        verify_tls=s.opensearch_verify_tls, timeout=s.request_timeout_seconds,  # type: ignore[attr-defined]
-    )
+    catalog.engine = create_engine(s)
     catalog.embedder = create_embedder(s) if s.features.hybrid else None  # type: ignore[attr-defined]
     catalog.vector_weight = s.hybrid_vector_weight  # type: ignore[attr-defined]
     catalog.cjk_vector_weight = s.hybrid_vector_weight_cjk  # type: ignore[attr-defined]

@@ -21,10 +21,9 @@ from tests.test_catalog_api import (  # noqa: F401 - fixtures
 from tests.test_signup_protection import KEYS, Jwks, _verifier
 
 from app.accounts import delete
-from app.accounts.deletion import account_indexes
 from app.accounts.store import product_index_for
+from app.engine import opensearch as engine_module
 from app.merchandising.models import Condition, Pin, RewriteBody, RuleBody, SynonymBody
-from app.opensearch import client as client_module
 from app.opensearch.client import OpenSearchClient
 from app.routes import catalog
 
@@ -243,13 +242,12 @@ def test_the_owner_table_is_neither_purged_nor_guarded_but_the_jobs_with_owners_
 
 
 def test_account_indexes_matches_exact_names_only(cluster) -> None:  # noqa: F811
-    client = catalog.client
     alias = "discovery-products-v2-acct-1"
     cluster.indexes.update({
         f"{alias}-{DATED}": {}, f"{alias}-backup": {}, f"{alias}-12": {}, f"{alias}-{DATED}-x": {},
         f"x{alias}-{DATED}": {}, "discovery-products-v2-acct-10-" + DATED: {},
     })
-    assert account_indexes(client, alias) == [f"{alias}-{DATED}"]
+    assert catalog.engine.account_indexes(alias) == [f"{alias}-{DATED}"]
 
 
 # The operator command -----------------------------------------------------------------------------------------------
@@ -260,7 +258,7 @@ def cli_env(cluster, backend, monkeypatch):  # noqa: F811
     monkeypatch.setenv("DISCOVERY_SEARCH_BACKEND", "opensearch")
     monkeypatch.setenv("DISCOVERY_OPENSEARCH_URL", "http://fake:9200")
     monkeypatch.setattr(
-        client_module, "OpenSearchClient",
+        engine_module, "OpenSearchClient",
         lambda url, **kw: OpenSearchClient(url, transport=httpx.MockTransport(cluster)),
     )
 
@@ -317,7 +315,7 @@ def test_a_write_that_waited_through_a_deletion_does_not_recreate_the_index(clus
     def the_deletion_finishes_meanwhile(seconds: float) -> None:
         catalog.rebuilds.release(aid, "deleter")
         catalog.delete_account(
-            aid, purge=catalog.storage.purge_account, client=catalog.client, leases=catalog.rebuilds, lease_seconds=60
+            aid, purge=catalog.storage.purge_account, engine=catalog.engine, leases=catalog.rebuilds, lease_seconds=60
         )
         monkeypatch.setattr(catalog.time, "sleep", real_sleep)
 

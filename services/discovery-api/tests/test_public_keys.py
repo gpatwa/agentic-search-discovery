@@ -318,7 +318,7 @@ DOCS_ROUTES = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 def real_app():
     saved = {
         name: getattr(catalog, name)
-        for name in ("store", "client", "embedder", "signup_mode", "usage", "rebuilds", "rebuild_runner",
+        for name in ("store", "engine", "embedder", "signup_mode", "usage", "rebuilds", "rebuild_runner",
                      "merchandising", "query_log", "storage", "signup_verifier", "writer")
     }
     application = create_app()

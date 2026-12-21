@@ -31,7 +31,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from app.accounts.deletion import AccountBusy, delete_account  # noqa: PLC0415
     from app.config import settings_from_env  # noqa: PLC0415
-    from app.opensearch.client import OpenSearchClient, OpenSearchError  # noqa: PLC0415
+    from app.engine import EngineError, create_engine  # noqa: PLC0415
     from app.storage.stores import open_storage  # noqa: PLC0415
 
     settings = settings_from_env()
@@ -40,24 +40,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     storage = open_storage(settings)
     assert storage is not None
-    client = OpenSearchClient(
-        settings.opensearch_url or "", username=settings.opensearch_username, password=settings.opensearch_password,
-        verify_tls=settings.opensearch_verify_tls, timeout=settings.request_timeout_seconds,
-    )
+    engine = create_engine(settings)
     try:
         report = delete_account(
-            args.account_id, purge=storage.purge_account, client=client, leases=storage.rebuilds(),
+            args.account_id, purge=storage.purge_account, engine=engine, leases=storage.rebuilds(),
             lease_seconds=settings.rebuild_lease_seconds,
         )
     except AccountBusy as busy:
         print(f"account is busy ({busy.purpose or 'rebuild'}); try again when it finishes")
         return 2
-    except (OpenSearchError, OSError) as exc:
+    except (EngineError, OSError) as exc:
         print(f"deletion failed: {type(exc).__name__}; nothing in the accounts database was changed")
         return 1
     finally:
         storage.close()
-        client.close()
+        engine.close()
     out = asdict(report)
     out["account_row_found"] = report.rows.get("accounts", 0) > 0
     if not out["account_row_found"]:
