@@ -1,0 +1,151 @@
+"""What the catalogue needs from a search engine: one protocol, so a second engine can sit behind the same API.
+
+Every method takes the account's index name (``app.accounts.store.product_index_for``), which is a stable name the
+engine may implement as an alias over dated indexes. Query syntax stays inside the implementation: callers pass
+text, filters, facet kinds and a rerank function, never engine query bodies. Methods raise ``EngineError`` (and
+``EngineUnavailable`` when the engine cannot be reached), from ``app.engine.errors``.
+
+Merchandising (synonym variants, rules, rewrites), quotas and accounts stay in the layer above; an engine only
+indexes, finds and counts.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Protocol
+
+from app.engine.types import (
+    DEFAULT_VECTOR_PROFILE,
+    DocumentEmbedder,
+    EmbeddingSpec,
+    LoadEvidence,
+    ProductHit,
+    ProductPage,
+    Rebuild,
+    Rerank,
+    SuggestPage,
+    VectorProfile,
+)
+from app.ingest import ProductRecord
+
+
+class SearchEngine(Protocol):
+    # Lifecycle
+
+    def close(self) -> None:
+        """Release connections."""
+
+    # Indexes
+
+    def index_exists(self, index: str) -> bool: ...
+
+    def count(self, index: str) -> int:
+        """Products in the index."""
+
+    def create_index(self, index: str, embedding: EmbeddingSpec | None) -> None:
+        """Create the index, with a vector field for ``embedding`` (None: keyword only), so it can later be rebuilt
+        and swapped without downtime."""
+
+    def ensure_attribute_fields(self, index: str) -> bool:
+        """Bring an index made before product attributes existed up to date; True if anything changed. An engine
+        with no fixed schema does nothing."""
+
+    def index_embedding(self, index: str) -> EmbeddingSpec | None:
+        """The model and profile the existing index holds vectors for, or None for a keyword-only index."""
+
+    def attribute_types(self, index: str) -> dict[str, str]:
+        """The type of each attribute key the index has seen: ``keyword``, ``boolean`` or ``double``."""
+
+    def rebuild(
+        self,
+        index: str,
+        embedding: EmbeddingSpec | None,
+        *,
+        embed: DocumentEmbedder | None = None,
+        progress: Callable[[int, int], None] | None = None,
+        poll_seconds: float = 1.0,
+    ) -> Rebuild | None:
+        """Copy the products into a new index built for ``embedding`` and swap it in atomically; searches keep
+        working on the old one until then. ``progress(done, total)`` is called as products are copied; an exception
+        from it aborts the rebuild. None when there is no index. The caller holds writes off meanwhile."""
+
+    def account_indexes(self, index: str) -> list[str]:
+        """Every stored index belonging to ``index`` (current, legacy and orphaned), by exact name, for deletion."""
+
+    def delete_index(self, name: str) -> None:
+        """Delete one stored index; deleting one that is already gone is not an error."""
+
+    # Products
+
+    def load_products(
+        self, index: str, records: Iterable[ProductRecord], *, embed: DocumentEmbedder | None = None
+    ) -> LoadEvidence:
+        """Upsert products by ``product_id``, with vectors from ``embed`` when given."""
+
+    def delete_product(self, index: str, product_id: str) -> bool:
+        """Delete one product, visible to the next search; True if it existed."""
+
+    def existing_product_ids(self, index: str, product_ids: Sequence[str]) -> set[str]:
+        """Which of the distinct ``product_ids`` the index holds (no documents read)."""
+
+    def fetch_products(
+        self,
+        index: str,
+        product_ids: Sequence[str],
+        locale: str | None = None,
+        filters: Mapping[str, object] | None = None,
+    ) -> dict[str, ProductHit]:
+        """The products with these IDs that pass ``locale`` and ``filters`` (rule pins), by ID."""
+
+    # Queries
+
+    def search(
+        self,
+        index: str,
+        query: str,
+        *,
+        page: int = 1,
+        page_size: int = 10,
+        locale: str | None = None,
+        variants: Sequence[str] = (),
+        rerank: Rerank | None = None,
+        filters: Mapping[str, object] | None = None,
+        facets: Mapping[str, str | None] | None = None,
+        facet_size: int = 10,
+    ) -> ProductPage:
+        """Keyword search. Every word must match, widening to any word when nothing does (``ProductPage.match``).
+        ``variants`` are synonym expansions searched alongside the query; ``rerank`` reorders a fixed window
+        (merchandising rules); ``facets`` maps each requested key to its kind (``app.engine.types.facet_kinds``)."""
+
+    def hybrid_search(
+        self,
+        index: str,
+        query: str,
+        vector: Sequence[float],
+        *,
+        vector_weight: float,
+        profile: VectorProfile = DEFAULT_VECTOR_PROFILE,
+        page: int = 1,
+        page_size: int = 10,
+        locale: str | None = None,
+        variants: Sequence[str] = (),
+        rerank: Rerank | None = None,
+        filters: Mapping[str, object] | None = None,
+        facets: Mapping[str, str | None] | None = None,
+        facet_size: int = 10,
+    ) -> ProductPage:
+        """Keyword and vector results fused into one ranking, ``vector_weight`` times the keyword side's weight.
+        Same arguments and answer as ``search``, with ``retrieval`` set to ``hybrid``."""
+
+    def suggest(
+        self,
+        index: str,
+        text: str,
+        *,
+        size: int,
+        locale: str | None = None,
+        hidden: Sequence[str] = (),
+        category: bool = False,
+    ) -> SuggestPage:
+        """Autocomplete: products, brands and (when ``category``) category values matching the typed prefix, never
+        the ``hidden`` product IDs."""

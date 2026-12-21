@@ -8,12 +8,14 @@ from urllib.parse import quote
 
 import httpx
 
+from app.engine.errors import EngineError, EngineUnavailable
 
-class OpenSearchError(RuntimeError):
+
+class OpenSearchError(EngineError):
     """The cluster rejected a request."""
 
 
-class OpenSearchUnavailable(OpenSearchError):
+class OpenSearchUnavailable(OpenSearchError, EngineUnavailable):
     """The cluster could not be reached or answered with a server error; callers may degrade."""
 
 

@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.engine.opensearch import OpenSearchEngine
 from app.main import create_app
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.products import MAX_WINDOW, search_page
@@ -68,8 +69,8 @@ def cluster() -> FakeCluster:
 def client(cluster: FakeCluster):
     application = create_app()
     previous = products.service
-    products.service = products.OpenSearchProductService(
-        OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(cluster))
+    products.service = products.ProductSearchService(
+        OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(cluster)))
     )
     yield TestClient(application)
     products.service = previous
@@ -131,8 +132,8 @@ def test_blank_query_returns_a_typed_error_without_calling_the_cluster(
 def test_cluster_failure_fails_closed_with_no_detail(cluster: FakeCluster) -> None:
     application = create_app()
     failing = FakeCluster(status=500)
-    products.service = products.OpenSearchProductService(
-        OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(failing))
+    products.service = products.ProductSearchService(
+        OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(failing)))
     )
     try:
         data = _post(TestClient(application)).json()

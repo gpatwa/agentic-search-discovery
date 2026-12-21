@@ -3,7 +3,7 @@
 The job considers every account with searches in the mining window, and every account whose last run stored
 completions (so a set whose searches stopped is cleared rather than left to age out). It runs the same
 ``mine_suggestions`` as the operator command, with the same thresholds and privacy filter, checking each completion
-against the catalogue through its own OpenSearch client (a shorter timeout and its own connections, so it never
+against the catalogue through its own engine client (a shorter timeout and its own connections, so it never
 queues behind or holds up shop searches). A run that takes longer than ``budget_seconds`` stops without writing.
 No model runs here.
 """
@@ -41,7 +41,7 @@ def mining_job(
     merchandising: MerchandisingStore,
     runs: JobRunStore,
     interval_seconds: float,
-    opensearch: object | None = None,
+    engine: object | None = None,
     budget_seconds: float = BUDGET_SECONDS,
     clock: Callable[[], float] = time.monotonic,
 ) -> Job:
@@ -62,7 +62,7 @@ def mining_job(
 
         report = mine_suggestions(
             account=account, query_log=query_log, store=merchandising,
-            verify=catalogue_verify(account, opensearch=opensearch), days=DAYS, min_searches=MIN_SEARCHES,
+            verify=catalogue_verify(account, engine=engine), days=DAYS, min_searches=MIN_SEARCHES,
             min_days=MIN_DAYS, keep_alive=alive,
         )
         return Outcome(output_count=report.stored, result=asdict(report))

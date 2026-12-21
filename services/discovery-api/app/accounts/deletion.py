@@ -1,8 +1,8 @@
 """Delete an account and everything the service keeps for it.
 
 Order matters. The account lease (purpose ``delete``) is taken first, so no load, rebuild or second deletion runs
-alongside. Then the OpenSearch indexes go, by exact name. Only then are the database rows purged, in one transaction.
-If OpenSearch fails, no row has changed, so the account and its key still work and the same request can be
+alongside. Then the engine's indexes go, by exact name. Only then are the database rows purged, in one transaction.
+If the engine fails, no row has changed, so the account and its key still work and the same request can be
 retried; deleting an index that is already gone is not an error. Not removed: OpenSearch query-insights indexes,
 server logs, backups.
 """
@@ -10,12 +10,11 @@ server logs, backups.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.accounts.rebuilds import RebuildJob, RebuildStore, new_holder
-from app.opensearch.client import OpenSearchClient
+from app.engine import SearchEngine
 from app.storage import Database
 
 logger = logging.getLogger(__name__)
@@ -72,19 +71,8 @@ def purge_rows(db: Database, account_id: str) -> dict[str, int]:
         }
 
 
-def account_indexes(client: OpenSearchClient, alias: str) -> list[str]:
-    """The concrete indexes to delete for ``alias``: its targets, a plain index named exactly ``alias`` (an account
-    from before aliases), and orphaned dated indexes (``<alias>-`` plus 20 digits) that no alias points at."""
-    found = set(client.alias_targets(alias))
-    if not found and client.index_exists(alias):
-        found.add(alias)
-    dated = re.compile(rf"^{re.escape(alias)}-\d{{20}}$")
-    found.update(name for name in client.indices_matching(f"{alias}-*") if dated.match(name))
-    return sorted(found)
-
-
 def delete_account(
-    account_id: str, *, purge: Callable[[str], dict[str, int]], client: OpenSearchClient, leases: RebuildStore,
+    account_id: str, *, purge: Callable[[str], dict[str, int]], engine: SearchEngine, leases: RebuildStore,
     lease_seconds: float,
 ) -> DeletionReport:
     """``purge`` removes the account's rows: ``Storage.purge_account``."""
@@ -98,9 +86,9 @@ def delete_account(
         job = leases.active(account_id)
         if job is not None:
             raise AccountBusy("rebuild", job)
-        indexes = account_indexes(client, product_index_for(account_id))
+        indexes = engine.account_indexes(product_index_for(account_id))
         for name in indexes:
-            client.delete_index(name)
+            engine.delete_index(name)
         rows = purge(account_id)
         rows.pop("account_leases", None)  # the lock row, including this deletion's own: not customer data
         purged = True

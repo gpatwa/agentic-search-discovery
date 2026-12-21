@@ -15,6 +15,7 @@ from tests.test_public_keys import SHOP, _preflight, _public, _secret
 from tests.test_usage_quotas import _search, clock, metered  # noqa: F401 - fixtures
 
 from app.analytics import SearchEvent
+from app.engine.opensearch import OpenSearchEngine
 from app.merchandising import RuleBody, SynonymBody
 from app.merchandising.models import QuerySuggestion
 from app.merchandising.store import MAX_SUGGESTIONS
@@ -461,7 +462,7 @@ def demo(cluster, monkeypatch) -> TestClient:
     }
     cluster.mappings[DEFAULT_PRODUCT_INDEX] = {"properties": {"attributes": {"properties": {"category": {"type": "keyword"}}}}}
     cluster.attribute_types[DEFAULT_PRODUCT_INDEX] = {"category": "keyword"}
-    monkeypatch.setattr(products, "suggest_client", client)
+    monkeypatch.setattr(products, "suggest_engine", OpenSearchEngine(client))
     app = FastAPI()
     app.include_router(products.router)
     rate_limit.install(app)
@@ -479,7 +480,7 @@ def test_the_demo_route_suggests_products_brands_and_categories_without_completi
 
 
 def test_the_demo_route_answers_503_without_the_opensearch_backend(demo, monkeypatch) -> None:
-    monkeypatch.setattr(products, "suggest_client", None)
+    monkeypatch.setattr(products, "suggest_engine", None)
     assert demo.post("/v1/products/suggest", json={"query": "so"}).status_code == 503
 
 

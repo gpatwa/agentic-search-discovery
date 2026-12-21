@@ -156,7 +156,7 @@ def signup(backend, monkeypatch):
     """A bare app with the catalogue router, a real account store and a verifier; yields (client, jwks)."""
     jwks = Jwks(KEYS)
     monkeypatch.setattr(catalog, "store", backend.accounts())
-    monkeypatch.setattr(catalog, "client", object())  # _store() only needs it to be set
+    monkeypatch.setattr(catalog, "engine", object())  # _store() only needs it to be set
     monkeypatch.setattr(catalog, "signup_mode", "verified")
     monkeypatch.setattr(catalog, "signup_verifier", _verifier(jwks))
     app = FastAPI()

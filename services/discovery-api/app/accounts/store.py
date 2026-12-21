@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Protocol, get_args
 
-from app.opensearch.products import (
+from app.engine.types import (
     DEFAULT_VECTOR_PROFILE,
     PRODUCT_INDEX_PREFIX,
     PRODUCT_MAPPING_VERSION,

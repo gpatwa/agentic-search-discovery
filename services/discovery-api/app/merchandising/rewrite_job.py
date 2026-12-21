@@ -74,7 +74,7 @@ def rewrite_job(
     runs: JobRunStore,
     provider: ProviderFactory,
     interval_seconds: float,
-    opensearch: object | None = None,
+    engine: object | None = None,
     budget_seconds: float = BUDGET_SECONDS,
     clock: Callable[[], float] = time.monotonic,
 ) -> Job:
@@ -91,7 +91,7 @@ def rewrite_job(
         def search(text: str) -> tuple[int, tuple[str, ...]]:
             found = catalog.run_search(
                 account, ProductSearchRequest(query=text, page_size=3), merchandise=False,
-                opensearch=opensearch,  # type: ignore[arg-type]
+                engine=engine,  # type: ignore[arg-type]
             )
             if found.error is not None:
                 raise RuntimeError("catalogue search failed")

@@ -19,9 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from app.analytics import normalize_query
 from app.embedding.azure_openai import EmbeddingError
-from app.ingest.models import ATTRIBUTE_KEY_PATTERN, MAX_ATTRIBUTE_TEXT, AttributeValue
-from app.opensearch.client import OpenSearchClient, OpenSearchError
-from app.opensearch.products import (
+from app.engine import EngineError, SearchEngine
+from app.engine.types import (
     DEFAULT_PRODUCT_INDEX,
     DEFAULT_VECTOR_PROFILE,
     MAX_WINDOW,
@@ -29,12 +28,9 @@ from app.opensearch.products import (
     ProductPage,
     Rerank,
     VectorProfile,
-    attribute_types,
     facet_kinds,
-    hybrid_search_page,
-    search_page,
-    suggest_products,
 )
+from app.ingest.models import ATTRIBUTE_KEY_PATTERN, MAX_ATTRIBUTE_TEXT, AttributeValue
 from app.search.lexical import has_cjk
 from app.security import Identity, require_identity
 from app.suggestions.response import SuggestRequest, SuggestResponse, lookups_allowed, suggestion_response
@@ -192,7 +188,7 @@ class ProductSearchProvider(Protocol):
     def search(self, request: ProductSearchRequest) -> ProductSearchResponse: ...
 
 
-class OpenSearchProductService:
+class ProductSearchService:
     """Lexical search, or hybrid when given an embedder for the model whose vectors the index holds.
 
     If the query cannot be embedded (the model server is down, or the text has nothing to embed) the search is
@@ -201,7 +197,7 @@ class OpenSearchProductService:
 
     def __init__(
         self,
-        client: OpenSearchClient,
+        engine: SearchEngine,
         index: str = DEFAULT_PRODUCT_INDEX,
         *,
         embedder=None,  # type: ignore[no-untyped-def]
@@ -215,7 +211,7 @@ class OpenSearchProductService:
         self._attribute_types = attribute_types or {}
         self._variants = variants
         self._rerank = rerank
-        self._client = client
+        self._engine = engine
         self._vector_profile = vector_profile
         self._index = index
         self._embedder = embedder
@@ -239,13 +235,12 @@ class OpenSearchProductService:
         try:
             found: ProductPage
             if vector is None:
-                found = search_page(
-                    self._client,
+                found = self._engine.search(
+                    self._index,
                     request.query,
                     page=request.page,
                     page_size=request.page_size,
                     locale=request.locale,
-                    index=self._index,
                     variants=self._variants,
                     rerank=self._rerank,
                     filters=request.filter_map(),
@@ -253,8 +248,8 @@ class OpenSearchProductService:
                     facet_size=request.facet_size,
                 )
             else:
-                found = hybrid_search_page(
-                    self._client,
+                found = self._engine.hybrid_search(
+                    self._index,
                     request.query,
                     vector,
                     vector_weight=self._cjk_vector_weight if has_cjk(request.query) else self._vector_weight,
@@ -264,12 +259,11 @@ class OpenSearchProductService:
                     page=request.page,
                     page_size=request.page_size,
                     locale=request.locale,
-                    index=self._index,
                     filters=request.filter_map(),
                     facets=kinds,
                     facet_size=request.facet_size,
                 )
-        except OpenSearchError as exc:
+        except EngineError as exc:
             logger.warning("product search failed: %s", exc)
             return _error(request, "search_unavailable", "Product search is unavailable right now.")
         start = (request.page - 1) * request.page_size
@@ -329,7 +323,7 @@ def search_products(
 
 
 # Set by ``create_app`` with the OpenSearch backend; None means the demo suggest route is not configured.
-suggest_client: OpenSearchClient | None = None
+suggest_engine: SearchEngine | None = None
 
 
 @router.post("/v1/products/suggest", response_model=SuggestResponse)
@@ -337,19 +331,19 @@ def suggest_demo_products(
     body: SuggestRequest, identity: Identity | None = Depends(require_identity)
 ) -> SuggestResponse:
     """Autocomplete over the demo product index: products, brands and categories, no query completions."""
-    if suggest_client is None:
+    if suggest_engine is None:
         raise HTTPException(status_code=503, detail="Product suggestions need the OpenSearch backend.")
     typed = normalize_query(body.query)
     page = None
     if lookups_allowed(typed):
         try:
-            if suggest_client.index_exists(DEFAULT_PRODUCT_INDEX):
-                category = attribute_types(suggest_client, DEFAULT_PRODUCT_INDEX).get("category") == "keyword"
-                page = suggest_products(
-                    suggest_client, DEFAULT_PRODUCT_INDEX, typed, size=body.limit, locale=body.locale,
+            if suggest_engine.index_exists(DEFAULT_PRODUCT_INDEX):
+                category = suggest_engine.attribute_types(DEFAULT_PRODUCT_INDEX).get("category") == "keyword"
+                page = suggest_engine.suggest(
+                    DEFAULT_PRODUCT_INDEX, typed, size=body.limit, locale=body.locale,
                     category=category,
                 )
-        except OpenSearchError as exc:
+        except EngineError as exc:
             logger.warning("product suggestions failed: %s", exc)
             raise HTTPException(status_code=503, detail="Product suggestions are unavailable right now.") from None
     return suggestion_response(typed, body.limit, [], page)

@@ -175,12 +175,46 @@ Not renamed: module and file names (`adapter.py`, `precompute.py` and so on), th
 | Area | Modules |
 |---|---|
 | Catalog and domain | `domain/models.py` (immutable contracts), `adapters/catalog.py` (provenance-gated fixture adapter), `generation/catalog.py` (seedable demo catalog), `demo_data.py`, `enrichment/workflow.py` (review-gated metadata) |
-| Search and index | `search/*` (lexical, vector, fusion, mapper, OpenSearch mapping), `opensearch/*` (client, index, bootstrap, retriever, service, products), `indexing/*` (outbox worker, maintenance), `embedding/*` (hashing and Azure OpenAI) |
+| Search and index | `search/*` (lexical, vector, fusion, mapper, OpenSearch mapping), `engine/*` (the catalogue's search-engine interface, below), `opensearch/*` (client, index, bootstrap, retriever, service, products), `indexing/*` (outbox worker, maintenance), `embedding/*` (hashing and Azure OpenAI) |
 | Candidates | `candidates/*`: cold start, consented social, social graph, similar items, trending, orchestrator (bounded, degradable sources) |
 | Ranking | `ranking/*`: contracts, pre-rank, exploration, objectives, inference with closed-world fallback, final rerank, router, registry; `retrieval/two_tower.py` (CPU baseline); `training/*` (offline, synthetic) |
 | Signals and features | `events/*`, `event_lake/writer.py`, `features/*` (point-in-time), `profiles/builder.py`, `integrity/defenses.py`, `experiments/assignment.py`, `simulation/behavior.py` |
 | Governance | `policy/eligibility.py`, `privacy/workflow.py` (consent, retention, export, deletion), `audit/ranking.py`, `telemetry/discovery.py`, `monitoring/gates.py`, `persistence/*` (DTOs and migrations) |
 | Product ingest | `ingest/*`: build a reproducible product subset from ESCI-shaped files; local directory or private blob store |
+
+### Search engine interface (`app/engine`), added 2026-12-21
+
+The catalogue API reaches its search engine only through one protocol, `app.engine.SearchEngine`. That is the first
+step towards Meilisearch as a second engine ([BACKLOG.md](BACKLOG.md#search-engines-meilisearch-support-agreed-2026-12-10)).
+OpenSearch (`app/engine/opensearch.py`, `OpenSearchEngine`) is the only implementation: thin wrappers over
+`app/opensearch`, with no change in behaviour.
+
+- **What the protocol covers (17 methods):**
+  - Indexes: create (with or without a vector field), exists, count, read the embedding spec and the attribute
+    types, add the attributes field to old indexes, rebuild and swap, list and delete an account's indexes.
+  - Products: load, delete one, check which IDs exist (for the free-plan quota), fetch by ID (rule pins).
+  - Queries: keyword search, hybrid search and suggest. Each takes filters, facet kinds, synonym variants and a
+    rerank function.
+  - `close`.
+- **What stays above it:** accounts, quotas, synonyms, rules and approved rewrites (`app/merchandising`), choosing
+  keyword or hybrid per index, caching index facts, analytics. Callers pass text, filters and functions; they never
+  build query bodies.
+- **Engine-neutral types** (`app/engine/types.py`: product hits, facets, pages, embedding specs, vector profiles,
+  index-name constants) moved out of `app/opensearch/products.py`, which re-exports them. `EngineError` and
+  `EngineUnavailable` are what callers catch; `OpenSearchError` and `OpenSearchUnavailable` subclass them.
+- **Wiring:** `app/main.py` builds one `OpenSearchEngine` and sets `catalog.engine`, `products.service`
+  (`ProductSearchService`, which the demo route `/v1/products/search` shares) and `products.suggest_engine`.
+  Command-line tools and background jobs call `app.engine.create_engine(settings)`.
+- **Boundary test:** `tests/test_engine_boundary.py` fails if any module under `app/` imports `app.opensearch`, except
+  the package itself, the OpenSearch engine, `app/main.py` (which also runs the legacy experience search
+  `/v1/search`) and `app/evaluation/product_search.py` (the offline BM25 benchmark over the demo index). It also
+  checks that `OpenSearchEngine` has every protocol method with the same parameters.
+- **OpenSearch specifics, recorded rather than abstracted:**
+  - An account's index name is an alias over a dated index, and a rebuild polls an in-cluster reindex task.
+    `poll_seconds` is passed through.
+  - Hybrid search is weighted reciprocal rank fusion of two queries. The protocol promises fused results, not RRF.
+  - Facet kinds use the OpenSearch mapping type names (`keyword`, `boolean`, `double`).
+  - Index names keep the mapping version (`v2`), so existing indexes keep their names under any engine.
 
 ## 6. Configuration gates (`app/config.py`)
 

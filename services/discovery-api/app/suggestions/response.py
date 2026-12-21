@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.analytics import normalize_query
-from app.opensearch.products import SuggestPage
+from app.engine.types import SuggestPage
 from app.search.lexical import has_cjk
 
 

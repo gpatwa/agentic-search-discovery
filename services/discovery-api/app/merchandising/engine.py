@@ -18,8 +18,8 @@ from dataclasses import replace
 from datetime import datetime
 
 from app.analytics import normalize_query
+from app.engine.types import MAX_VARIANTS, ProductHit
 from app.merchandising.models import Boost, Rule, SynonymSet
-from app.opensearch.products import MAX_VARIANTS, ProductHit
 from app.search.lexical import has_cjk
 
 MAX_MATCHING_RULES = 10

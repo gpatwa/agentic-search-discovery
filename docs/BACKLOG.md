@@ -73,14 +73,9 @@ remove it when the pull request that delivers it merges.
 
 Meilisearch would run as a second engine behind the same API, not as a fork: the layer above the engine (accounts,
 merchandising, rewrites, analytics, evaluation) stays this repository's. Do the items in this order; each later one
-depends on the earlier ones.
+depends on the earlier ones. The engine interface (`app.engine.SearchEngine`, see
+[DISCOVERY_ARCHITECTURE.md](DISCOVERY_ARCHITECTURE.md)) is done.
 
-- **Engine interface for the catalogue API (prerequisite):** the catalogue path calls OpenSearch code directly
-  (`app/routes/catalog.py`, `app/accounts/deletion.py`, `app/accounts/store.py`, `app/merchandising/engine.py` import
-  `app/opensearch/products.py` and `client.py`). Extract one protocol for what they use: create, load and delete
-  products; search with filters, facets and boosts; vector search; dated indexes with an alias swap for rebuilds;
-  listing and removing an account's indexes. OpenSearch becomes the first implementation, with no change in behaviour
-  (the existing tests and a live check must pass unchanged).
 - **Meilisearch benchmark (decision gate):** before any adapter, run WANDS and ESCI (en, es, ja) on Meilisearch
   Community Edition in Docker: keyword only, and hybrid with the same Arctic Embed vectors supplied by us. Compare
   nDCG@10 with the current BM25 and weighted-RRF numbers in `docs/research/retrieval-benchmarks.md`, and check

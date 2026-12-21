@@ -10,7 +10,7 @@ from app.planes import ROUTE_PLANES, UnassignedRoute, plane_routers, route_plane
 from app.routes import catalog
 
 PREFIX = "/api/discovery"
-SAVED = ("store", "client", "embedder", "signup_mode", "usage", "rebuilds", "rebuild_runner", "merchandising",
+SAVED = ("store", "engine", "embedder", "signup_mode", "usage", "rebuilds", "rebuild_runner", "merchandising",
          "query_log", "storage", "signup_verifier", "writer")
 
 
