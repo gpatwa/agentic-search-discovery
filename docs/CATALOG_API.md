@@ -29,6 +29,8 @@ searches them, tunes results with merchandising and reads search analytics. Code
 | `DISCOVERY_MCP_ENABLED` | `false` | Turns on the MCP tools for AI agents at `POST /v1/mcp` (below). While off, the route answers 404 |
 | `DISCOVERY_REBUILD_WORKERS` | `1` | Background rebuild threads per API process (1 to 8) |
 | `DISCOVERY_REBUILD_LEASE_SECONDS` | `60` | How long a rebuild's hold on its account lasts without renewal (15 to 3600). A running rebuild renews it every third of this |
+| `DISCOVERY_ORPHAN_SWEEP_SECONDS` | `86400` | Control plane: how often each account is checked for unused dated indexes left by failed or interrupted rebuilds (`0` off, else at least 60). See Restarts below |
+| `DISCOVERY_ORPHAN_MIN_AGE_SECONDS` | `3600` | The youngest unused dated index the sweep deletes (600 to 604800) |
 | `DISCOVERY_ROLE` | `all` | `all` (every route, one process), `control` (everything but search and events) or `data` (search and events only). See [PLANES.md](PLANES.md) |
 | `DISCOVERY_CONFIG_POLL_SECONDS` | `2` | `data` only: how often a data process checks for changed rules, synonyms and rewrites (0.2 to 60) |
 | `DISCOVERY_CONFIG_MAX_STALE_SECONDS` | `86400` | `data` only: the oldest snapshot or verified key used while the database is unreachable (60 to 604800) |
@@ -87,6 +89,7 @@ and reports only the rejections it can decide at once. Bounds, readiness and the
 | `POST /v1/catalog/reindex` | Starts a background rebuild for the account's profile and the configured model: 202 with the job, 200 with `"job": null` when there is no index, 409 without a model or while a rebuild is active |
 | `GET /v1/catalog/rebuilds?limit=10` | The account's rebuild jobs, latest first (the last 50 are kept; `limit` 1 to 50) |
 | `GET /v1/catalog/rebuilds/{job_id}` | One job; 404 for an ID that is not this account's |
+| `POST /v1/catalog/rebuilds/{job_id}/cancel` | Cancels a queued or running job (below): 200 when it is `cancelled`, 202 while a running job stops, 409 once it has started the swap or has ended |
 | `GET /v1/analytics/summary?days=7` | Searches, distinct queries, zero-result rate, keyword-only searches, p50/p95 latency, and click and conversion figures (below) |
 | `GET /v1/analytics/top-queries?days=7&limit=20` | Most searched queries |
 | `GET /v1/analytics/zero-result-queries?days=7&limit=20` | Queries that found nothing, most frequent first |
@@ -321,17 +324,27 @@ The request answers 202 with the job:
 
 ```json
 {"vector_profile": "exact", "job": {"job_id": "rb-3f9a1c0b7d2e", "status": "queued", "vector_profile": "exact",
- "documents_total": null, "documents_done": 0, "reused_vectors": null, "error": null,
+ "documents_total": null, "documents_done": 0, "reused_vectors": null, "error": null, "cancel_requested": false,
  "created_at": "...", "started_at": null, "finished_at": null}}
 ```
 
-Poll `GET /v1/catalog/rebuilds/{job_id}`. `status` is `queued`, `running`, `succeeded` or `failed`. While running,
+Poll `GET /v1/catalog/rebuilds/{job_id}`. `status` is `queued`, `running`, `succeeded`, `failed` or `cancelled`. While running,
 `documents_done` of `documents_total` advances (per batch when products are embedded again, per poll of the cluster task
 when vectors are copied). When done, `reused_vectors` says which path ran; on failure `error` holds the exception type
 and a short message (at most 300 characters). An account has at most one queued or running job; a second request gets
 409 with the active job in the body. A profile change is refused with 409 before it is stored while a rebuild is active,
 so retry it after the job ends. A failed job leaves the old index serving and `reindex_needed` true; retry with
-`POST /v1/catalog/reindex`.
+`POST /v1/catalog/reindex`. A transient failure while polling the cluster task (unreachable, HTTP 5xx or 429) is retried
+three times, after 0.5, 1 and 2 s, before the job fails.
+
+**Cancelling.** `POST /v1/catalog/rebuilds/{job_id}/cancel` with the secret key (control plane). A queued job becomes
+`cancelled` at once and nothing runs (200). A running job gets `cancel_requested: true` and the answer is 202; it stops
+at its next safe point: the next poll of the cluster task (every second; the task is cancelled in the cluster and
+waited for, up to 30 s), the next batch when products are embedded again, or just before the swap. It then deletes the
+new index, leaves the alias on the old one, releases the account and ends `cancelled`; poll the job to see that. Search
+keeps working throughout. Once a job has started the swap it cannot be cancelled: 409 with the job, as for a job that
+has `succeeded` or `failed`. Cancelling a `cancelled` job again is 200. A process that died with a cancel pending has
+its job ended `cancelled` by the restart sweep below.
 
 **Loads and deletes during a rebuild.** Copying does not carry over writes made to the old index meanwhile, so the
 account is held for the whole job: `PUT /v1/catalog/products` and `DELETE /v1/catalog/products/{product_id}` answer 409
@@ -352,8 +365,17 @@ queued job's age alone never fails it while its owner is alive. A dead job is fa
 process does this for all accounts when it starts, and for one account before each new rebuild of it, and deletes owner
 rows older than the same period, so a dead job holds the account for three lease periods at most (writes are free again
 once its lease expires, after one). A process that stops cleanly deletes its owner row; jobs it had still queued are not
-handed to another process, and are failed after the same three lease periods. An interrupted rebuild may leave a dated index
-(`<account index>-<timestamp>`) that nothing points at; delete it by hand.
+handed to another process, and are failed after the same three lease periods.
+
+**Unused indexes.** A failed or cancelled rebuild deletes its new index. If that delete fails, or the process dies
+mid-copy, or deleting the old index after a swap fails, a dated index (`<account index>-<20 digits>`) is left that no
+alias points at. Three things remove it. A rebuild, holding the account, deletes every such index of its account before
+it starts and again when it fails or is cancelled (never after it lost the lease, when another holder may own a fresh
+index, and never once the swap was sent: if the swap's answer fails, the alias is read again and the index it points at is kept). A scheduled sweep on the control plane (`DISCOVERY_ORPHAN_SWEEP_SECONDS`, daily by default) checks each account:
+it first ends a job a dead process left behind (as at a restart), skips an account with a queued or running rebuild, takes the account's lease (a busy account is tried again an hour
+later), and deletes dated indexes of that account no alias points at that are older than
+`DISCOVERY_ORPHAN_MIN_AGE_SECONDS` (1 hour). Names are matched exactly, never by wildcard, and the index creation time
+comes from the cluster. It logs counts only. Deleting the account also removes them (below).
 
 **Several processes.** Each API process caches what an account's index holds (model, profile, attribute types). Before
 using the cache it compares the time of the account's last successful rebuild, read from the accounts database, so a
@@ -1010,7 +1032,7 @@ These are tracked in [BACKLOG.md](BACKLOG.md).
   No hosted identity provider is connected. Per-key search limits do not exist.
 - With SQLite everything holds on one host only; several hosts need Postgres (above). Moving to Postgres copies the
   SQLite file once (above); there is no way back from Postgres to SQLite.
-- A rebuild job cannot be cancelled. A queued job is not handed to another process: if its process stops or is killed,
+- A queued rebuild job is not handed to another process: if its process stops or is killed,
   the job is failed as `interrupted` after three lease periods and must be started again. A rolling restart no longer
   fails jobs that other live processes hold.
 - No index-size or storage quotas, no usage export or billing.

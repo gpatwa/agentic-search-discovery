@@ -399,7 +399,7 @@ def test_the_control_plane_schedules_mining(opensearch_env, role) -> None:
     opensearch_env.setenv("DISCOVERY_ROLE", role)
     create_app()
     assert merchandising.scheduler is not None and merchandising.scheduler.scheduled
-    assert list(merchandising.scheduler.jobs) == [JOB_NAME]  # nothing else is scheduled (no rewrite job)
+    assert list(merchandising.scheduler.jobs) == [JOB_NAME, "orphan_index_sweep"]  # no rewrite job
     merchandising.scheduler.stop()
     catalog.rebuild_runner.shutdown()
 
@@ -416,6 +416,7 @@ def test_the_schedule_can_be_turned_off_and_needs_the_query_log(opensearch_env) 
     from app.main import create_app  # noqa: PLC0415
 
     opensearch_env.setenv("DISCOVERY_SUGGESTION_MINING_SECONDS", "0")
+    opensearch_env.setenv("DISCOVERY_ORPHAN_SWEEP_SECONDS", "0")
     create_app()
     assert merchandising.scheduler is not None and not merchandising.scheduler.scheduled
     catalog.rebuild_runner.shutdown()

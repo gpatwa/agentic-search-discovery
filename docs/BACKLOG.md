@@ -11,17 +11,15 @@ remove it when the pull request that delivers it merges.
     build a sign-up page or flow that obtains the token and calls `POST /v1/accounts`.
   - Edge rate limiting or a WAF in front of the API (Azure API Management or a Front Door rule).
   - Per-key search rate limits.
-- **Background rebuilds, what remains:** a queued or running job cannot be cancelled, and a queued job is not
-  handed to another process when its process stops (it is failed after three lease periods). A failed or interrupted rebuild can leave an unused dated index behind; nothing
-  deletes it automatically. A failed poll of the OpenSearch task fails the whole job instead of retrying.
+- **Background rebuilds, what remains:** a queued job is not handed to another process when its process stops (it is
+  failed after three lease periods).
 - **Measure `compact` memory:** the k-NN native memory statistic read 0 on OpenSearch 3.10.1, so the memory saving of
   the `compact` profile is unmeasured. See `docs/CATALOG_API.md`.
 - **Postgres store, follow-ups:** the store exists (see [POSTGRES_STORE_DESIGN.md](POSTGRES_STORE_DESIGN.md)). The copy command
   (#96) and the automatic copy at start-up (#121) exist. Left: shared rate limits for several hosts (Redis); and
   passwordless cloud sign-in to the database (for example Entra tokens).
 - **Account deletion, follow-ups:** deletion exists (see CATALOG_API.md). Left: a grace period or undo; removing an
-  account's queries from OpenSearch query-insights data and from backups; and a scheduled sweep for orphaned
-  `<alias>-<digits>` indexes across all accounts (today only deletion of that account removes its orphans).
+  account's queries from OpenSearch query-insights data and from backups.
 - **Facets, follow-ups:** facet counts exist (see CATALOG_API.md). Left: case-insensitive grouping (needs a keyword normalizer,
   so a rebuild); facets over all matches for hybrid search, not just the top 100; and batching the disjunctive
   recounts into one `_msearch` (hybrid search now sends up to 2 + 2N sequential requests for N filtered facet keys,

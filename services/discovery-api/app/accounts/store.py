@@ -123,6 +123,8 @@ class AccountStore(Protocol):
 
     def get(self, account_id: str) -> Account | None: ...
 
+    def account_ids(self) -> list[str]: ...
+
     def create_key(self, account_id: str) -> NewKey: ...
 
     def create_public_key(self, account_id: str, allowed_origins: Sequence[str]) -> NewKey: ...
@@ -258,6 +260,10 @@ class SqlAccountStore(SqlStore):
             "SELECT account_id, name, created_at, vector_profile, plan FROM accounts WHERE account_id = ?", (account_id,)
         ).first
         return None if row is None else _account(row)
+
+    def account_ids(self) -> list[str]:
+        """Every account's ID, for background jobs."""
+        return [str(row[0]) for row in self._db.execute("SELECT account_id FROM accounts ORDER BY account_id").rows]
 
     def revoke_key(self, account_id: str, key_hint: str) -> bool:
         return self._db.execute(

@@ -190,7 +190,7 @@ def test_a_named_provider_registers_the_job_on_the_control_plane_only(opensearch
 
     opensearch_env.setenv("DISCOVERY_REWRITE_PROVIDER", "scripted")
     create_app()
-    assert set(merchandising.scheduler.jobs) == {"suggestion-mining", JOB_NAME}
+    assert set(merchandising.scheduler.jobs) == {"suggestion-mining", JOB_NAME, "orphan_index_sweep"}
     assert merchandising.rewrite_provider == "scripted"
     catalog.rebuild_runner.shutdown()
     opensearch_env.setenv("DISCOVERY_ROLE", "data")

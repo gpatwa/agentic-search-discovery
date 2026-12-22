@@ -5,6 +5,8 @@ from __future__ import annotations
 import fnmatch
 import json
 import math
+import threading
+import time
 from concurrent.futures import Executor, Future
 
 import httpx
@@ -61,6 +63,11 @@ class FakeCluster:
         self.task_running_polls = 0  # task polls that report "still running" before the task completes
         self.tasks: dict[str, dict] = {}
         self.task_polls: dict[str, int] = {}
+        self.task_poll_failures = 0  # the next N task polls answer 503
+        self.hold_tasks = False  # tasks report "still running" until this is cleared or they are cancelled
+        self.task_polled = threading.Event()
+        self.cancelled_tasks: list[str] = []
+        self.created: dict[str, float] = {}  # per index: when it was created (epoch seconds); tests may change it
         self.put_mappings: list[tuple[str, dict]] = []  # PUT /{index}/_mapping calls, as (index, body)
         self.attribute_types: dict[str, dict[str, str]] = {}  # per index: the type each attribute key was fixed to
 
@@ -86,6 +93,7 @@ class FakeCluster:
             return httpx.Response(200, json={"acknowledged": True})
         if request.method == "PUT":
             self.indexes[parts[0]] = {}
+            self.created[parts[0]] = time.time()
             self.mappings[parts[0]] = body["mappings"]
             for alias in body.get("aliases", {}):
                 self.aliases[alias] = parts[0]
@@ -94,6 +102,16 @@ class FakeCluster:
             task = self.tasks.get(parts[1])
             if task is None:
                 return httpx.Response(404)
+            if request.method == "POST" and parts[-1] == "_cancel":
+                self.cancelled_tasks.append(parts[1])
+                self.tasks[parts[1]] = {**task, "completed": True, "response": {"canceled": "by user request"}}
+                return httpx.Response(200, json={})
+            if self.task_poll_failures > 0:
+                self.task_poll_failures -= 1
+                return httpx.Response(503)
+            self.task_polled.set()
+            if self.hold_tasks and parts[1] not in self.cancelled_tasks:
+                return httpx.Response(200, json={"completed": False, "task": {"status": task["task"]["status"]}})
             polls = self.task_polls[parts[1]] = self.task_polls.get(parts[1], 0) + 1
             if polls <= self.task_running_polls:
                 half = task["task"]["status"]["total"] // 2
@@ -103,7 +121,8 @@ class FakeCluster:
             return httpx.Response(200, json=task)
         if parts[:2] == ["_cat", "indices"]:
             names = [n for n in self.indexes if fnmatch.fnmatchcase(n, parts[2])]
-            return httpx.Response(200, json=[{"index": n} for n in names]) if names else httpx.Response(404)
+            rows = [{"index": n, "creation.date": str(int(self.created.get(n, 0) * 1000))} for n in names]
+            return httpx.Response(200, json=rows) if rows else httpx.Response(404)
         if parts[0] == "_alias":
             target = self.aliases.get(parts[1])
             return httpx.Response(200, json={target: {"aliases": {parts[1]: {}}}}) if target else httpx.Response(404)
@@ -387,7 +406,9 @@ def cluster(backend, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "WRITE_WAIT_SECONDS", 0.01)
     monkeypatch.setattr(
         catalog, "rebuild_runner",
-        RebuildRunner(rebuilds, catalog.run_rebuild, executor=InlineExecutor(), sleep=lambda _: None),
+        RebuildRunner(
+            rebuilds, catalog.run_rebuild, catalog.clean_rebuild, executor=InlineExecutor(), sleep=lambda _: None
+        ),
     )
     return fake
 

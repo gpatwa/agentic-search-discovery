@@ -8,6 +8,7 @@ queries by weighted reciprocal rank fusion, and indexes from before product attr
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from app.engine.types import (
@@ -26,6 +27,10 @@ from app.engine.types import (
 from app.ingest import ProductRecord
 from app.opensearch import products
 from app.opensearch.client import OpenSearchClient
+
+
+def _dated_index(index: str) -> re.Pattern[str]:
+    return re.compile(rf"^{re.escape(index)}-\d{{20}}$")
 
 
 class OpenSearchEngine:
@@ -79,9 +84,11 @@ class OpenSearchEngine:
         embed: DocumentEmbedder | None = None,
         progress: Callable[[int, int], None] | None = None,
         poll_seconds: float = 1.0,
+        before_swap: Callable[[], None] | None = None,
     ) -> Rebuild | None:
         return products.rebuild_product_index(
-            self.client, index, embedding, embed=embed, progress=progress, poll_seconds=poll_seconds
+            self.client, index, embedding, embed=embed, progress=progress, poll_seconds=poll_seconds,
+            before_swap=before_swap,
         )
 
     def account_indexes(self, index: str) -> list[str]:
@@ -90,9 +97,18 @@ class OpenSearchEngine:
         found = set(self.client.alias_targets(index))
         if not found and self.client.index_exists(index):
             found.add(index)
-        dated = re.compile(rf"^{re.escape(index)}-\d{{20}}$")
+        dated = _dated_index(index)
         found.update(name for name in self.client.indices_matching(f"{index}-*") if dated.match(name))
         return sorted(found)
+
+    def unused_indexes(self, index: str, older_than_seconds: float = 0.0) -> list[str]:
+        """Dated indexes of ``index`` (by exact name) that the alias does not point at, old enough by the cluster's
+        creation date."""
+        created = self.client.index_creation_times(f"{index}-*")
+        live = {index, *self.client.alias_targets(index)}
+        dated = _dated_index(index)
+        cutoff = time.time() - older_than_seconds
+        return sorted(name for name, at in created.items() if dated.match(name) and name not in live and at <= cutoff)
 
     def delete_index(self, name: str) -> None:
         self.client.delete_index(name)

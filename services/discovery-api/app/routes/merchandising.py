@@ -41,8 +41,8 @@ from app.suggestions.job import JOB_NAME as MINING_JOB
 
 router = APIRouter(tags=["merchandising"])
 
-# Set by create_app on the control plane: the background job scheduler (None where mining cannot run: no OpenSearch
-# backend, no query log, or the data plane) and the store of its runs.
+# Set by create_app on the control plane: the background job scheduler (None on the data plane or without the OpenSearch
+# backend; it may lack the mining job, for example without a query log) and the store of its runs.
 scheduler: JobScheduler | None = None
 job_runs: JobRunStore | None = None
 
