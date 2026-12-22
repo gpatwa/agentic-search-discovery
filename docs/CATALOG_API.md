@@ -175,9 +175,9 @@ default 10) caps the values returned per text facet.
 - Text, boolean and `brand` facets are `type: "values"`, ordered by count (highest first) then value. A numeric
   attribute is `type: "range"` with its `min`, `max` and `count` (products that have a value). A key no product has
   returns `{"type": "values", "values": []}`. `facets` is `{}` unless requested.
-- **Facets count exactly the set `total_matches` counts.** For a plain keyword search that is every match: the counts
-  come from OpenSearch aggregations on the same query (same filters, locale, synonyms, and the same all-words or
-  any-word match that produced the results). When hybrid search or merchandising rules rank the results here,
+- **Facets count exactly the set `total_matches` counts** (a key that also has a filter is disjunctive; see below).
+  For a plain keyword search that is every match: the counts come from OpenSearch aggregations on the same query
+  (same filters, locale, synonyms, and the same all-words or any-word match that produced the results). When hybrid search or merchandising rules rank the results here,
   `total_matches` is the ranked list (at most 100), and the facets are counted over that list after hide, boost and
   pin, before paging. So a hybrid facet can count fewer products than the catalogue holds, and a hidden product is not
   counted. When a zero-result rewrite answers, the facets are the rewrite's. The merchandising preview counts each
@@ -185,8 +185,25 @@ default 10) caps the values returned per text facet.
 - Values are grouped as stored, so case matters: "Sofas" and "sofas" are two values (filters, by contrast, ignore
   case). A list-valued attribute counts each distinct value once per product. Products without a brand are not counted
   under `brand`.
-- Filters narrow facets in the ordinary way: with `filters: {"category": "Sofas"}` the `category` facet shows only
-  Sofas. "Disjunctive" facets (counts for the other values of a key that is being filtered) are not done.
+- **Facets are disjunctive.** A facet key that also has a filter is counted with every filter except its own; the
+  other filters, `locale`, the query, synonyms, the all-words or any-word match the results used, and merchandising
+  (hidden products stay out, pins and boosts apply) still apply. Keys with no filter count the results, as above.
+  So with `filters: {"category": "Sofas", "color": "grey"}` and `facets: ["category", "color", "brand"]`:
+  `category` counts grey products of every category ("Sofas (3), Tables (1)"), so the shopper can switch or add one;
+  `color` counts sofas of every colour; `brand` counts the grey sofas that are the results. `total_matches` and the
+  results always apply every filter, and requesting facets never changes them.
+- To select several values of one key, send a list (`"category": ["Sofas", "Tables"]`); a list matches any of its
+  values, so the counts of that key's other values tell the shopper what adding one would bring.
+- A numeric facet with a range filter on it reports the `min` and `max` without that range, so a price slider keeps
+  its full span. The `brand` facet counts the brand field, which has no filter (a filter named `brand` is an
+  attribute), so it is never disjunctive. A filter on a key the index has never seen matches nothing, as before.
+- How it is counted: for a plain keyword search, in the same OpenSearch request (the filters on faceted keys move to
+  `post_filter`, and each facet's aggregation applies the other keys' filters). They are filter clauses, which do not
+  score, so the ranking is unchanged. When results are ranked here (hybrid search or merchandising rules), each
+  filtered facet key costs one more retrieval of the top 100 (keyword and, for hybrid, vector) without its filter,
+  fused and reranked the same way, and the key is counted over that list; at most 10 keys can be filtered. One gap: a
+  pinned product from outside that list is checked against every filter, so it adds to a filtered key's counts only
+  if it passes that key's filter too.
 - Each key's type comes from the index mapping, read once per account and refreshed after every load or rebuild.
 
 ## Hybrid search

@@ -115,7 +115,14 @@ class SearchEngine(Protocol):
     ) -> ProductPage:
         """Keyword search. Every word must match, widening to any word when nothing does (``ProductPage.match``).
         ``variants`` are synonym expansions searched alongside the query; ``rerank`` reorders a fixed window
-        (merchandising rules); ``facets`` maps each requested key to its kind (``app.engine.types.facet_kinds``)."""
+        (merchandising rules); ``facets`` maps each requested key to its kind (``app.engine.types.facet_kinds``).
+
+        Facets count the products ``total`` counts, after ``rerank`` when it is given. Facets are disjunctive: a key
+        that is also a filter key (an attribute the index has; never ``brand``, which counts the brand field) is
+        counted with every filter except its own, and with the same query, variants, locale, word rule (all or any,
+        as the results used) and ``rerank``. Selecting one category still shows the others' counts, while the other
+        keys narrow to it. An engine can do this with one request per key, a multi-search, or OpenSearch's
+        ``post_filter`` with filtered aggregations; ``total`` and the hits always apply every filter."""
 
     def hybrid_search(
         self,
@@ -135,7 +142,9 @@ class SearchEngine(Protocol):
         facet_size: int = 10,
     ) -> ProductPage:
         """Keyword and vector results fused into one ranking, ``vector_weight`` times the keyword side's weight.
-        Same arguments and answer as ``search``, with ``retrieval`` set to ``hybrid``."""
+        Same arguments and answer as ``search``, with ``retrieval`` set to ``hybrid``. Facets count the fused list
+        (after ``rerank``); a filtered key's own facet counts the list fused (and reranked) again without that
+        filter, on both the keyword and the vector side."""
 
     def suggest(
         self,
