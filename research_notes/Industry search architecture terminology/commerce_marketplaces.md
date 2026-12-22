@@ -1,0 +1,134 @@
+# Product-search architectures at Airbnb, Amazon, Etsy, Shopify and Walmart: stage names and terminology
+
+Coverage note: about 10 primary sources were read in full or in extracted form via WebFetch. Two sources (the Etsy Code as Craft LLM-relevance post and the Walmart KDD 2023 multi-task query-understanding paper) could not be read directly (HTTP 403 and binary PDF respectively); claims about them come from search-result summaries and are marked "snippet/secondary". Amazon has the thinnest stage-level coverage: no primary Amazon post describing the whole stack was found. Dates are given per source; everything below is 2022 or later unless marked.
+
+## What are the named stages of each pipeline and what do they call them?
+
+### Takeaway
+Airbnb publishes the most explicit stage vocabulary: retrieval, then first-stage model, then setwise re-ranker, then business logic. Etsy and Walmart describe candidate retrieval followed by ranking and a re-rank stage. Shopify describes a "multi-stage funnel" of retrieval then ranking. No Amazon source describing the production stack was found; the Amazon material is a dataset paper and a spelling-correction paper.
+
+### Cited Findings
+- Airbnb search ranking stages (Figure 1 of the blog): "Retrieval models" narrow to about 100k results, "first-stage models" reduce to about 1k, "setwise models" reduce to about 100, and "additional business logic" reduces to about 20. The blog uses "setwise" and not "second pass". — [Airbnb Tech Blog, Embedding-Based Retrieval for Airbnb Search](https://airbnb.tech/ai-ml/embedding-based-retrieval-for-airbnb-search/)
+- Airbnb paper terms: retrieval is a low-latency leaf-service model filtering tens of thousands of homes to K; the "first-stage model" is a heavyweight DNN in the leaf service giving each listing one score and passing the top N; the "setwise re-ranker" is a root-service model jointly optimising the top T (K > N > T). The Root Service fans out to Leaf Services and results are "aggregated and further processed". — [Applying Embedding-Based Retrieval to Airbnb Search, arXiv 2601.06873 (Jan 2026)](https://arxiv.org/html/2601.06873v1)
+- Airbnb two-tower: listing tower computed offline daily; only the query tower runs in real time. — [Airbnb Tech Blog](https://airbnb.tech/ai-ml/embedding-based-retrieval-for-airbnb-search/)
+- Airbnb query features are deliberately small to limit inference cost: a learned location embedding (canonical placeId), number of guests, and geographic size of the search area. — [arXiv 2601.06873](https://arxiv.org/html/2601.06873v1)
+- Etsy: an initial "candidate retrieval" stage selects "several thousand items" from the catalog, then ranking stages filter and re-rank. The inverted-index lexical retriever is the historical retriever, with a vocabulary-gap weakness; BM25 is the offline baseline. — [Etsy, Unified Embedding Based Personalized Retrieval in Etsy Search, arXiv 2306.04833v2 (2023, rev. 2024)](https://arxiv.org/html/2306.04833v2)
+- Etsy names the system UEPPR (the search snippet says an earlier version called it UPPER); search-result summary says it is part of a "multi-channel retrieval system", but the extracted paper text does not describe the multi-channel design, so treat that as unverified. — [arXiv 2306.04833](https://arxiv.org/abs/2306.04833v2) (secondary summary from search result)
+- Shopify: discovery runs through a "multi-stage funnel"; "Retrieval selects candidates from a large catalog" and later ranking stages narrow and order them; the generative model acts as a candidate generator inside that funnel, with a lightweight ranker selecting from a larger candidate set. One shared model serves search and recommendation. — [Shopify Engineering, Generative discovery](https://shopify.engineering/generative-discovery)
+- Walmart: "Retrieval stage" pulls candidates from millions of catalog items under strict latency (bi-encoders typical); "Rerank stage" re-ranks them and tolerates more latency; a cross-encoder (XEv2) is a feature in the ranking model of that stage. — [Knowledge Distillation for Enhancing Walmart E-commerce Search Relevance Using LLMs, arXiv 2505.07105 (2025)](https://arxiv.org/html/2505.07105v1)
+- Walmart "hybrid retrieval": inverted index plus embedding-based neural retrieval, aimed at tail queries; "before re-ranking" is the stated position of retrieval. — [Semantic Retrieval at Walmart, arXiv 2412.04637 (Dec 2024)](https://arxiv.org/abs/2412.04637)
+- Walmart query-understanding vocabulary in a 2023 paper: "product type (PT) classification" among four multi-task query-understanding tasks (snippet/secondary, paper not readable). — [KDD 2023 multi-task query understanding PDF](https://www.cse.scu.edu/~yfang/KDD_2023_queryUnderstanding.pdf); summary via search result
+- Walmart product-type (PT) predictions from a classifier trained on engagement data are used as "relevance guardrails"; a spell-check model is already in production (about 13% of queries contain misspellings). — [Enhancing Relevance of Embedding-based Retrieval at Walmart, arXiv 2408.04884 (2024)](https://arxiv.org/html/2408.04884v1)
+- Airbnb Query Intelligence team job posting lists autocomplete, smart compose, query tagging (sequence tagging/NER), query expansion and query/user intent modeling (this describes team scope, not published results; secondary). — [Airbnb careers listing](https://careers.airbnb.com/positions/8065789/)
+- Amazon spelling correction: Retrieval Augmented Generation (RAG), where product names are retrieved from a catalog (BM25, Fuzzy BM25, ColBERTv2) and added to an LLM prompt (Mistral-7B, Claude-3-sonnet) to predict the corrected query; designed for brand names with unconventional spelling that spelling services over-correct. — [Retrieval Augmented Spelling Correction for E-Commerce Applications, arXiv 2410.11655 (Oct 2024)](https://arxiv.org/html/2410.11655v1)
+
+### Inferences
+- A common generic template emerges: query understanding (spell, classification/tagging, expansion) then multi-channel candidate generation then a cheap first-stage ranker then a heavier or setwise re-ranker then business logic. Airbnb is the only one of the five to name all of those stages in primary sources.
+- Walmart's "relevance guardrail" is a precision filter applied during embedding training (negative selection), not a runtime LLM safety guardrail.
+
+### Gaps
+- No primary Amazon source describing the end-to-end production search stack (query understanding, retrieval, ranking) was found; Amazon Science blog posts were not retrieved.
+- No Shopify source on classic search query understanding (spell correction, query categorisation, rewriting) was found; Shopify's search material found is the generative-discovery post, and the taxonomy/product-classification posts (https://shopify.engineering/evolution-product-classification, https://shopify.engineering/product-taxonomy-at-scale) appeared in search but were not read.
+- Etsy and Airbnb: no primary source found for query rewriting/expansion; the Etsy UEPPR paper extraction said it does not discuss query rewriting.
+
+## How do they combine lexical and semantic/vector retrieval, and how do they fuse or re-rank?
+
+### Takeaway
+Walmart explicitly runs "hybrid retrieval" (inverted index plus embedding-based retrieval, merged before re-rank); Airbnb merges EBR with "other retrieval sources" then filters to top K; Etsy evaluates UEPPR against BM25 and inverted-index retrievers. Shopify replaces part of retrieval with a generative semantic-ID candidate generator.
+
+### Cited Findings
+- Walmart: EBR complements traditional lexical (inverted-index) retrieval; candidate models were deployed in a hybrid setting for all walmart.com traffic and the lexical component was held constant during online tests. — [arXiv 2408.04884](https://arxiv.org/html/2408.04884v1)
+- Walmart EBR training labels: one year of engagement data with weights 0.001 (impression), 0.01 (click), 0.1 (add-to-cart), 1 (order); a "Relevance Reward Model (RRM)" trained on a 3-point human judgment (exact, substitute, irrelevant) converts predictions to relevance labels; FAISS used for offline ANN; hard negatives mined from top ANN results after each training iteration. — [arXiv 2408.04884](https://arxiv.org/html/2408.04884v1)
+- Walmart EBR offline numbers: full model +14.65% EM Precision@20 and +16.49% EM Recall@20 over baseline; new labeling scheme +50.73% Order Recall@20; online model III revenue +0.31% (p=0.01), model IV NDCG@10 +0.98% (p=0.00). — [arXiv 2408.04884](https://arxiv.org/html/2408.04884v1)
+- Walmart (2024 paper): hybrid system reported "better search relevance in both offline and online evaluations" with little added latency; the search-based overview reports up to 20% recall improvement on tail queries (secondary). — [arXiv 2412.04637](https://arxiv.org/abs/2412.04637); [alphaxiv overview (secondary)](https://alphaxiv.org/overview/2412.04637v1)
+- Airbnb: EBR results are "combined with other retrieval sources", filtered to top K, then sent to the aggregator service; lexical retrieval is not mentioned in the paper; Apache Lucene hosts the IVF cluster filtering. IVF cluster ID is stored in the index and treated as a normal filter, because nearly all searches carry filters (especially map areas). — [Airbnb Tech Blog](https://airbnb.tech/ai-ml/embedding-based-retrieval-for-airbnb-search/); [arXiv 2601.06873](https://arxiv.org/html/2601.06873v1)
+- Airbnb ANN: IVF chosen over HNSW; HNSW slightly better recall but memory footprint grew too large with frequent price/availability updates and filtered retrieval hurt latency; Euclidean distance gave more balanced clusters than dot product. Reported +0.31% booking conversion and about 16% compute reduction. — [Airbnb Tech Blog](https://airbnb.tech/ai-ml/embedding-based-retrieval-for-airbnb-search/); [arXiv 2601.06873](https://arxiv.org/html/2601.06873v1)
+- Airbnb retrieval uses the previous day's price and availability; up-to-date values are refreshed later in ranking. — [arXiv 2601.06873](https://arxiv.org/html/2601.06873v1)
+- Etsy UEPPR: two-tower with a product encoder P and a joint query-user encoder Q, cosine similarity; product encoder combines a T5-small encoder pretrained docT5query-style to generate purchased queries, a bipartite graph encoder (one-hop average pooling over query embeddings), token/ID embeddings (unigrams, bigrams, character trigrams, category and attribute tokens) and a location encoder. — [arXiv 2306.04833v2](https://arxiv.org/html/2306.04833v2)
+- Etsy recall@100 (All): BM25 0.55, UEPPR 0.674, UEPPR with ANN boost 0.708; recall@1000 0.82 and 0.85 for the latter two; removing hard negatives drops purchase recall@100 by about 7%. — [arXiv 2306.04833v2](https://arxiv.org/html/2306.04833v2)
+- Etsy "ANN-based product boosting": product vectors extended with numeric quality features and query vectors with constant weights so the inner product adds a static quality term; weights tuned with Bayesian optimisation. This is a fusion mechanism inside the ANN score. — [arXiv 2306.04833v2](https://arxiv.org/html/2306.04833v2)
+- Etsy serving: Faiss; 4-bit PQ FastScan with re-rank over 5x K kept recall loss under 4%; P99 latency under 20 ms; online A/B: site-wide conversion +2.63%, organic search purchase rate +5.58%. — [arXiv 2306.04833v2](https://arxiv.org/html/2306.04833v2)
+- Shopify: an open-weight LM adapted on catalog and buyer interactions generates "semantic IDs" (three codes per product; RQ-KMeans tokenizer, three codebooks of 8,192 entries) as a candidate generator; serving model Liquid AI LFM2-2.6B (p95 25.5 ms); constrained decoding against an index of valid semantic-ID paths cuts overhead from over 50 ms to about 1 ms. — [Shopify Engineering](https://shopify.engineering/generative-discovery)
+- Shopify offline metrics: Recall@10, Recall@50, OneDCG@10 (an NDCG variant normalised against ten perfect results), Incremental Pool Recall; online Shop home feed orders +7.95%, converters +8.60%, conversion rate +9.85%; search OneDCG@10 +2.1 overall (+2.7 personalised). — [Shopify Engineering](https://shopify.engineering/generative-discovery)
+
+### Inferences
+- "Fusion" in these sources is mostly union-of-candidate-sources followed by a downstream ranker, not reciprocal rank fusion; none of the sources read describe RRF explicitly. Etsy's ANN boost is the only score-level fusion found.
+- Walmart's cross-encoder-as-feature in a ranking model is the clearest example of semantic relevance feeding a learning-to-rank model.
+
+### Gaps
+- Exact merge/dedup rules between lexical and EBR candidate sets are not given in the Walmart or Airbnb sources read.
+- Amazon retrieval architecture: nothing found in scope.
+
+## How do they obtain and use relevance labels, and which offline metrics do they use?
+
+### Takeaway
+Labels come from three sources: behavioural logs (Airbnb bookings, Etsy cart/purchase, Walmart engagement), human annotation (Amazon ESCI, Walmart editors), and LLM judges (Walmart teachers, Shopify RL reward, Airbnb Virtual Judge). Offline metrics are mostly recall@K, NDCG variants, and micro/weighted F1 for classification.
+
+### Cited Findings
+- Amazon ESCI (Shopping Queries Dataset), arXiv 2206.06588 (June 2022), Reddy et al. (Amazon): about 130 thousand unique queries and 2.6 million manually labelled (query, product) judgements in English, Japanese and Spanish; up to 40 results per query. — [arXiv abs](https://arxiv.org/abs/2206.06588v1); [ar5iv HTML](https://ar5iv.arxiv.org/html/2206.06588)
+- ESCI labels: Exact (relevant, satisfies all query specifications), Substitute (somewhat relevant, fails some aspects but can work as a functional substitute), Complement (does not fulfil the query but can be used with an Exact item), Irrelevant (irrelevant or fails a central aspect). — [ar5iv HTML](https://ar5iv.arxiv.org/html/2206.06588)
+- ESCI task 1, query-product ranking: nDCG with gains 1.0 (E), 0.1 (S), 0.01 (C), 0.0 (I). Task 2, multi-class product classification: micro-averaged F1 over the four classes. Task 3, substitute identification: binary Substitute vs non-Substitute, F1 on the Substitute class. — [ar5iv HTML](https://ar5iv.arxiv.org/html/2206.06588)
+- ESCI size: large version 130,652 queries and 2,621,738 judgements (average depth 20.1); small version 48,300 queries and 1,118,170 judgements (the text gives 1,118,117 rows, a conflict with the table); queries split 70/15/15 into train, public test, private test; label distribution 65.20% E, 21.91% S, 2.89% C, 10.00% I; query share English 74.5%, Spanish 11.6%, Japanese 13.9%. — [ar5iv HTML](https://ar5iv.arxiv.org/html/2206.06588)
+- ESCI annotation: trained human annotators with a separate pool per language; at least three annotations per pair with majority vote as gold label; annotators viewed the amazon.com product detail page; a 100-case-per-language check gave 91% overall agreement, about half of the disagreements being Irrelevant items judged valid Substitutes; collapsing to Exact vs Not-Exact raises agreement above 96%. — [ar5iv HTML](https://ar5iv.arxiv.org/html/2206.06588)
+- ESCI query selection is deliberately hard rather than random: behavioural and price patterns, regex-detected negations (for example "energy bar without nuts"), parse patterns for linguistic complexity, and removal of perfect or near-perfect results. — [ar5iv HTML](https://ar5iv.arxiv.org/html/2206.06588)
+- ESCI baselines (public test): Task 1 BM25 nDCG 0.563 overall (the text says 0.551) vs fine-tuned cross-encoder / MPNet 0.852; Task 2 frozen BERT + MLP micro-F1 0.656; Task 3 F1 0.780. The paper itself says the BM25 comparison is unfair (default settings, poor on Japanese). — [ar5iv HTML](https://ar5iv.arxiv.org/html/2206.06588)
+- ESCI is used in KDD Cup 2022 and the TREC 2023 Product Search Track (from a search-result summary; secondary). — [TREC 2023 Product Search overview, arXiv 2311.07861](https://arxiv.org/pdf/2311.07861)
+- Walmart distillation: editors rate the top 10 items per sampled query on a 5-point scale mapped to 3 classes and soft targets (1, 0.5, 0); human-judged sets of 6.0M to 10M query-item pairs (QIPs); Mistral-7B teacher (LoRA fine-tuned) labels 50M, 110M and 170M unlabeled log pairs; BERT-Base cross-encoder student (about 60 times smaller) trained with an extended Margin-MSE loss; behavioural labels were considered and rejected because engagement is sparse for tail queries. — [arXiv 2505.07105](https://arxiv.org/html/2505.07105v1)
+- Walmart distillation offline metrics: R@P=95%, R@P=90%, NDCG@5, NDCG@10 on a golden test set of 2,354 queries and 32,586 QIPs (golden set built after training labels to avoid leakage); student NDCG@5 +1.50% over XEv1. Online: interleaving ATC lift 0.06% over 14 days, A/B ATC rate per visitor +1.2%, abandonment -0.6%. Deployed on tail queries only. — [arXiv 2505.07105](https://arxiv.org/html/2505.07105v1)
+- Walmart LLM labeling (Sachdev et al., Walmart Global Tech): few-shot, chain-of-thought and RAG prompts (ChromaDB with Maximum Marginal Relevance) over ESCI, WANDS (Exact, Partial, Irrelevant) and Walmart Mexico (Excellent, Good, Okay, Bad, Embarrassing) scales; human labelling about 2 to 3 weeks and an estimated 500x more expensive per pair; on Walmart Mexico the best LLM scored 0.457 accuracy and 0.487 weighted F1 versus third-party labelers at 0.648 accuracy and 0.452 weighted F1, so "approaches human-level" is the authors' framing but accuracy is well below. — [arXiv 2502.15990 (Feb 2025)](https://arxiv.org/html/2502.15990v1)
+- Walmart interleaving is used for faster experimentation (title only; content not read). — [Walmart Global Tech, Driving faster experimentation through interleaving in Walmart Search](https://tech.walmart.com/content/walmart-global-tech/en_us/blog/post/driving-faster-experimentation-through-interleaving-in-walmart-search.html)
+- Airbnb EBR labels: booked home is the positive; shown or wishlisted but unbooked homes are negatives with intent-weighted sampling ("Randomly sampling homes made the problem too easy"); training is built on "trips" (historical queries grouped by location, guests, length of stay). Offline: Recall@10 on logged data with random unshown listings as negatives; Recall@100 on replayed traffic using the first-stage model's top-K as ground truth. — [Airbnb Tech Blog](https://airbnb.tech/ai-ml/embedding-based-retrieval-for-airbnb-search/); [arXiv 2601.06873](https://arxiv.org/html/2601.06873v1)
+- Airbnb CASTLE / natural-language search (arXiv 2605.21812, 2026): an LLM writes a query that fits a booked listing more than a less-engaged one from the same session (labels "by construction" via contrastive pairs); a separate LLM "Virtual Judge" labels extra pairs; three annotators on 200 triplets averaged 92% agreement; about 10,000 synthetic queries generated daily from about 500 survey seeds for EBR and ranking evaluation; the page reports pipeline deployment, not a live lift. — [alphaxiv abstract page of arXiv 2605.21812 (secondary rendering)](https://www.alphaxiv.org/abs/2605.21812)
+- Etsy training positives: cart adds and purchases from one month of search logs (up to 30M users, over 150M interactions); evaluation is Recall@K (K = 100, 1000), with head/tail breakdown. — [arXiv 2306.04833v2](https://arxiv.org/html/2306.04833v2)
+- Etsy "semantic relevance models": a family of models trading off accuracy, latency and cost, with a teacher model used to measure how well search surfaces relevant listings; motivated by engagement-based ranking favouring popular listings. Snippet/secondary only; the primary post returned HTTP 403. — [Etsy Code as Craft, How Etsy Uses LLMs to Improve Search Relevance](https://www.etsy.com/codeascraft/how-etsy-uses-llms-to-improve-search-relevance) (search-result excerpt); [ZenML summary (secondary)](https://zenml.io/llmops-database/semantic-relevance-evaluation-and-enhancement-framework-for-e-commerce-search)
+- Shopify: reinforcement learning for search uses an LLM relevance judge as reward (+1.5 OneDCG@10). — [Shopify Engineering](https://shopify.engineering/generative-discovery)
+
+### Inferences
+- The strongest pattern: behavioural labels train first-stage or retrieval models (Airbnb, Etsy, Walmart EBR), while human labels seed an LLM teacher that is distilled into a cheaper cross-encoder for ranking (Walmart) and that serves as judge for evaluation or RL reward (Etsy, Shopify, Airbnb).
+- Walmart's own two papers disagree in emphasis on engagement (used in EBR 2024, rejected for XE distillation 2025); it depends on stage and query head/tail.
+
+### Gaps
+- Etsy LLM-relevance post details (relevance categories, metrics, guardrails) not retrievable directly.
+- Amazon's own production labelling process beyond the ESCI dataset: not found.
+
+## How do they use LLMs or generative models in query understanding or ranking, and what guardrails do they describe?
+
+### Takeaway
+LLM use is concentrated in labelling/judging, distillation into small rankers, spelling correction and generative candidate generation, rather than free-form runtime answers. Guardrails described are structural (constrained decoding, catalog grounding, deployment scoping, leakage-free golden sets, human calibration), not policy frameworks.
+
+### Cited Findings
+- Amazon spelling correction results (F1 on exact match after punctuation removal): zero-shot Mixtral 57.4, Claude-3-sonnet 34.7, Mistral-7B 28.1; best frozen RAG 39.3 (ColBERT, Claude-3-sonnet); Mistral-7B with ColBERT and contextual fine-tuning 71.0 (text says 70.1; paper inconsistent); brand queries 60.8 vs 44.1 basic fine-tuning; RAG adds about 2.4 to 2.8% generation time. — [arXiv 2410.11655](https://arxiv.org/html/2410.11655v1)
+- Amazon over-correction is handled by catalog retrieval evidence and contextual fine-tuning, with no dedicated guardrail module described; misspelled catalog entries can mislead the model (example "correlle" to "corelle"). — [arXiv 2410.11655](https://arxiv.org/html/2410.11655v1)
+- Walmart deploys the LLM only offline as teacher; the served model is a BERT-Base cross-encoder; guardrail-like measures: leakage-free golden test set, precomputed cached scores for frequent pairs, TensorRT optimisation, deployment limited to tail queries. — [arXiv 2505.07105](https://arxiv.org/html/2505.07105v1)
+- Shopify guardrail-like mechanisms: constrained decoding to valid semantic-ID paths so outputs map to real catalog products, per-request eligibility filters (for example buyer market), and respecting buyer privacy choices; the post has no dedicated guardrails section. — [Shopify Engineering](https://shopify.engineering/generative-discovery)
+- Shopify taxonomy: standard product taxonomy spans more than 26 verticals, over 10,000 categories and over 1,000 attributes, with vision-language models used for product classification (from search-result summary; posts not read). — [Shopify, Evolution of product classification](https://shopify.engineering/evolution-product-classification) (secondary snippet)
+- Airbnb CASTLE: the LLM self-preference risk is mitigated by grounding judgments in verifiable listing attributes and calibrating synthetic evaluations against a smaller human-labelled set; sampling from booking sessions may favour high-conversion listings and underrepresent new listings (an open fairness issue). — [alphaxiv abstract of arXiv 2605.21812 (secondary rendering)](https://www.alphaxiv.org/abs/2605.21812)
+- Etsy: no LLM query-understanding or rewriting described in the UEPPR paper; LLM use is for semantic relevance judging (see previous section). — [arXiv 2306.04833v2](https://arxiv.org/html/2306.04833v2)
+
+### Inferences
+- For a product with optional, off-by-default model use, the closest industry analogues are Walmart (LLM only as offline teacher, cheap served model) and Shopify (constrained decoding so generative output must resolve to a catalog item).
+
+### Gaps
+- No primary-source guardrail policy (hallucination handling, prompt-injection, safety filters) for runtime LLM query rewriting at any of the five companies was found.
+- No primary source on Amazon Rufus or Amazon LLM query rewriting was retrieved.
+
+## Personalisation, feature store, experimentation, and the remaining terminology
+
+### Takeaway
+Personalisation appears as user-context inputs to the query encoder (Etsy) and personalised generation (Shopify); Airbnb's EBR paper does not describe personalisation. Experimentation terms: A/B tests on conversion/purchase/booking metrics, interleaving (Walmart). "Feature store" was not found as a named term in any source read.
+
+### Cited Findings
+- Etsy personalisation: the query-user encoder takes the query, recent searches, recent shop clicks and tags of purchased items; a 1-layer transformer over these events adds about 2% offline recall; location features gave a relative 8% purchase-recall gain for US users. — [arXiv 2306.04833v2](https://arxiv.org/html/2306.04833v2)
+- Etsy serving caches with query context hashed into the cache key to support in-session features. — [arXiv 2306.04833v2](https://arxiv.org/html/2306.04833v2)
+- Airbnb: listing embeddings computed in a daily batch job; listing features include engagement aggregates and engagement-independent attributes (amenities, S2Cell location, guest capacity); personalisation not explicitly described (listed as future work). — [arXiv 2601.06873](https://arxiv.org/html/2601.06873v1)
+- Shopify: personalised search results show OneDCG@10 +2.7 vs +2.1 overall; model is trained on combined search and recommendation data. — [Shopify Engineering](https://shopify.engineering/generative-discovery)
+- Walmart experimentation: online manual evaluation of tail queries (NDCG@5 +1.07%), 14-day interleaving, and two-week A/B; significance threshold alpha = 0.1 in the EBR paper. — [arXiv 2505.07105](https://arxiv.org/html/2505.07105v1); [arXiv 2408.04884](https://arxiv.org/html/2408.04884v1)
+- Airbnb earlier work (older, 2018 and 2023, not read): "Applying Deep Learning To Airbnb Search" (arXiv 1810.09591) and "Optimizing Airbnb Search Journey with Multi-task Learning" (arXiv 2305.18431) exist for ranking history. — [arXiv 1810.09591](https://arxiv.org/pdf/1810.09591); [arXiv 2305.18431](https://arxiv.org/pdf/2305.18431) (titles only, from search results)
+
+### Inferences
+- "Learning to rank" as a named term appears only implicitly (Walmart ranking model with XE feature; Airbnb first-stage DNN and setwise re-ranker); no source read uses "feature store".
+
+### Gaps
+- Named feature-store components at any of the five companies: not found in scope.
+- Amazon experimentation and personalisation: not found.
+- Airbnb ranking, Etsy ranking (learning-to-rank) and Shopify classic search posts were not read; the Etsy "Deep learning for search ranking at Etsy" post (https://www.etsy.com/codeascraft/deep-learning-for-search-ranking-at-etsy) surfaced in search but was not read.
