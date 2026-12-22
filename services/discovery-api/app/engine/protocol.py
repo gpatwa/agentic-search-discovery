@@ -16,6 +16,7 @@ from typing import Protocol
 
 from app.engine.types import (
     DEFAULT_VECTOR_PROFILE,
+    BucketSpec,
     DocumentEmbedder,
     EmbeddingSpec,
     LoadEvidence,
@@ -112,6 +113,7 @@ class SearchEngine(Protocol):
         filters: Mapping[str, object] | None = None,
         facets: Mapping[str, str | None] | None = None,
         facet_size: int = 10,
+        buckets: Mapping[str, BucketSpec] | None = None,
     ) -> ProductPage:
         """Keyword search. Every word must match, widening to any word when nothing does (``ProductPage.match``).
         ``variants`` are synonym expansions searched alongside the query; ``rerank`` reorders a fixed window
@@ -122,7 +124,15 @@ class SearchEngine(Protocol):
         counted with every filter except its own, and with the same query, variants, locale, word rule (all or any,
         as the results used) and ``rerank``. Selecting one category still shows the others' counts, while the other
         keys narrow to it. An engine can do this with one request per key, a multi-search, or OpenSearch's
-        ``post_filter`` with filtered aggregations; ``total`` and the hits always apply every filter."""
+        ``post_filter`` with filtered aggregations; ``total`` and the hits always apply every filter.
+
+        ``buckets`` maps a key that is also in ``facets`` to a ``BucketSpec``; the key's ``Facet`` then carries
+        ``buckets`` (every bucket, empty ones included, ascending), counted over exactly the products the rest of that
+        facet counts, so a filter on the key itself does not narrow its own buckets (the disjunctive rule above). Only
+        a numeric (``double``) key gets buckets; any other key is answered as without. Edges give ranges [e0,e1), ...,
+        and an open-ended last bucket [last, inf); values below the first edge are in no bucket. An interval gives
+        fixed-width buckets at multiples of it, from the one holding the smallest value to the one holding the
+        largest; a request that would give more than ``MAX_BUCKETS`` raises ``BucketLimitExceeded``."""
 
     def hybrid_search(
         self,
@@ -140,11 +150,13 @@ class SearchEngine(Protocol):
         filters: Mapping[str, object] | None = None,
         facets: Mapping[str, str | None] | None = None,
         facet_size: int = 10,
+        buckets: Mapping[str, BucketSpec] | None = None,
     ) -> ProductPage:
         """Keyword and vector results fused into one ranking, ``vector_weight`` times the keyword side's weight.
         Same arguments and answer as ``search``, with ``retrieval`` set to ``hybrid``. Facets count the fused list
         (after ``rerank``); a filtered key's own facet counts the list fused (and reranked) again without that
-        filter, on both the keyword and the vector side."""
+        filter, on both the keyword and the vector side.
+        Buckets are counted over the same list as the facet they belong to."""
 
     def suggest(
         self,

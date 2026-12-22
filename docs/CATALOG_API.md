@@ -208,6 +208,49 @@ default 10) caps the values returned per text facet.
   ordinary, non-disjunctive count), and the error type is logged.
 - Each key's type comes from the index mapping, read once per account and refreshed after every load or rebuild.
 
+### Numeric buckets (price sliders and ranges)
+
+A numeric facet can also return bucket counts, to draw a histogram behind a slider or offer "Under $100" ranges. Add
+`facet_buckets`: a key that is also in `facets`, mapped to exactly one of `edges` or `interval`.
+
+```json
+{"query": "sofa", "facets": ["price", "category"], "facet_buckets": {"price": {"edges": [0, 100, 500, 1000]}}}
+```
+
+```json
+{
+  "facets": {
+    "price": {
+      "type": "range", "min": 99.0, "max": 1299.0, "count": 15,
+      "buckets": [
+        {"from": 0, "to": 100, "count": 2}, {"from": 100, "to": 500, "count": 8},
+        {"from": 500, "to": 1000, "count": 3}, {"from": 1000, "to": null, "count": 2}
+      ]
+    },
+    "category": {"type": "values", "values": [{"value": "Sofas", "count": 12}, {"value": "Tables", "count": 3}]}
+  }
+}
+```
+
+- `edges`: 1 to 20 strictly increasing numbers. Each bucket is from an edge up to, not including, the next; the last
+  is open-ended (`to: null`). A product below the first edge is in no bucket.
+- `interval`: a number above 0. Buckets are that wide and start at multiples of it (`50` gives 0 to 50, 50 to 100, and
+  so on), from the bucket holding the smallest value to the one holding the largest. At most 50 buckets: a request that
+  would give more is refused with 422 and a message naming the key, the range and the count. The check uses the
+  facet's own minimum and maximum, so a narrower search (or a filter) can make an interval fit that a wider one did not.
+  For a plain keyword search this costs one extra, cheap query (size 0, minimum and maximum only).
+- Empty buckets are included, so the x-axis stays the same from one search to the next (for `edges`, always; for
+  `interval`, between the smallest and largest value; a search with no values returns `buckets: []`).
+- `facet_buckets` holds at most 5 keys, each also in `facets` (otherwise 422). A key that is not numeric, or that no
+  product has, gets no `buckets`, as it would without the field. `min`, `max` and `count` are unchanged, and a facet
+  without `facet_buckets` is returned exactly as before (no `buckets` field).
+- Buckets count exactly the set the rest of the facet counts, so they are disjunctive too: a filter on the key itself
+  does not narrow its buckets (a price filter of 100 and up leaves the price histogram whole, so the slider can be
+  dragged back), while every other filter does (a category filter narrows the price buckets). For a plain keyword
+  search that is every match; for hybrid search and merchandising rules it is the ranked list of at most 100 results,
+  retrieved again without the key's own filter. An interval is checked against the values in that same set, so the
+  50-bucket limit is judged with the key's own filter ignored.
+
 ## Hybrid search
 
 With an embedding model configured (`DISCOVERY_EMBEDDING_PROVIDER=local` or `azure_openai`), hybrid search is on by

@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from app.engine.types import (
     DEFAULT_VECTOR_PROFILE,
+    BucketSpec,
     DocumentEmbedder,
     EmbeddingSpec,
     LoadEvidence,
@@ -137,10 +138,12 @@ class OpenSearchEngine:
         filters: Mapping[str, object] | None = None,
         facets: Mapping[str, str | None] | None = None,
         facet_size: int = 10,
+        buckets: Mapping[str, BucketSpec] | None = None,
     ) -> ProductPage:
         return products.search_page(
             self.client, query, page=page, page_size=page_size, locale=locale, index=index, variants=variants,
             rerank=rerank, filters=filters, facets=facets, facet_size=facet_size,
+            buckets=buckets,
         )
 
     def hybrid_search(
@@ -159,11 +162,12 @@ class OpenSearchEngine:
         filters: Mapping[str, object] | None = None,
         facets: Mapping[str, str | None] | None = None,
         facet_size: int = 10,
+        buckets: Mapping[str, BucketSpec] | None = None,
     ) -> ProductPage:
         return products.hybrid_search_page(
             self.client, query, vector, vector_weight=vector_weight, profile=profile, page=page, page_size=page_size,
             locale=locale, index=index, variants=variants, rerank=rerank, filters=filters, facets=facets,
-            facet_size=facet_size,
+            facet_size=facet_size, buckets=buckets,
         )
 
     def suggest(

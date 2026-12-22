@@ -198,7 +198,7 @@ class FakeCluster:
     @staticmethod
     def _filter_clauses(node: dict | None) -> list[dict]:
         """The clauses of a filter: a bare clause, or a ``bool.filter`` list."""
-        if not node:
+        if not node or "match_all" in node:
             return []
         return list(node["bool"]["filter"]) if "bool" in node and "filter" in node["bool"] else [node]
 
@@ -302,6 +302,8 @@ class FakeCluster:
                 "count": len(numbers), "min": min(numbers) if numbers else None,
                 "max": max(numbers) if numbers else None,
             }
+        if kind in ("range", "histogram"):
+            return FakeCluster._buckets(kind, args, values)
         assert kind == "terms" and args["order"] == [{"_count": "desc"}, {"_key": "asc"}], spec
         counts: dict = {}
         for vs in values:
@@ -314,6 +316,39 @@ class FakeCluster:
                 bucket["key_as_string"] = "true" if key else "false"
             buckets.append(bucket)
         return {"buckets": buckets}
+
+
+    @staticmethod
+    def _buckets(kind: str, args: dict, values: list[list]) -> dict:
+        """``range`` and ``histogram`` as OpenSearch reports them: a document counts once per bucket it has a value in;
+        a histogram has a bucket at every multiple of the interval from its lowest to its highest value (or bound)."""
+        per_doc = [[v for v in vs if isinstance(v, (int, float)) and not isinstance(v, bool)] for vs in values]
+        if kind == "range":
+            buckets = []
+            for spec in args["ranges"]:
+                low, high = spec.get("from"), spec.get("to")
+                count = sum(
+                    any((low is None or v >= low) and (high is None or v < high) for v in vs) for vs in per_doc
+                )
+                bucket = {"key": f"{low}-{high}", "doc_count": count}
+                if low is not None:
+                    bucket["from"] = low
+                if high is not None:
+                    bucket["to"] = high
+                buckets.append(bucket)
+            return {"buckets": buckets}
+        assert args["min_doc_count"] == 0 and set(args["extended_bounds"]) == {"min", "max"}, args
+        width = args["interval"]
+        numbers = [v for vs in per_doc for v in vs]
+        if not numbers:
+            return {"buckets": []}
+        first = math.floor(min(args["extended_bounds"]["min"], min(numbers)) / width)
+        last = math.floor(max(args["extended_bounds"]["max"], max(numbers)) / width)
+        counts = {i: 0 for i in range(first, last + 1)}
+        for vs in per_doc:
+            for i in {math.floor(v / width) for v in vs}:
+                counts[i] += 1
+        return {"buckets": [{"key": i * width, "doc_count": c} for i, c in counts.items()]}
 
 
 class InlineExecutor(Executor):

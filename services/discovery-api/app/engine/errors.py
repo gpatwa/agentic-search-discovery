@@ -9,3 +9,8 @@ class EngineError(RuntimeError):
 
 class EngineUnavailable(EngineError):
     """The engine could not be reached or answered with a server error; callers may degrade."""
+
+
+class BucketLimitExceeded(EngineError):
+    """A fixed-width bucket request would return more buckets than ``app.engine.types.MAX_BUCKETS``; the caller's
+    request is wrong, not the engine, so callers report it as a bad request."""
