@@ -22,8 +22,7 @@ remove it when the pull request that delivers it merges.
 - **Account deletion, follow-ups:** deletion exists (see CATALOG_API.md). Left: a grace period or undo; removing an
   account's queries from OpenSearch query-insights data and from backups; and a scheduled sweep for orphaned
   `<alias>-<digits>` indexes across all accounts (today only deletion of that account removes its orphans).
-- **Facets, follow-ups:** facet counts exist (see CATALOG_API.md). Left: numeric range buckets and
-  histograms (today a number gives only min, max and count); case-insensitive grouping (needs a keyword normalizer,
+- **Facets, follow-ups:** facet counts exist (see CATALOG_API.md). Left: case-insensitive grouping (needs a keyword normalizer,
   so a rebuild); facets over all matches for hybrid search, not just the top 100; and batching the disjunctive
   recounts into one `_msearch` (hybrid search now sends up to 2 + 2N sequential requests for N filtered facet keys,
   at most 10; keyword search with merchandising rules, 1 + N).

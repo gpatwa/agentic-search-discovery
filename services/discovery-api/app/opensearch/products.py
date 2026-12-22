@@ -27,28 +27,31 @@ import logging
 import math
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 from app.analytics import normalize_query
 from app.config import settings_from_env
-from app.engine.errors import EngineError
+from app.engine.errors import BucketLimitExceeded, EngineError
 
 # Engine-neutral types, moved to app.engine.types; re-exported here for existing imports.
 from app.engine.types import (  # noqa: F401
     DEFAULT_PRODUCT_INDEX,
     DEFAULT_VECTOR_PROFILE,
     FACET_BRAND,
+    MAX_BUCKETS,
     MAX_VARIANTS,
     MAX_WINDOW,
     PRODUCT_INDEX_PREFIX,
     PRODUCT_MAPPING_VERSION,
     VECTOR_PROFILES,
+    BucketSpec,
     DocumentEmbedder,
     EmbeddingSpec,
     Facet,
+    FacetBucket,
     FacetValue,
     LoadEvidence,
     ProductHit,
@@ -59,6 +62,7 @@ from app.engine.types import (  # noqa: F401
     SuggestPage,
     VectorProfile,
     facet_kinds,
+    interval_bucket_count,
 )
 from app.ingest import IngestError, ProductRecord, verify_subset
 from app.opensearch.client import OpenSearchClient, OpenSearchError
@@ -606,6 +610,160 @@ def facets_from_hits(hits: Sequence[ProductHit], kinds: Mapping[str, str | None]
     return facets
 
 
+# Numeric buckets --------------------------------------------------------------------------------------------------
+# Counted by aggregations beside the facet's ``stats`` in the same request, over the same products: each sits in a
+# ``filter`` aggregation with the same clauses as that key's own facet (every disjunctive filter but its own), so a
+# category filter narrows the price buckets and a price filter does not. Self-contained: the facet functions above are
+# unchanged and these add to what they return.
+
+_BUCKET_AGG = "facet_buckets"  # the aggregation inside the key's ``filter`` wrapper
+
+
+def _bucket_agg_name(key: str) -> str:
+    return f"{_agg_name(key)}__buckets"
+
+
+def _round(value: float) -> float:
+    return round(value, 10)  # 0.1 * 3 is not 0.3 in floating point; bucket edges should read as typed
+
+
+def _too_many(key: str, low: float, high: float, interval: float, needed: int) -> BucketLimitExceeded:
+    return BucketLimitExceeded(
+        f"'{key}' runs from {_round(low)} to {_round(high)}, so an interval of {interval:g} would make {needed} "
+        f"buckets; at most {MAX_BUCKETS}. Use a larger interval or explicit edges."
+    )
+
+
+def numeric_bucket_specs(
+    kinds: Mapping[str, str | None], buckets: Mapping[str, BucketSpec] | None
+) -> dict[str, BucketSpec]:
+    """The requested bucket specs that apply: only numeric (``double``) facets get buckets."""
+    return {key: spec for key, spec in (buckets or {}).items() if kinds.get(key) == "double"}
+
+
+def interval_bounds(
+    run_stats: Callable[[dict[str, object]], dict[str, Any]],
+    specs: Mapping[str, BucketSpec],
+    kinds: Mapping[str, str | None],
+    filters: Mapping[str, object] | None,
+) -> dict[str, tuple[float, float] | None]:
+    """The smallest and largest value of each interval key (None when no product has one), from a ``stats`` pass over
+    the same products the key's facet counts (``run_stats`` runs the facet aggregations it is given, filtered as the
+    search is); refuses a key whose interval would give more than ``MAX_BUCKETS`` buckets."""
+    keys = [key for key, spec in specs.items() if spec.interval is not None]
+    if not keys:
+        return {}
+    wanted = {_agg_name(key) for key in keys}
+    found = run_stats({name: agg for name, agg in facet_aggregations(kinds, 1, filters).items() if name in wanted})
+    parsed = facets_from_aggregations(found, {key: kinds[key] for key in keys}, 1)
+    bounds: dict[str, tuple[float, float] | None] = {}
+    for key in keys:
+        stats = parsed[key]
+        if not stats.count or stats.min is None or stats.max is None:
+            bounds[key] = None
+            continue
+        interval = specs[key].interval or 0.0
+        needed = interval_bucket_count(stats.min, stats.max, interval)
+        if needed > MAX_BUCKETS:
+            raise _too_many(key, stats.min, stats.max, interval, needed)
+        bounds[key] = (stats.min, stats.max)
+    return bounds
+
+
+def bucket_aggregations(
+    specs: Mapping[str, BucketSpec],
+    bounds: Mapping[str, tuple[float, float] | None],
+    kinds: Mapping[str, str | None],
+    filters: Mapping[str, object] | None,
+) -> dict[str, object]:
+    """OpenSearch ``aggs`` for the buckets: ``range`` for edges, ``histogram`` (empty buckets kept, bounds from the
+    values) for an interval; an interval key with no values gets none. Each is wrapped in a ``filter`` holding every
+    disjunctive filter except the key's own (``match_all`` when there is none), always, so the response is unwrapped
+    by name."""
+    disjunctive = disjunctive_keys(kinds, filters)
+    aggs: dict[str, object] = {}
+    for key, spec in specs.items():
+        field = _facet_field(key)
+        if spec.interval is None:
+            ranges: list[dict[str, float]] = [{"from": a, "to": b} for a, b in zip(spec.edges, spec.edges[1:])]
+            ranges.append({"from": spec.edges[-1]})
+            inner: dict[str, object] = {"range": {"field": field, "ranges": ranges}}
+        elif (span := bounds.get(key)) is not None:
+            inner = {"histogram": {
+                "field": field, "interval": spec.interval, "min_doc_count": 0,
+                "extended_bounds": {"min": span[0], "max": span[1]},
+            }}
+        else:
+            continue
+        clauses = [_attribute_clause(k, (filters or {})[k]) for k in disjunctive if k != key]
+        aggs[_bucket_agg_name(key)] = {
+            "filter": {"bool": {"filter": clauses}} if clauses else {"match_all": {}}, "aggs": {_BUCKET_AGG: inner},
+        }
+    return aggs
+
+
+def with_buckets_from_aggregations(
+    facets: Mapping[str, Facet], specs: Mapping[str, BucketSpec], aggregations: Mapping[str, Any]
+) -> dict[str, Facet]:
+    """``facets`` with ``buckets`` set on each key in ``specs``, read from an OpenSearch response's ``aggregations``."""
+    out = dict(facets)
+    for key, spec in specs.items():
+        if key not in out:
+            continue
+        wrapper = aggregations.get(_bucket_agg_name(key))
+        result = wrapper.get(_BUCKET_AGG) if isinstance(wrapper, Mapping) else None
+        found = []
+        for bucket in (result or {}).get("buckets", []):
+            if spec.interval is None:
+                start, end = bucket.get("from"), bucket.get("to")
+            else:
+                start = float(bucket["key"])
+                end = start + spec.interval
+            found.append(FacetBucket(
+                start=_round(float(start)), end=None if end is None else _round(float(end)),
+                count=int(bucket.get("doc_count", 0)),
+            ))
+        out[key] = replace(out[key], buckets=tuple(found))
+    return out
+
+
+def with_buckets_from_hits(
+    facets: Mapping[str, Facet], hits: Sequence[ProductHit], specs: Mapping[str, BucketSpec]
+) -> dict[str, Facet]:
+    """The same buckets computed here, over ``hits``; refuses an interval over ``MAX_BUCKETS`` buckets. Callers pass
+    each key the list its facet was counted over (``_ranked_facets``)."""
+    out = dict(facets)
+    for key, spec in specs.items():
+        if key not in out:
+            continue
+        numbers = [
+            float(v) for v in (hit.attributes.get(key) for hit in hits)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+        ]
+        found: list[FacetBucket] = []
+        if spec.interval is None:
+            bounds = [*spec.edges, None]
+            for i, start in enumerate(spec.edges):
+                end = bounds[i + 1]
+                count = sum(1 for n in numbers if n >= start and (end is None or n < end))
+                found.append(FacetBucket(start=start, end=end, count=count))
+        elif numbers:
+            width = spec.interval
+            needed = interval_bucket_count(min(numbers), max(numbers), width)
+            if needed > MAX_BUCKETS:
+                raise _too_many(key, min(numbers), max(numbers), width, needed)
+            first = math.floor(min(numbers) / width)
+            counts = [0] * needed
+            for n in numbers:
+                counts[math.floor(n / width) - first] += 1
+            found = [
+                FacetBucket(start=_round((first + i) * width), end=_round((first + i + 1) * width), count=c)
+                for i, c in enumerate(counts)
+            ]
+        out[key] = replace(out[key], buckets=tuple(found))
+    return out
+
+
 def _filter_clauses(locale: str | None, filters: Mapping[str, object] | None) -> list[dict[str, object]]:
     return ([{"term": {"locale": locale}}] if locale else []) + attribute_filters(filters)
 
@@ -697,6 +855,7 @@ def search_page(
     filters: Mapping[str, object] | None = None,
     facets: Mapping[str, str | None] | None = None,
     facet_size: int = 10,
+    buckets: Mapping[str, BucketSpec] | None = None,
 ) -> ProductPage:
     """One page of ranked products with display fields. Raises ``OpenSearchError`` if the cluster fails.
 
@@ -706,7 +865,8 @@ def search_page(
     ``facets`` maps each requested key to its kind (see ``facet_kinds``). They count the set ``total`` counts:
     OpenSearch aggregations over every match, or this list when it is ranked here. A filtered key's own facet is
     disjunctive (see ``disjunctive_keys``): counted with every filter but its own. In aggregations that is a
-    ``post_filter``; ranked here, the list is retrieved and reranked again without that filter.
+    ``post_filter``; ranked here, the list is retrieved and reranked again without that filter. ``buckets`` adds bucket
+    counts to numeric facets (see ``SearchEngine.search``); they count exactly what the key's facet counts.
     """
     text = query.strip()
     offset = (page - 1) * page_size
@@ -714,14 +874,22 @@ def search_page(
         return ProductPage(total=0, hits=())
     if rerank is None:
         disjunctive = disjunctive_keys(facets, filters) if facets else ()
+        aggs = facet_aggregations(facets, facet_size, filters) if facets else {}
+        specs = numeric_bucket_specs(facets, buckets) if facets else {}
+        if specs:
+            bounds = interval_bounds(lambda stats: _lexical(
+                client, text, offset=0, size=0, locale=locale, index=index, variants=variants, filters=filters,
+                aggs=stats, post_filter_keys=disjunctive,
+            )[3], specs, facets, filters)
+            aggs.update(bucket_aggregations(specs, bounds, facets, filters))
         total, hits, match, aggregations = _lexical(
             client, text, offset=offset, size=page_size, locale=locale, index=index, variants=variants,
-            filters=filters, aggs=facet_aggregations(facets, facet_size, filters) if facets else None,
-            post_filter_keys=disjunctive,
+            filters=filters, aggs=aggs or None, post_filter_keys=disjunctive,
         )
+        found = facets_from_aggregations(aggregations, facets, facet_size) if facets else {}
         return ProductPage(
             total=total, hits=tuple(_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits), match=match,
-            facets=facets_from_aggregations(aggregations, facets, facet_size) if facets else {},
+            facets=with_buckets_from_aggregations(found, specs, aggregations) if specs else found,
         )
 
     def ranked_list(only: Mapping[str, object] | None, word_rule: str | None) -> tuple[list[ProductHit], str]:
@@ -734,7 +902,7 @@ def search_page(
     ranked, match = ranked_list(filters, None)
     return ProductPage(
         total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match,
-        facets=_ranked_facets(ranked, match, ranked_list, filters, facets, facet_size),
+        facets=_ranked_facets(ranked, match, ranked_list, filters, facets, facet_size, buckets),
     )
 
 
@@ -745,6 +913,7 @@ def _ranked_facets(
     filters: Mapping[str, object] | None,
     kinds: Mapping[str, str | None] | None,
     size: int,
+    buckets: Mapping[str, BucketSpec] | None = None,
 ) -> dict[str, Facet]:
     """Facets for a list ranked here: each disjunctive key over the list ``ranked_list`` gives without that key's
     filter (same word rule), every other key over ``ranked``. In the order the keys were asked for.
@@ -945,7 +1114,7 @@ def hybrid_search_page(
     ranked, match = ranked_list(filters, None)
     return ProductPage(
         total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match, retrieval="hybrid",
-        facets=_ranked_facets(ranked, match, ranked_list, filters, facets, facet_size),
+        facets=_ranked_facets(ranked, match, ranked_list, filters, facets, facet_size, buckets),
     )
 
 

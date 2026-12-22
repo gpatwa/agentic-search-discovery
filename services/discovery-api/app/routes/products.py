@@ -11,19 +11,31 @@ token is required like every other route; the request body carries no identity.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping
 from typing import Annotated, Literal, Protocol, Union
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from app.analytics import normalize_query
 from app.embedding.azure_openai import EmbeddingError
 from app.engine import EngineError, SearchEngine
+from app.engine.errors import BucketLimitExceeded
 from app.engine.types import (
     DEFAULT_PRODUCT_INDEX,
     DEFAULT_VECTOR_PROFILE,
+    MAX_BUCKETS,
     MAX_WINDOW,
+    BucketSpec,
     Facet,
     ProductPage,
     Rerank,
@@ -49,6 +61,39 @@ FilterText = Annotated[str, StringConstraints(min_length=1, max_length=MAX_ATTRI
 FilterKey = Annotated[str, StringConstraints(pattern=ATTRIBUTE_KEY_PATTERN)]
 # An attribute key, or the reserved name "brand" (which matches the key pattern, so one pattern covers both).
 FacetKey = Annotated[str, StringConstraints(pattern=ATTRIBUTE_KEY_PATTERN)]
+
+
+MAX_BUCKET_KEYS = 5
+MAX_BUCKET_EDGES = 20
+
+
+class BucketsRequest(BaseModel):
+    """Buckets for one numeric facet: give exactly one of ``edges`` or ``interval``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    edges: list[float] | None = Field(
+        default=None, min_length=1, max_length=MAX_BUCKET_EDGES,
+        description="Strictly increasing edges: [e0,e1), [e1,e2), ... and an open-ended [last, infinity).",
+    )
+    interval: float | None = Field(
+        default=None, gt=0, allow_inf_nan=False,
+        description=f"Width of fixed buckets at multiples of it. At most {MAX_BUCKETS} buckets result.",
+    )
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> "BucketsRequest":
+        if (self.edges is None) == (self.interval is None):
+            raise ValueError("give exactly one of edges or interval")
+        if self.edges is not None:
+            if not all(math.isfinite(e) for e in self.edges):
+                raise ValueError("edges must be finite numbers")
+            if any(b <= a for a, b in zip(self.edges, self.edges[1:])):
+                raise ValueError("edges must be strictly increasing")
+        return self
+
+    def spec(self) -> BucketSpec:
+        return BucketSpec(edges=tuple(self.edges or ()), interval=self.interval)
 
 
 class RangeFilter(BaseModel):
@@ -90,6 +135,21 @@ class ProductSearchRequest(BaseModel):
         description="Attribute keys (or 'brand') to count over the matching products. Unique.",
     )
     facet_size: int = Field(default=10, ge=1, le=MAX_FACET_SIZE, description="Most values returned per text facet.")
+
+    facet_buckets: dict[FacetKey, BucketsRequest] = Field(
+        default_factory=dict,
+        description=f"Bucket counts for numeric facets: a key in facets, mapped to edges or an interval. At most "
+        f"{MAX_BUCKET_KEYS} keys.",
+    )
+
+    @model_validator(mode="after")
+    def _buckets_are_facets(self) -> "ProductSearchRequest":
+        if len(self.facet_buckets) > MAX_BUCKET_KEYS:
+            raise ValueError(f"facet_buckets holds at most {MAX_BUCKET_KEYS} keys")
+        missing = sorted(set(self.facet_buckets) - set(self.facets))
+        if missing:
+            raise ValueError(f"facet_buckets keys must also be in facets: {', '.join(missing)}")
+        return self
 
     @field_validator("facets")
     @classmethod
@@ -133,6 +193,16 @@ class FacetValueResult(BaseModel):
     count: int = Field(ge=0)
 
 
+class FacetBucketResult(BaseModel):
+    """Products with a value in [``from``, ``to``); ``to`` is null for the open-ended last bucket."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, populate_by_name=True)
+
+    from_: float = Field(alias="from")
+    to: float | None
+    count: int = Field(ge=0)
+
+
 class FacetResult(BaseModel):
     """``values`` for text, boolean and brand facets; ``min``, ``max`` and ``count`` for numeric ones."""
 
@@ -143,12 +213,26 @@ class FacetResult(BaseModel):
     min: float | None = None
     max: float | None = None
     count: int = Field(default=0, ge=0, description="Products with a value, for a range facet.")
+    buckets: list[FacetBucketResult] | None = Field(
+        default=None,
+        description="Only when facet_buckets asked for them: every bucket in order, empty ones included.",
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_buckets(self, handler):  # type: ignore[no-untyped-def]
+        data = handler(self)
+        if data.get("buckets") is None:
+            data.pop("buckets", None)  # a facet nobody asked buckets for keeps its earlier shape exactly
+        return data
 
 
 def _facet_result(facet: Facet) -> FacetResult:
     return FacetResult(
         type=facet.type, values=[FacetValueResult(value=v.value, count=v.count) for v in facet.values],
         min=facet.min, max=facet.max, count=facet.count,
+        buckets=None if facet.buckets is None else [
+            FacetBucketResult(**{"from": b.start}, to=b.end, count=b.count) for b in facet.buckets
+        ],
     )
 
 
@@ -233,6 +317,7 @@ class ProductSearchService:
             return _error(request, "invalid_query", "Enter something to search for.")
         vector = self._query_vector(request.query)
         kinds = facet_kinds(request.facets, self._attribute_types)
+        bucket_specs = {key: spec.spec() for key, spec in request.facet_buckets.items()}
         try:
             found: ProductPage
             if vector is None:
@@ -247,6 +332,7 @@ class ProductSearchService:
                     filters=request.filter_map(),
                     facets=kinds,
                     facet_size=request.facet_size,
+                    buckets=bucket_specs,
                 )
             else:
                 found = self._engine.hybrid_search(
@@ -263,7 +349,10 @@ class ProductSearchService:
                     filters=request.filter_map(),
                     facets=kinds,
                     facet_size=request.facet_size,
+                    buckets=bucket_specs,
                 )
+        except BucketLimitExceeded as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None  # the request is wrong, not the engine
         except EngineError as exc:
             logger.warning("product search failed: %s", exc)
             return _error(request, "search_unavailable", "Product search is unavailable right now.")

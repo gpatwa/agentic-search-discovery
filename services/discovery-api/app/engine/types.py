@@ -6,6 +6,7 @@ product hit, a facet or a vector profile.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
@@ -77,11 +78,40 @@ class FacetValue:
 
 
 @dataclass(frozen=True)
+class FacetBucket:
+    """Products whose value is in [``start``, ``end``); ``end`` is None for an open-ended last bucket."""
+
+    start: float
+    end: float | None
+    count: int
+
+
+@dataclass(frozen=True)
+class BucketSpec:
+    """How to split a numeric facet into buckets: ``edges`` (strictly increasing; ranges [e0,e1), [e1,e2), ..., plus an
+    open-ended [last, inf)) or ``interval`` (fixed-width buckets at multiples of it, so 50 gives [0,50), [50,100)).
+    Give exactly one. Values below the first edge are in no bucket."""
+
+    edges: tuple[float, ...] = ()
+    interval: float | None = None
+
+
+# Most buckets an ``interval`` may produce for one facet; more is refused with ``BucketLimitExceeded``.
+MAX_BUCKETS = 50
+
+
+def interval_bucket_count(low: float, high: float, interval: float) -> int:
+    """Buckets a fixed-width histogram over values ``low`` to ``high`` has, empty ones included."""
+    return math.floor(high / interval) - math.floor(low / interval) + 1
+
+
+@dataclass(frozen=True)
 class Facet:
     """Counts for one attribute (or ``brand``) over the products ``total`` counts.
 
     ``values`` holds the commonest values of a text or boolean field; a numeric field is a ``range`` with its
-    ``min``, ``max`` and the number of products that have a value.
+    ``min``, ``max`` and the number of products that have a value. ``buckets`` is set only when the caller asked for
+    them (``BucketSpec``): every bucket, empty ones included, in ascending order.
     """
 
     type: Literal["values", "range"] = "values"
@@ -89,6 +119,7 @@ class Facet:
     min: float | None = None
     max: float | None = None
     count: int = 0
+    buckets: tuple[FacetBucket, ...] | None = None
 
 
 @dataclass(frozen=True)
