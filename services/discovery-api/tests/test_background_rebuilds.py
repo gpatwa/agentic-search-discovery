@@ -349,7 +349,7 @@ def test_a_runner_registers_its_owner_and_shutdown_removes_it(backend) -> None:
     now = [1000.0]
     store = backend.rebuilds(clock=lambda: now[0])
     runner = RebuildRunner(
-        store, lambda job, progress: None, lease_seconds=60, executor=InlineExecutor(), owner_id="runner-1"
+        store, lambda job, progress, before_swap: None, lease_seconds=60, executor=InlineExecutor(), owner_id="runner-1"
     )
     try:
         assert _owners(backend) == {"runner-1"}
@@ -370,7 +370,7 @@ def test_a_runner_registers_its_owner_and_shutdown_removes_it(backend) -> None:
 def test_a_runner_beat_keeps_its_queued_job_alive(backend) -> None:
     now = [1000.0]
     store = backend.rebuilds(clock=lambda: now[0])
-    runner = RebuildRunner(store, lambda job, progress: None, lease_seconds=3600, executor=ThreadPoolExecutor(1))
+    runner = RebuildRunner(store, lambda job, progress, before_swap: None, lease_seconds=3600, executor=ThreadPoolExecutor(1))
     try:
         job = store.create("acct-1", "accurate", runner.owner_id)
         now[0] = 1500.0
@@ -533,10 +533,10 @@ def test_the_request_returns_while_the_job_runs_in_a_worker_thread(cluster, mode
     account, key = _account(api)
     started, proceed = threading.Event(), threading.Event()
 
-    def slow(job, progress):  # type: ignore[no-untyped-def]
+    def slow(job, progress, before_swap):  # type: ignore[no-untyped-def]
         started.set()
         assert proceed.wait(5)
-        return catalog.run_rebuild(job, progress)
+        return catalog.run_rebuild(job, progress, before_swap)
 
     runner = RebuildRunner(catalog.rebuilds, slow, workers=1, lease_seconds=60)
     monkeypatch.setattr(catalog, "rebuild_runner", runner)
@@ -564,7 +564,7 @@ def test_the_request_returns_while_the_job_runs_in_a_worker_thread(cluster, mode
 def test_a_job_that_raises_is_recorded_as_failed_with_a_bounded_message(backend) -> None:
     store = backend.rebuilds()
 
-    def boom(job, progress):  # type: ignore[no-untyped-def]
+    def boom(job, progress, before_swap):  # type: ignore[no-untyped-def]
         raise RuntimeError("x" * 1000)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -612,7 +612,7 @@ def test_a_new_rebuild_clears_only_its_own_accounts_dead_job(backend) -> None:
     dead = store.create("acct-1", "accurate")
     assert store.mark_running(dead.job_id)  # its process died: no heartbeat from here on
     other = store.create("acct-2", "accurate")  # queued just as long, in a process that is only busy
-    runner = RebuildRunner(store, lambda job, progress: None, lease_seconds=60, executor=InlineExecutor())
+    runner = RebuildRunner(store, lambda job, progress, before_swap: None, lease_seconds=60, executor=InlineExecutor())
 
     now[0] = 1100.0  # within 3 x 60 s: the job may still be alive
     with pytest.raises(RebuildActive):
@@ -622,3 +622,262 @@ def test_a_new_rebuild_clears_only_its_own_accounts_dead_job(backend) -> None:
     assert runner.submit("acct-1", "accurate").job_id != dead.job_id
     assert (store.get("acct-1", dead.job_id).status, store.get("acct-1", dead.job_id).error) == ("failed", "interrupted")
     assert store.get("acct-2", other.job_id).status == "queued"
+
+
+# Cancel -----------------------------------------------------------------------------------------------------------
+
+def _cancel(api: TestClient, key: dict, job_id: str) -> httpx.Response:
+    return api.post(f"/v1/catalog/rebuilds/{job_id}/cancel", headers=key)
+
+
+def test_a_queued_job_is_cancelled_at_once_and_never_runs(cluster, model, api) -> None:  # noqa: F811
+    account, key = _account(api)
+    before = set(cluster.indexes)
+    job = catalog.rebuilds.create(account["account_id"], "exact")
+    response = _cancel(api, key, job.job_id)
+    assert response.status_code == 200
+    assert (response.json()["status"], response.json()["cancel_requested"]) == ("cancelled", False)
+    assert response.json()["finished_at"]
+    catalog.rebuild_runner._work(job)  # its worker comes to it afterwards
+    assert catalog.rebuilds.get(account["account_id"], job.job_id).status == "cancelled"
+    assert set(cluster.indexes) == before and not cluster.tasks
+    again = _cancel(api, key, job.job_id)
+    assert again.status_code == 200 and again.json()["status"] == "cancelled"
+    assert _job(api, key, _profile(api, key))["status"] == "succeeded"  # the account is free
+
+
+def test_a_running_copy_is_stopped_and_the_old_index_stays(cluster, model, api, monkeypatch) -> None:  # noqa: F811
+    account, key = _account(api)
+    (old,) = cluster.indexes
+    cluster.hold_tasks = True
+    monkeypatch.setattr(catalog, "REBUILD_POLL_SECONDS", 0.01)
+    runner = RebuildRunner(catalog.rebuilds, catalog.run_rebuild, catalog.clean_rebuild, workers=1)
+    monkeypatch.setattr(catalog, "rebuild_runner", runner)
+    try:
+        job_id = _profile(api, key).json()["job"]["job_id"]
+        assert cluster.task_polled.wait(5)
+        assert len(cluster.indexes) == 2  # the new index is being filled
+        assert api.post("/v1/catalog/search", headers=key, json={"query": "couch"}).json()["results"][0]["product_id"] == "P1"
+        response = _cancel(api, key, job_id)
+        assert response.status_code == 202
+        assert (response.json()["status"], response.json()["cancel_requested"]) == ("running", True)
+        assert runner.wait(5)
+        ended = api.get(f"/v1/catalog/rebuilds/{job_id}", headers=key).json()
+        assert (ended["status"], ended["error"]) == ("cancelled", None)
+        assert set(cluster.indexes) == {old} and cluster.resolve(f"discovery-products-v2-{account['account_id']}") == old
+        assert cluster.cancelled_tasks == list(cluster.tasks)
+        assert catalog.rebuilds.holder_purpose(account["account_id"]) is None
+        load = api.put("/v1/catalog/products", headers=key, json={"products": [_product("P9", "x sofa")]})
+        assert load.status_code == 200
+    finally:
+        cluster.hold_tasks = False
+        runner.shutdown(wait_for_jobs=True)
+
+
+def test_a_job_past_cancelling_answers_409_with_the_job(cluster, model, api) -> None:  # noqa: F811
+    account, key = _account(api)
+    done = _job(api, key, _profile(api, key))
+    swapping = catalog.rebuilds.create(account["account_id"], "compact")
+    assert catalog.rebuilds.mark_running(swapping.job_id) and catalog.rebuilds.begin_swap(swapping.job_id)
+    for job_id, status in ((done["job_id"], "succeeded"), (swapping.job_id, "running")):
+        response = _cancel(api, key, job_id)
+        assert response.status_code == 409 and response.json()["detail"]
+        assert (response.json()["job"]["job_id"], response.json()["job"]["status"]) == (job_id, status)
+        assert response.json()["job"]["cancel_requested"] is False
+
+
+def test_cancel_of_an_unknown_or_another_accounts_job_answers_404(cluster, model, api) -> None:  # noqa: F811
+    account, key = _account(api)
+    other = {"X-API-Key": _sign_up(api, "Other")["api_key"]}
+    job = catalog.rebuilds.create(account["account_id"], "exact")
+    assert _cancel(api, key, "rb-000000000000").status_code == 404
+    assert _cancel(api, other, job.job_id).status_code == 404
+    assert catalog.rebuilds.get(account["account_id"], job.job_id).status == "queued"
+    assert api.post(f"/v1/catalog/rebuilds/{job.job_id}/cancel").status_code == 401
+
+
+def test_cancel_and_start_exclude_each_other(backend) -> None:
+    store = backend.rebuilds()
+    first = store.create("acct-1", "accurate")
+    assert store.request_cancel("acct-1", first.job_id).status == "cancelled"
+    assert store.mark_running(first.job_id) is False
+    second = store.create("acct-1", "accurate")  # a cancelled job frees the account
+    assert store.mark_running(second.job_id)
+    asked = store.request_cancel("acct-1", second.job_id)
+    assert (asked.status, asked.cancel_requested) == ("running", True)
+    assert store.request_cancel("acct-1", "rb-none") is None
+
+
+def test_cancel_and_swap_exclude_each_other(backend) -> None:
+    store = backend.rebuilds()
+    cancelled = store.create("acct-1", "accurate")
+    assert store.mark_running(cancelled.job_id) and not store.cancel_requested(cancelled.job_id)
+    store.request_cancel("acct-1", cancelled.job_id)
+    assert store.cancel_requested(cancelled.job_id)
+    assert store.begin_swap(cancelled.job_id) is False
+    swapping = store.create("acct-2", "accurate")
+    assert store.mark_running(swapping.job_id) and store.begin_swap(swapping.job_id)
+    after = store.request_cancel("acct-2", swapping.job_id)
+    assert (after.status, after.cancel_requested, after.swapping) == ("running", False, True)
+    assert not store.cancel_requested(swapping.job_id)
+
+
+def test_a_stale_job_with_a_cancel_requested_ends_cancelled(backend) -> None:
+    now = [1000.0]
+    store = backend.rebuilds(clock=lambda: now[0])
+    job = store.create("acct-1", "accurate")
+    assert store.mark_running(job.job_id)
+    store.request_cancel("acct-1", job.job_id)
+    now[0] = 1200.0
+    assert store.fail_stale(150) == 1
+    ended = store.get("acct-1", job.job_id)
+    assert (ended.status, ended.error) == ("cancelled", "interrupted")
+
+
+def test_a_cancel_while_waiting_for_the_lease_ends_the_job_without_running_it(backend) -> None:
+    store = backend.rebuilds()
+    assert store.acquire("acct", "writer", "write", 60)
+    job = store.create("acct", "accurate")
+    ran: list[str] = []
+
+    def sleep(_: float) -> None:
+        store.request_cancel("acct", job.job_id)
+        store.release("acct", "writer")
+
+    runner = RebuildRunner(store, lambda j, p, b: ran.append("run"), executor=InlineExecutor(), sleep=sleep)
+    try:
+        runner._work(job)
+    finally:
+        runner.shutdown()
+    assert not ran and store.get("acct", job.job_id).status == "cancelled"
+    assert store.holder_purpose("acct") is None
+
+
+def test_a_run_with_nothing_to_do_ends_cancelled_when_a_cancel_was_asked(backend) -> None:
+    store = backend.rebuilds()
+
+    def run(job, progress, before_swap):  # type: ignore[no-untyped-def]
+        store.request_cancel(job.account_id, job.job_id)
+
+    runner = RebuildRunner(store, run, executor=InlineExecutor())
+    try:
+        job = runner.submit("acct", "accurate")
+    finally:
+        runner.shutdown()
+    assert store.get("acct", job.job_id).status == "cancelled"
+
+
+def test_a_cancel_just_before_the_swap_deletes_the_new_index() -> None:
+    client, fake, alias = _loaded_cluster(2)
+    (old,) = fake.indexes
+
+    def refuse() -> None:
+        raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        rebuild_product_index(
+            client, alias, EmbeddingSpec("fake-model-d8", 8, "exact"), poll_seconds=0, before_swap=refuse
+        )
+    assert set(fake.indexes) == {old} and fake.resolve(alias) == old
+
+
+def test_a_previous_index_that_cannot_be_deleted_does_not_fail_the_rebuild(monkeypatch) -> None:
+    client, fake, alias = _loaded_cluster(2)
+    (old,) = fake.indexes
+
+    def refuse(name: str) -> None:
+        raise OpenSearchError("delete index failed (HTTP 400)")
+
+    monkeypatch.setattr(client, "delete_index", refuse)
+    result = rebuild_product_index(client, alias, EmbeddingSpec("fake-model-d8", 8, "exact"), poll_seconds=0)
+    assert result is not None and fake.resolve(alias) == result.index
+    assert old in fake.indexes
+
+
+# Task polls -------------------------------------------------------------------------------------------------------
+
+def test_a_task_poll_is_retried_while_the_cluster_does_not_answer(monkeypatch) -> None:
+    monkeypatch.setattr(product_module, "TASK_POLL_BACKOFF_SECONDS", (0.0, 0.0, 0.0))
+    client, fake, alias = _loaded_cluster(2)
+    fake.task_poll_failures = 2
+    result = rebuild_product_index(client, alias, EmbeddingSpec("fake-model-d8", 8, "exact"), poll_seconds=0)
+    assert result is not None and fake.resolve(alias) == result.index and not fake.cancelled_tasks
+
+
+def test_a_task_that_cannot_be_polled_is_cancelled_and_its_index_deleted(monkeypatch) -> None:
+    monkeypatch.setattr(product_module, "TASK_POLL_BACKOFF_SECONDS", (0.0, 0.0, 0.0))
+    client, fake, alias = _loaded_cluster(2)
+    (old,) = fake.indexes
+    fake.task_poll_failures = 4  # the first try and all three retries
+    with pytest.raises(OpenSearchError, match="503"):
+        rebuild_product_index(client, alias, EmbeddingSpec("fake-model-d8", 8, "exact"), poll_seconds=0)
+    assert fake.cancelled_tasks == list(fake.tasks)
+    assert set(fake.indexes) == {old} and fake.resolve(alias) == old
+
+
+# Clean-up ---------------------------------------------------------------------------------------------------------
+
+def _plant(fake: FakeCluster, name: str) -> str:
+    fake.indexes[name] = {}
+    fake.created[name] = 0.0
+    return name
+
+
+def test_a_failed_rebuild_cleans_up_before_and_after_the_run(cluster, model, api) -> None:  # noqa: F811
+    account, _ = _account(api)
+    (live,) = cluster.indexes
+    index = catalog.product_index_for(account["account_id"])
+    _plant(cluster, f"{index}-{'1' * 20}")
+    seen: list[set[str]] = []
+
+    def run(job, progress, before_swap):  # type: ignore[no-untyped-def]
+        seen.append(set(cluster.indexes))
+        _plant(cluster, f"{index}-{'2' * 20}")
+        raise RuntimeError("boom")
+
+    runner = RebuildRunner(catalog.rebuilds, run, catalog.clean_rebuild, executor=InlineExecutor())
+    try:
+        job = runner.submit(account["account_id"], "exact")
+    finally:
+        runner.shutdown()
+    assert seen == [{live}] and set(cluster.indexes) == {live}
+    ended = catalog.rebuilds.get(account["account_id"], job.job_id)
+    assert (ended.status, ended.error) == ("failed", "RuntimeError: boom")
+
+
+def test_a_failing_clean_up_does_not_replace_the_jobs_outcome(backend) -> None:
+    store = backend.rebuilds()
+
+    def cleanup(job) -> None:  # type: ignore[no-untyped-def]
+        raise OpenSearchError("delete index failed (HTTP 400)")
+
+    def boom(job, progress, before_swap):  # type: ignore[no-untyped-def]
+        raise RuntimeError("boom")
+
+    runner = RebuildRunner(store, boom, cleanup, executor=InlineExecutor())
+    try:
+        job = runner.submit("acct", "accurate")
+    finally:
+        runner.shutdown()
+    assert store.get("acct", job.job_id).error == "RuntimeError: boom"
+
+
+def test_nothing_is_cleaned_after_the_lease_is_lost(backend) -> None:
+    now = [1000.0]
+    store = backend.rebuilds(clock=lambda: now[0])
+    cleaned: list[str] = []
+
+    def run(job, progress, before_swap):  # type: ignore[no-untyped-def]
+        now[0] += 1000  # our lease expired and another holder took it
+        assert store.acquire(job.account_id, "other", "rebuild", 60)
+        before_swap()
+
+    runner = RebuildRunner(store, run, lambda job: cleaned.append(job.job_id), executor=InlineExecutor())
+    try:
+        job = runner.submit("acct", "accurate")
+    finally:
+        runner.shutdown()
+    assert cleaned == [job.job_id]  # before the run only
+    ended = store.get("acct", job.job_id)
+    assert ended.status == "failed" and ended.error.startswith("RebuildInterrupted")
+    assert store.holder_purpose("acct") == "rebuild"  # the other holder keeps it

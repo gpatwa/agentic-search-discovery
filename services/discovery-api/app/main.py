@@ -16,6 +16,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI
 
 from app.accounts import sqlite_import
+from app.accounts.orphans import orphan_sweep_job
 from app.config import settings_from_env
 from app.dataplane.health import DatabaseHealth
 from app.dataplane.poller import Poller
@@ -55,30 +56,38 @@ MINER_TIMEOUT_SECONDS = 3.0  # the background miner's own OpenSearch timeout: it
 
 
 def build_scheduler(settings, storage: Storage | None) -> JobScheduler | None:  # type: ignore[no-untyped-def]
-    """The background job scheduler, on the control plane only (``all`` or ``control``, never ``data``), and only where
-    suggestion mining can run: an accounts database, the OpenSearch backend and the query log. Model-proposed
-    rewrites are added only when the operator names a provider (``DISCOVERY_REWRITE_PROVIDER``), and then run only for
-    accounts that opted in."""
+    """The background job scheduler, on the control plane only (``all`` or ``control``, never ``data``), and only with
+    an accounts database and the OpenSearch backend; None when no job applies. Suggestion mining needs the query log;
+    model-proposed rewrites are added to it only when the operator names a provider (``DISCOVERY_REWRITE_PROVIDER``),
+    and then run only for accounts that opted in. The sweep of unused indexes needs only rebuilds."""
     if (
         storage is None or settings.role == "data" or settings.search_backend != "opensearch"
-        or catalog.query_log is None or catalog.store is None or catalog.merchandising is None
+        or catalog.store is None
     ):
         return None
     runs = storage.job_runs()
-    miner_engine = OpenSearchEngine.from_settings(
-        settings, timeout=min(settings.request_timeout_seconds, MINER_TIMEOUT_SECONDS)
-    )
-    job = mining_job(
-        accounts=catalog.store, query_log=catalog.query_log, merchandising=catalog.merchandising, runs=runs,
-        interval_seconds=settings.suggestion_mining_seconds, engine=miner_engine,
-    )
-    jobs = [job]
-    factory = provider_factory(settings)
-    if factory is not None:
-        jobs.append(rewrite_job(
+    jobs = []
+    if catalog.query_log is not None and catalog.merchandising is not None:
+        miner_engine = OpenSearchEngine.from_settings(
+            settings, timeout=min(settings.request_timeout_seconds, MINER_TIMEOUT_SECONDS)
+        )
+        jobs.append(mining_job(
             accounts=catalog.store, query_log=catalog.query_log, merchandising=catalog.merchandising, runs=runs,
-            provider=factory, interval_seconds=settings.rewrite_seconds, engine=miner_engine,
+            interval_seconds=settings.suggestion_mining_seconds, engine=miner_engine,
         ))
+        factory = provider_factory(settings)
+        if factory is not None:
+            jobs.append(rewrite_job(
+                accounts=catalog.store, query_log=catalog.query_log, merchandising=catalog.merchandising, runs=runs,
+                provider=factory, interval_seconds=settings.rewrite_seconds, engine=miner_engine,
+            ))
+    if catalog.rebuilds is not None and settings.orphan_sweep_seconds > 0:
+        jobs.append(orphan_sweep_job(
+            accounts=catalog.store, rebuilds=catalog.rebuilds, engine=OpenSearchEngine.from_settings(settings),
+            interval_seconds=settings.orphan_sweep_seconds, min_age_seconds=settings.orphan_min_age_seconds,
+        ))
+    if not jobs:
+        return None
     return JobScheduler(
         runs, jobs, tick_seconds=settings.job_tick_seconds, accounts_per_tick=settings.job_accounts_per_tick,
     )
@@ -183,7 +192,7 @@ def create_app() -> FastAPI:
         catalog.rebuilds = storage.rebuilds()
         # The runner registers this process as an owner first, so the sweep sees it as alive.
         catalog.rebuild_runner = RebuildRunner(
-            catalog.rebuilds, catalog.run_rebuild, lease_seconds=settings.rebuild_lease_seconds,
+            catalog.rebuilds, catalog.run_rebuild, catalog.clean_rebuild, lease_seconds=settings.rebuild_lease_seconds,
             workers=settings.rebuild_workers,
         )
         # A job whose process died (a running job with no heartbeat, a queued job whose owner has not been seen, for

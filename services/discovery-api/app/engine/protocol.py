@@ -65,13 +65,21 @@ class SearchEngine(Protocol):
         embed: DocumentEmbedder | None = None,
         progress: Callable[[int, int], None] | None = None,
         poll_seconds: float = 1.0,
+        before_swap: Callable[[], None] | None = None,
     ) -> Rebuild | None:
         """Copy the products into a new index built for ``embedding`` and swap it in atomically; searches keep
-        working on the old one until then. ``progress(done, total)`` is called as products are copied; an exception
-        from it aborts the rebuild. None when there is no index. The caller holds writes off meanwhile."""
+        working on the old one until then. ``progress(done, total)`` is called as products are copied and
+        ``before_swap()`` just before the swap; an exception from either aborts the rebuild: the engine stops any copy
+        it started and deletes the new index, and the old one stays live. None when there is no index. The caller holds
+        writes off meanwhile."""
 
     def account_indexes(self, index: str) -> list[str]:
         """Every stored index belonging to ``index`` (current, legacy and orphaned), by exact name, for deletion."""
+
+    def unused_indexes(self, index: str, older_than_seconds: float = 0.0) -> list[str]:
+        """The stored indexes of ``index`` that searches do not use (left behind by a rebuild that did not finish),
+        created at least ``older_than_seconds`` ago; never the live one, and never one whose age is unknown. Safe to
+        delete only while the caller holds writes and rebuilds off."""
 
     def delete_index(self, name: str) -> None:
         """Delete one stored index; deleting one that is already gone is not an error."""

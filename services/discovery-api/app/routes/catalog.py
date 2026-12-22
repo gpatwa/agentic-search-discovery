@@ -57,7 +57,7 @@ from app.engine.types import DEFAULT_VECTOR_PROFILE, EmbeddingSpec, VectorProfil
 from app.ingest import ProductRecord
 from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
 from app.routes.products import ProductSearchRequest, ProductSearchResponse, ProductSearchService
-from app.routes.rebuild_runner import Progress, RebuildResult, RebuildRunner
+from app.routes.rebuild_runner import BeforeSwap, Progress, RebuildResult, RebuildRunner
 from app.security import public_keys, rate_limit
 from app.security.auth import AuthError
 from app.security.signup_identity import SignupIdentityVerifier
@@ -170,7 +170,7 @@ class VectorProfileRequest(_Model):
 
 class RebuildJobResponse(_Model):
     job_id: str
-    status: Literal["queued", "running", "succeeded", "failed"]
+    status: Literal["queued", "running", "succeeded", "failed", "cancelled"]
     vector_profile: VectorProfile
     documents_total: int | None = Field(description="Products to copy; null until the job has counted them.")
     documents_done: int
@@ -181,6 +181,9 @@ class RebuildJobResponse(_Model):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    cancel_requested: bool = Field(
+        description="A cancel was asked for and the job will stop at its next safe point."
+    )
 
 
 class ReindexResponse(_Model):
@@ -197,6 +200,7 @@ def _job_response(job: RebuildJob) -> RebuildJobResponse:
         job_id=job.job_id, status=job.status, vector_profile=job.vector_profile,  # type: ignore[arg-type]
         documents_total=job.documents_total, documents_done=job.documents_done, reused_vectors=job.reused_vectors,
         error=job.error, created_at=job.created_at, started_at=job.started_at, finished_at=job.finished_at,
+        cancel_requested=job.cancel_requested,
     )
 
 
@@ -438,7 +442,7 @@ def revoke_key(key_hint: str, account: Account = Depends(require_account)) -> Re
     return Response(status_code=204)
 
 
-def run_rebuild(job: RebuildJob, progress: Progress) -> RebuildResult | None:
+def run_rebuild(job: RebuildJob, progress: Progress, before_swap: BeforeSwap) -> RebuildResult | None:
     """The work of a rebuild job, run by ``RebuildRunner`` with the account lease held. Errors fail the job."""
     wanted = _spec(job.vector_profile)  # type: ignore[arg-type]
     if wanted is None or _store().get(job.account_id) is None:  # no model, or the account was deleted meanwhile
@@ -447,11 +451,21 @@ def run_rebuild(job: RebuildJob, progress: Progress) -> RebuildResult | None:
     try:
         return _engine().rebuild(
             index, wanted, embed=embedder.embed_documents, progress=progress,  # type: ignore[union-attr]
-            poll_seconds=REBUILD_POLL_SECONDS,
+            poll_seconds=REBUILD_POLL_SECONDS, before_swap=before_swap,
         )
     finally:
         _index_specs.pop(index, None)
         _attribute_types.pop(index, None)
+
+
+def clean_rebuild(job: RebuildJob) -> None:
+    """Delete the account's indexes its searches do not use, for ``RebuildRunner``, with the account lease held."""
+    engine = _engine()
+    names = engine.unused_indexes(product_index_for(job.account_id), 0.0)
+    for name in names:
+        engine.delete_index(name)
+    if names:
+        logger.info("rebuild clean-up deleted %d unused indexes", len(names))
 
 
 def _runner() -> RebuildRunner:
@@ -553,6 +567,35 @@ def get_rebuild(job_id: str, account: Account = Depends(require_account)) -> Reb
     if job is None:
         raise HTTPException(status_code=404, detail="No rebuild with that ID.")
     return _job_response(job)
+
+
+@router.post(
+    "/v1/catalog/rebuilds/{job_id}/cancel", response_model=RebuildJobResponse,
+    responses={
+        202: {"model": RebuildJobResponse, "description": "The running job will stop; poll it until cancelled."},
+        409: {"description": "The job is swapping in its index or has ended, so it cannot be cancelled."},
+    },
+)
+def cancel_rebuild(
+    job_id: str, response: Response, account: Account = Depends(require_account)
+) -> RebuildJobResponse | JSONResponse:
+    """Cancel a rebuild. 200 when it is cancelled (it had not started, or already was), 202 when it is running and will
+    stop, 409 with the job when it is past cancelling. The old index stays in use."""
+    job = _runner().cancel(account.account_id, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="No rebuild with that ID.")
+    if job.status == "cancelled":
+        return _job_response(job)
+    if job.status == "running" and job.cancel_requested:
+        response.status_code = 202
+        return _job_response(job)
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": "This rebuild can no longer be cancelled.",
+            "job": _job_response(job).model_dump(mode="json"),
+        },
+    )
 
 
 @contextmanager

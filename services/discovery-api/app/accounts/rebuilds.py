@@ -18,7 +18,7 @@ from typing import Literal, Protocol
 
 from app.storage import Database, Session, SqliteDatabase, SqlStore
 
-JobStatus = Literal["queued", "running", "succeeded", "failed"]
+JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 LeasePurpose = Literal["rebuild", "write", "delete"]
 
 KEEP_JOBS_PER_ACCOUNT = 50
@@ -39,7 +39,9 @@ CREATE TABLE IF NOT EXISTS rebuild_jobs (
     started_at REAL,
     finished_at REAL,
     heartbeat_at REAL NOT NULL,
-    owner_id TEXT
+    owner_id TEXT,
+    cancel_requested_at REAL,
+    swap_started_at REAL
 );
 CREATE INDEX IF NOT EXISTS rebuild_jobs_account ON rebuild_jobs(account_id, created_at);
 CREATE TABLE IF NOT EXISTS account_leases (
@@ -57,7 +59,7 @@ CREATE TABLE IF NOT EXISTS rebuild_owners (
 
 _COLUMNS = (
     "job_id, account_id, vector_profile, status, documents_total, documents_done, reused_vectors, error, "
-    "created_at, started_at, finished_at"
+    "created_at, started_at, finished_at, cancel_requested_at, swap_started_at"
 )
 
 
@@ -74,6 +76,8 @@ class RebuildJob:
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    cancel_requested: bool = False  # a cancel was asked for while it ran
+    swapping: bool = False  # the swap has started, so it can no longer be cancelled
 
     @property
     def active(self) -> bool:
@@ -109,9 +113,15 @@ class RebuildStore(Protocol):
 
     def heartbeat(self, job_id: str) -> None: ...
 
+    def request_cancel(self, account_id: str, job_id: str) -> RebuildJob | None: ...
+
+    def begin_swap(self, job_id: str) -> bool: ...
+
+    def cancel_requested(self, job_id: str) -> bool: ...
+
     def finish(
         self, job_id: str, *, ok: bool, error: str | None = None, documents: int | None = None,
-        reused_vectors: bool | None = None,
+        reused_vectors: bool | None = None, cancelled: bool = False,
     ) -> None: ...
 
     def fail_stale(self, older_than_seconds: float, account_id: str | None = None) -> int: ...
@@ -137,13 +147,14 @@ def _at(value: float | None) -> datetime | None:
 
 
 def _job(row: tuple) -> RebuildJob:  # type: ignore[type-arg]
-    (job_id, account_id, profile, status, total, done, reused, error, created, started, finished) = row
+    (job_id, account_id, profile, status, total, done, reused, error, created, started, finished, cancel, swap) = row
     created_at = _at(created)
     assert created_at is not None
     return RebuildJob(
         job_id=job_id, account_id=account_id, vector_profile=profile, status=status, documents_total=total,
         documents_done=done, reused_vectors=None if reused is None else bool(reused), error=error,
         created_at=created_at, started_at=_at(started), finished_at=_at(finished),
+        cancel_requested=cancel is not None, swapping=swap is not None,
     )
 
 
@@ -176,7 +187,8 @@ class SqlRebuildStore(SqlStore):
                 (job_id, account_id, vector_profile, now, now, owner_id),
             )
             db.execute(
-                "DELETE FROM rebuild_jobs WHERE account_id = ? AND status IN ('succeeded', 'failed') AND job_id NOT IN "
+                "DELETE FROM rebuild_jobs WHERE account_id = ? AND status IN ('succeeded', 'failed', 'cancelled') "
+                "AND job_id NOT IN "
                 "(SELECT job_id FROM rebuild_jobs WHERE account_id = ? "
                 f"ORDER BY created_at DESC, {self._db.row_order} DESC LIMIT ?)",
                 (account_id, account_id, KEEP_JOBS_PER_ACCOUNT),
@@ -242,10 +254,42 @@ class SqlRebuildStore(SqlStore):
                 (self._now(db), job_id),
             )
 
+    def request_cancel(self, account_id: str, job_id: str) -> RebuildJob | None:
+        """End a queued job as cancelled; ask a running one that has not started its swap to stop. Returns the job as
+        it is afterwards (unchanged when it is past cancelling), or None if the account has no such job."""
+        with self._db.session() as db:
+            now = self._now(db)
+            ended = db.execute(
+                "UPDATE rebuild_jobs SET status = 'cancelled', finished_at = ? "
+                "WHERE account_id = ? AND job_id = ? AND status = 'queued'",
+                (now, account_id, job_id),
+            ).rowcount
+            if not ended:
+                db.execute(
+                    "UPDATE rebuild_jobs SET cancel_requested_at = ? "
+                    "WHERE account_id = ? AND job_id = ? AND status = 'running' AND swap_started_at IS NULL",
+                    (now, account_id, job_id),
+                )
+        return self.get(account_id, job_id)
+
+    def begin_swap(self, job_id: str) -> bool:
+        """True if the running job may swap now; False if a cancel was asked for (or the job has ended)."""
+        with self._db.session() as db:
+            return db.execute(
+                "UPDATE rebuild_jobs SET swap_started_at = ? "
+                "WHERE job_id = ? AND status = 'running' AND cancel_requested_at IS NULL",
+                (self._now(db), job_id),
+            ).rowcount == 1
+
+    def cancel_requested(self, job_id: str) -> bool:
+        row = self._db.execute("SELECT cancel_requested_at FROM rebuild_jobs WHERE job_id = ?", (job_id,)).first
+        return row is not None and row[0] is not None
+
     def finish(
         self, job_id: str, *, ok: bool, error: str | None = None, documents: int | None = None,
-        reused_vectors: bool | None = None,
+        reused_vectors: bool | None = None, cancelled: bool = False,
     ) -> None:
+        status = "cancelled" if cancelled else "succeeded" if ok else "failed"
         with self._db.session() as db:
             now = self._now(db)
             db.execute(
@@ -253,7 +297,7 @@ class SqlRebuildStore(SqlStore):
                 "documents_done = COALESCE(?, documents_done), "
                 "documents_total = COALESCE(?, documents_total), "
                 "reused_vectors = ? WHERE job_id = ? AND status IN ('queued', 'running')",
-                ("succeeded" if ok else "failed", error, now, now, documents, documents,
+                (status, error, now, now, documents, documents,
                  None if reused_vectors is None else int(reused_vectors), job_id),
             )
 
@@ -283,13 +327,14 @@ class SqlRebuildStore(SqlStore):
         owner (the process that queued it) has not been seen since the cutoff; one with no owner row (a legacy job, or
         an owner that was removed) is failed once it was created before the cutoff. A queued job's age alone never
         fails it while its owner is fresh. Then owner rows not seen since the cutoff are deleted. Only ``account_id``'s
-        jobs when given. Returns how many jobs were failed."""
+        jobs when given. A job with a cancel requested ends cancelled instead. Returns how many jobs were ended."""
         scope, args = ("", ()) if account_id is None else (" AND account_id = ?", (account_id,))
         with self._db.session() as db:
             now = self._now(db)
             cutoff = now - older_than_seconds
             failed = db.execute(
-                "UPDATE rebuild_jobs SET status = 'failed', error = ?, finished_at = ? WHERE ("
+                "UPDATE rebuild_jobs SET status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' "
+                "ELSE 'failed' END, error = ?, finished_at = ? WHERE ("
                 "(status = 'running' AND heartbeat_at < ?) OR (status = 'queued' AND ("
                 "EXISTS (SELECT 1 FROM rebuild_owners o WHERE o.owner_id = rebuild_jobs.owner_id AND o.last_seen < ?) "
                 "OR (created_at < ? AND NOT EXISTS "
@@ -342,6 +387,10 @@ class SqliteRebuildStore(SqlRebuildStore):
     def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time) -> None:
         db = SqliteDatabase(path)
         db.script(_SCHEMA)
-        if "owner_id" not in db.columns("rebuild_jobs"):  # a database created before owners existed
+        columns = db.columns("rebuild_jobs")
+        if "owner_id" not in columns:  # a database created before owners existed
             db.execute("ALTER TABLE rebuild_jobs ADD COLUMN owner_id TEXT")
+        for name in ("cancel_requested_at", "swap_started_at"):  # a database created before cancel existed
+            if name not in columns:
+                db.execute(f"ALTER TABLE rebuild_jobs ADD COLUMN {name} REAL")
         super().__init__(db, clock=clock, owns_db=True)

@@ -95,6 +95,24 @@ class OpenSearchClient:
             raise OpenSearchError(f"list indexes failed (HTTP {response.status_code})")
         return sorted(str(row["index"]) for row in response.json() if "index" in row)
 
+    def index_creation_times(self, pattern: str) -> dict[str, float]:
+        """When each index matching a wildcard ``pattern`` was created, in epoch seconds; empty if none. An index
+        without a readable creation date is left out. Callers must filter by exact name before acting."""
+        response = self._request(
+            "GET", f"/_cat/indices/{quote(pattern, safe='*')}",
+            params={"format": "json", "h": "index,creation.date", "expand_wildcards": "all"},
+        )
+        if response.status_code == 404:
+            return {}
+        if response.status_code != 200:
+            raise OpenSearchError(f"list indexes failed (HTTP {response.status_code})")
+        created: dict[str, float] = {}
+        for row in response.json():
+            millis = str(row.get("creation.date", ""))
+            if "index" in row and millis.isdigit():
+                created[str(row["index"])] = int(millis) / 1000
+        return created
+
     def update_aliases(self, actions: list[Mapping[str, Any]]) -> None:
         """Apply alias actions atomically."""
         response = self._request("POST", "/_aliases", json={"actions": actions})
@@ -121,6 +139,12 @@ class OpenSearchClient:
         if response.status_code != 200:
             raise OpenSearchError(f"task status failed (HTTP {response.status_code})")
         return dict(response.json())
+
+    def cancel_task(self, task_id: str) -> None:
+        """Ask the cluster to stop a task; one it no longer knows is not an error."""
+        response = self._request("POST", f"/_tasks/{quote(task_id, safe=':')}/_cancel")
+        if response.status_code not in (200, 404):
+            raise OpenSearchError(f"task cancel failed (HTTP {response.status_code})")
 
     def delete_index(self, index: str) -> None:
         response = self._request("DELETE", f"/{index}")

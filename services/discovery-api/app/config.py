@@ -123,6 +123,10 @@ class DiscoverySettings(BaseModel):
     # account is mined (0 turns the schedule off; "Refresh now" still works), how often the scheduler looks for due
     # accounts, and how many accounts one look may mine, one at a time.
     suggestion_mining_seconds: int = Field(default=86400, ge=0, le=30 * 86400)
+    # Indexes a rebuild left behind are deleted in the background on the control plane (app/accounts/orphans.py): how
+    # often each account is swept (0 turns it off), and how old an unused index must be before it is deleted.
+    orphan_sweep_seconds: int = Field(default=86400, ge=0, le=30 * 86400)
+    orphan_min_age_seconds: int = Field(default=3600, ge=600, le=7 * 86400)
     # Model-proposed rewrites for zero-result searches, scheduled per account (app/merchandising/rewrite_job.py). Off
     # unless the operator names a provider here AND the merchant opts the account in. "scripted" (a fixed reply, no
     # model) is for the local and test environments only. Proposals wait for a person's approval.
@@ -199,6 +203,8 @@ class DiscoverySettings(BaseModel):
 
         if 0 < self.suggestion_mining_seconds < 60:
             raise ValueError("suggestion_mining_seconds must be 0 (off) or at least 60")
+        if 0 < self.orphan_sweep_seconds < 60:
+            raise ValueError("orphan_sweep_seconds must be 0 (off) or at least 60")
         if 0 < self.rewrite_seconds < 60:
             raise ValueError("rewrite_seconds must be 0 (off) or at least 60")
         if self.rewrite_provider == "scripted" and self.environment not in {Environment.LOCAL, Environment.TEST}:
@@ -393,6 +399,8 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "ROLE": "role",
         "SUGGESTION_MINING_SECONDS": "suggestion_mining_seconds",
         "JOB_TICK_SECONDS": "job_tick_seconds",
+        "ORPHAN_SWEEP_SECONDS": "orphan_sweep_seconds",
+        "ORPHAN_MIN_AGE_SECONDS": "orphan_min_age_seconds",
         "REWRITE_PROVIDER": "rewrite_provider",
         "REWRITE_SECONDS": "rewrite_seconds",
         "REWRITE_CLAUDE_MODEL": "rewrite_claude_model",
@@ -443,6 +451,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "query_log_retention_days", "rebuild_workers", "rebuild_lease_seconds", "free_max_products",
         "free_max_searches_per_month", "database_pool_size", "config_max_stale_seconds",
         "write_queue_size", "suggestion_mining_seconds", "job_accounts_per_tick", "rewrite_seconds",
+        "orphan_sweep_seconds", "orphan_min_age_seconds",
     }
     float_fields = {
         "request_timeout_seconds", "hybrid_vector_weight", "hybrid_vector_weight_cjk", "config_poll_seconds",

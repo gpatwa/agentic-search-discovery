@@ -65,11 +65,15 @@ from app.engine.types import (  # noqa: F401
     interval_bucket_count,
 )
 from app.ingest import IngestError, ProductRecord, verify_subset
-from app.opensearch.client import OpenSearchClient, OpenSearchError
+from app.opensearch.client import OpenSearchClient, OpenSearchError, OpenSearchUnavailable
+
+logger = logging.getLogger(__name__)
 
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 500
+TASK_POLL_BACKOFF_SECONDS = (0.5, 1.0, 2.0)  # waits before polling a task again when the cluster does not answer
+TASK_CANCEL_WAIT_SECONDS = 30.0  # how long a stopped rebuild waits for its cancelled copy task to end
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
 PRODUCT_FIELDS = ("product_id", "locale", "title", "description", "bullets", "brand", "color", "attributes")
 
@@ -224,6 +228,7 @@ def rebuild_product_index(
     embed: DocumentEmbedder | None = None,
     progress: Callable[[int, int], None] | None = None,
     poll_seconds: float = 1.0,
+    before_swap: Callable[[], None] | None = None,
 ) -> Rebuild | None:
     """Copy the products behind ``alias`` into a new index built for ``embedding`` and swap the alias to it.
 
@@ -233,7 +238,8 @@ def rebuild_product_index(
     Writes to the old index during the copy are not carried over, so the caller must hold them off.
 
     ``progress(done, total)`` is called as products are copied: after each batch when embedding again, and every
-    ``poll_seconds`` from the cluster's task when copying inside it. An exception from it aborts the rebuild.
+    ``poll_seconds`` from the cluster's task when copying inside it. ``before_swap()`` is called just before the swap.
+    An exception from either aborts the rebuild: a copy task is cancelled and the new index deleted.
     """
     if not client.index_exists(alias):
         return None
@@ -260,6 +266,8 @@ def rebuild_product_index(
         expected, copied = client.count(previous), client.count(target)
         if copied != expected:
             raise OpenSearchError(f"rebuild copied {copied} of {expected} products")
+        if before_swap is not None:
+            before_swap()
         if targets:
             client.update_aliases([
                 {"add": {"index": target, "alias": alias, "is_write_index": True}},
@@ -277,7 +285,10 @@ def rebuild_product_index(
             pass  # the original failure matters more; an orphaned dated index is harmless and visible
         raise
     if targets:
-        client.delete_index(previous)  # after the swap: a failure here leaves an unused index, not a broken alias
+        try:
+            client.delete_index(previous)
+        except OpenSearchError as exc:  # the swap is done: an unused index is left for the sweep to remove
+            logger.warning("the previous index was not deleted after a rebuild: %s", exc)
     return Rebuild(previous_index=previous, index=target, documents=copied, reused_vectors=reuse)
 
 
@@ -291,15 +302,21 @@ def _copy_in_cluster(
 ) -> None:
     """Run a reindex as a cluster task and wait for it, reporting its counts. Raises if any document failed."""
     task = client.start_reindex(source, target)
-    while True:
-        status = client.task_status(task)
-        counts = status.get("task", {}).get("status", {})
-        if progress is not None:
-            progress(int(counts.get("created", 0)) + int(counts.get("updated", 0)), int(counts.get("total") or total))
-        if status.get("completed"):
-            break
-        if poll_seconds > 0:
-            time.sleep(poll_seconds)
+    try:
+        while True:
+            status = _poll_task(client, task)
+            counts = status.get("task", {}).get("status", {})
+            if progress is not None:
+                progress(
+                    int(counts.get("created", 0)) + int(counts.get("updated", 0)), int(counts.get("total") or total)
+                )
+            if status.get("completed"):
+                break
+            if poll_seconds > 0:
+                time.sleep(poll_seconds)
+    except BaseException:
+        _stop_task(client, task, poll_seconds)
+        raise
     error = status.get("error")
     failures = status.get("response", {}).get("failures")
     if error:
@@ -307,6 +324,37 @@ def _copy_in_cluster(
         raise OpenSearchError(f"reindex task failed{f' ({kind})' if isinstance(kind, str) else ''}")
     if failures:
         raise OpenSearchError(f"reindex had {len(failures)} failures")
+
+
+def _poll_task(client: OpenSearchClient, task: str) -> dict[str, Any]:
+    """The task's status, asked again after a short wait while the cluster does not answer."""
+    for delay in TASK_POLL_BACKOFF_SECONDS:
+        try:
+            return client.task_status(task)
+        except OpenSearchUnavailable:
+            time.sleep(delay)
+    return client.task_status(task)
+
+
+def _stop_task(client: OpenSearchClient, task: str, poll_seconds: float) -> None:
+    """Best effort: cancel the copy and wait for it to end, so a late batch cannot recreate the deleted index."""
+    try:
+        client.cancel_task(task)
+    except OpenSearchError:
+        pass  # the failure that stopped the rebuild matters more
+    deadline = time.monotonic() + TASK_CANCEL_WAIT_SECONDS
+    polls = 0
+    while time.monotonic() < deadline:
+        try:
+            if client.task_status(task).get("completed"):
+                return
+        except OpenSearchError:
+            pass
+        polls += 1
+        if poll_seconds > 0:
+            time.sleep(max(poll_seconds, 0.2))
+        elif polls >= 50:
+            return
 
 
 def _scan_records(client: OpenSearchClient, index: str, page: int = BATCH_SIZE) -> Iterator[ProductRecord]:
