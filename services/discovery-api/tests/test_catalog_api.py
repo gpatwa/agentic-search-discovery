@@ -266,17 +266,26 @@ class FakeCluster:
             ), pid) for pid, d in docs.items()),
             key=lambda item: (-item[0], item[1]),
         )
-        hits = [{"_id": pid, "_score": float(s), "_source": docs[pid]} for s, pid in scored if s > 0]
+        matched = [{"_id": pid, "_score": float(s), "_source": docs[pid]} for s, pid in scored if s > 0]
+        # ``post_filter`` bounds the hits and the total but not the aggregations, as in OpenSearch.
+        kept = cls._filtered({hit["_id"]: hit["_source"] for hit in matched}, body.get("post_filter"))
+        hits = [hit for hit in matched if hit["_id"] in kept]
         found: dict = {"hits": {"total": {"value": len(hits)}, "hits": hits[body.get("from", 0) :][: body["size"]]}}
         if "aggs" in body:  # aggregations run over every match, not just the page
             found["aggregations"] = {
-                name: cls._aggregate(spec, [docs[hit["_id"]] for hit in hits]) for name, spec in body["aggs"].items()
+                name: cls._aggregate(spec, [hit["_source"] for hit in matched]) for name, spec in body["aggs"].items()
             }
         return httpx.Response(200, json=found)
 
-    @staticmethod
-    def _aggregate(spec: dict, matched: list[dict]) -> dict:
-        """``terms`` (size, count-then-key order) and ``stats`` over the matched documents, as OpenSearch reports them."""
+    @classmethod
+    def _aggregate(cls, spec: dict, matched: list[dict]) -> dict:
+        """``terms`` (size, count-then-key order) and ``stats`` over the matched documents, as OpenSearch reports them,
+        and a ``filter`` aggregation that narrows them for its sub-aggregations."""
+        if "filter" in spec:
+            narrowed = [d for d in matched if all(cls._matches(d, c) for c in cls._filter_clauses(spec["filter"]))]
+            return {"doc_count": len(narrowed), **{
+                name: cls._aggregate(sub, narrowed) for name, sub in spec.get("aggs", {}).items()
+            }}
         (kind, args), = spec.items()
         path = args["field"]
         values: list[list] = []
@@ -801,3 +810,30 @@ def test_events_are_rate_limited_per_account(cluster, query_log, api) -> None:
     body = {"events": [_event("q", "P1")]}
     assert [api.post("/v1/catalog/events", headers=ka, json=body).status_code for _ in range(3)] == [200, 200, 429]
     assert api.post("/v1/catalog/events", headers=kb, json=body).status_code == 200
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_disjunctive_facets_leave_the_results_and_total_unchanged(cluster, api, monkeypatch, hybrid) -> None:
+    if hybrid:
+        monkeypatch.setattr(catalog, "embedder", FakeEmbedder())
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    products = [
+        {**_product(pid, title), "attributes": {"category": category, "color": color}}
+        for pid, title, category, color in [
+            ("A", "grey sofa", "Sofas", "grey"), ("B", "blue sofa", "Sofas", "blue"),
+            ("C", "grey sofa bed", "Beds", "grey"), ("D", "sofa table", "Tables", "oak"),
+        ]
+    ]
+    assert api.put("/v1/catalog/products", headers=key, json={"products": products}).status_code == 200
+    filters = {"category": ["Sofas", "Beds"], "color": "grey"}
+    plain = api.post("/v1/catalog/search", headers=key, json={"query": "sofa", "filters": filters}).json()
+    faceted = api.post("/v1/catalog/search", headers=key, json={
+        "query": "sofa", "filters": filters, "facets": ["category", "color"],
+    }).json()
+    assert faceted["retrieval"] == ("hybrid" if hybrid else "lexical")
+    assert faceted["total_matches"] == plain["total_matches"] == 2
+    assert [r["product_id"] for r in faceted["results"]] == [r["product_id"] for r in plain["results"]]
+    assert {r["product_id"] for r in faceted["results"]} == {"A", "C"}
+    counts = {k: {v["value"]: v["count"] for v in f["values"]} for k, f in faceted["facets"].items()}
+    assert counts["category"] == {"Sofas": 1, "Beds": 1}  # the colour filter still applies; Tables are oak
+    assert counts["color"] == {"grey": 2, "blue": 1}  # the category filter still applies; oak is a table

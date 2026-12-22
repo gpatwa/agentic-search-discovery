@@ -23,6 +23,7 @@ Run: ``python -m app.opensearch.products load --subset DIR [--index NAME]`` with
 from __future__ import annotations
 
 import argparse
+import logging
 import math
 import sys
 import time
@@ -33,6 +34,7 @@ from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 from app.analytics import normalize_query
 from app.config import settings_from_env
+from app.engine.errors import EngineError
 
 # Engine-neutral types, moved to app.engine.types; re-exported here for existing imports.
 from app.engine.types import (  # noqa: F401
@@ -60,6 +62,8 @@ from app.engine.types import (  # noqa: F401
 )
 from app.ingest import IngestError, ProductRecord, verify_subset
 from app.opensearch.client import OpenSearchClient, OpenSearchError
+
+logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 500
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
@@ -443,27 +447,27 @@ def _hit(hit: dict[str, Any], score: float) -> ProductHit:
 _RANGE_BOUNDS = ("gte", "gt", "lte", "lt")
 
 
+def _attribute_clause(key: str, value: object) -> dict[str, object]:
+    path = f"attributes.{key}"
+    if isinstance(value, bool):
+        return {"term": {path: value}}
+    if isinstance(value, str):
+        return {"term": {path: {"value": value, "case_insensitive": True}}}
+    if isinstance(value, (list, tuple)):
+        terms = [{"term": {path: {"value": item, "case_insensitive": True}}} for item in value]
+        return {"bool": {"should": terms, "minimum_should_match": 1}}
+    if isinstance(value, Mapping):
+        return {"range": {path: {bound: value[bound] for bound in _RANGE_BOUNDS if bound in value}}}
+    raise ValueError(f"unsupported filter for '{key}'")
+
+
 def attribute_filters(filters: Mapping[str, object] | None) -> list[dict[str, object]]:
     """OpenSearch clauses for attribute filters, all of which a product must satisfy.
 
     A string matches the attribute exactly, ignoring case; a list matches any of its strings; a bool matches the
     boolean; a mapping with ``gte``, ``gt``, ``lte`` or ``lt`` is a numeric range.
     """
-    clauses: list[dict[str, object]] = []
-    for key, value in (filters or {}).items():
-        path = f"attributes.{key}"
-        if isinstance(value, bool):
-            clauses.append({"term": {path: value}})
-        elif isinstance(value, str):
-            clauses.append({"term": {path: {"value": value, "case_insensitive": True}}})
-        elif isinstance(value, (list, tuple)):
-            terms = [{"term": {path: {"value": item, "case_insensitive": True}}} for item in value]
-            clauses.append({"bool": {"should": terms, "minimum_should_match": 1}})
-        elif isinstance(value, Mapping):
-            clauses.append({"range": {path: {bound: value[bound] for bound in _RANGE_BOUNDS if bound in value}}})
-        else:
-            raise ValueError(f"unsupported filter for '{key}'")
-    return clauses
+    return [_attribute_clause(key, value) for key, value in (filters or {}).items()]
 
 
 # Facets -----------------------------------------------------------------------------------------------------------
@@ -492,20 +496,45 @@ def _agg_name(key: str) -> str:
     return f"facet_{key}"
 
 
-def facet_aggregations(kinds: Mapping[str, str | None], size: int) -> dict[str, object]:
+def disjunctive_keys(kinds: Mapping[str, str | None], filters: Mapping[str, object] | None) -> tuple[str, ...]:
+    """Facet keys counted without their own filter: attribute keys that are also filtered and that the index has.
+
+    ``brand`` is never one: it counts the brand field, while a filter named ``brand`` would be on an attribute.
+    """
+    return tuple(
+        key for key, kind in kinds.items() if key in (filters or {}) and kind is not None and kind != FACET_BRAND
+    )
+
+
+def _without(filters: Mapping[str, object] | None, key: str) -> dict[str, object]:
+    return {k: v for k, v in (filters or {}).items() if k != key}
+
+
+def facet_aggregations(
+    kinds: Mapping[str, str | None], size: int, filters: Mapping[str, object] | None = None
+) -> dict[str, object]:
     """OpenSearch ``aggs`` for the facets: ``terms`` for text and booleans, ``stats`` for numbers. Unknown keys get none.
 
     Brand asks for one more value, because products without a brand are indexed as an empty string, which is dropped.
+
+    ``filters`` are the request's filters. The disjunctive keys' filters go in the search's ``post_filter`` (see
+    ``_lexical``'s ``post_filter_keys``), so every aggregation is wrapped in a ``filter`` aggregation holding those clauses except the
+    one on its own key; an aggregation left with no clause stays bare.
     """
+    disjunctive = disjunctive_keys(kinds, filters)
     aggs: dict[str, object] = {}
     for key, kind in kinds.items():
         if kind in ("keyword", "boolean", "brand"):
-            aggs[_agg_name(key)] = {"terms": {
+            agg: dict[str, object] = {"terms": {
                 "field": _facet_field(key), "size": size + (1 if kind == "brand" else 0),
                 "order": [{"_count": "desc"}, {"_key": "asc"}],
             }}
         elif kind == "double":
-            aggs[_agg_name(key)] = {"stats": {"field": _facet_field(key)}}
+            agg = {"stats": {"field": _facet_field(key)}}
+        else:
+            continue
+        clauses = [_attribute_clause(k, (filters or {})[k]) for k in disjunctive if k != key]
+        aggs[_agg_name(key)] = {"filter": {"bool": {"filter": clauses}}, "aggs": {"facet": agg}} if clauses else agg
     return aggs
 
 
@@ -521,6 +550,8 @@ def facets_from_aggregations(
     facets: dict[str, Facet] = {}
     for key, kind in kinds.items():
         result = aggregations.get(_agg_name(key))
+        if isinstance(result, Mapping) and "facet" in result:  # wrapped in a filter aggregation (disjunctive facets)
+            result = result["facet"]
         if kind == "double":
             count = int(result.get("count", 0)) if isinstance(result, Mapping) else 0
             low, high = (result.get("min"), result.get("max")) if count else (None, None)  # type: ignore[union-attr]
@@ -595,13 +626,22 @@ def _lexical(
     variants: Sequence[str] = (),
     filters: Mapping[str, object] | None = None,
     aggs: Mapping[str, object] | None = None,
+    post_filter_keys: Sequence[str] = (),
+    match: str | None = None,
 ) -> tuple[int, list[dict[str, Any]], str, dict[str, Any]]:
     """Every word must match; widen to any word only when no product has them all. Returns total, hits, match.
 
     ``variants`` are synonym rewrites of the query: a product matching the query or any variant counts, with the same
     word rule applied to each. ``total`` counts all pages, so an out-of-range page of a strict result still counts as
     a strict match and does not widen. ``aggs`` are returned (as ``aggregations``) from the run that produced the hits.
+
+    The filters on ``post_filter_keys`` go in ``post_filter``: they still bound the hits and ``total`` but not the
+    ``aggs``, which apply them themselves (disjunctive facets). ``match`` (``all`` or ``any``) fixes the word rule
+    instead of trying all words first, so a recount without one filter uses the rule the results used.
     """
+    filters = filters or {}
+    query_filters = {k: v for k, v in filters.items() if k not in post_filter_keys}
+    post_clauses = [_attribute_clause(k, filters[k]) for k in post_filter_keys if k in filters]
 
     def clause(query: str, operator: str) -> dict[str, object]:
         return {
@@ -610,7 +650,7 @@ def _lexical(
 
     def run(operator: str) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
         alternatives = [clause(q, operator) for q in (text, *variants[:MAX_VARIANTS])]
-        match = alternatives[0] if len(alternatives) == 1 else {
+        matched = alternatives[0] if len(alternatives) == 1 else {
             "bool": {"should": alternatives, "minimum_should_match": 1}
         }
         body: dict[str, object] = {
@@ -618,9 +658,11 @@ def _lexical(
             "size": size,
             "track_total_hits": True,
             "_source": _DISPLAY_FIELDS,
-            "query": _filtered(match, locale, filters),
+            "query": _filtered(matched, locale, query_filters),
             "sort": ["_score", {"product_id": "asc"}],
         }
+        if post_clauses:
+            body["post_filter"] = post_clauses[0] if len(post_clauses) == 1 else {"bool": {"filter": post_clauses}}
         if aggs:
             body["aggs"] = dict(aggs)
         response = client.search(index, body)
@@ -632,6 +674,9 @@ def _lexical(
             dict(response.get("aggregations") or {}),
         )
 
+    if match is not None:
+        total, hits, found = run("and" if match == "all" else "or")
+        return total, hits, match, found
     total, hits, found = run("and")
     if total > 0 or len(text.split()) < 2:
         return total, hits, "all", found
@@ -659,29 +704,65 @@ def search_page(
     ``HYBRID_DEPTH`` are reranked and paged here, as hybrid search does, and ``total`` counts that list.
 
     ``facets`` maps each requested key to its kind (see ``facet_kinds``). They count the set ``total`` counts:
-    OpenSearch aggregations over every match, or this list when it is ranked here.
+    OpenSearch aggregations over every match, or this list when it is ranked here. A filtered key's own facet is
+    disjunctive (see ``disjunctive_keys``): counted with every filter but its own. In aggregations that is a
+    ``post_filter``; ranked here, the list is retrieved and reranked again without that filter.
     """
     text = query.strip()
     offset = (page - 1) * page_size
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=())
     if rerank is None:
+        disjunctive = disjunctive_keys(facets, filters) if facets else ()
         total, hits, match, aggregations = _lexical(
             client, text, offset=offset, size=page_size, locale=locale, index=index, variants=variants,
-            filters=filters, aggs=facet_aggregations(facets, facet_size) if facets else None,
+            filters=filters, aggs=facet_aggregations(facets, facet_size, filters) if facets else None,
+            post_filter_keys=disjunctive,
         )
         return ProductPage(
             total=total, hits=tuple(_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits), match=match,
             facets=facets_from_aggregations(aggregations, facets, facet_size) if facets else {},
         )
-    _, hits, match, _ = _lexical(
-        client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters
-    )
-    ranked = rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits])
+
+    def ranked_list(only: Mapping[str, object] | None, word_rule: str | None) -> tuple[list[ProductHit], str]:
+        _, hits, match, _ = _lexical(
+            client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=only,
+            match=word_rule,
+        )
+        return rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits]), match
+
+    ranked, match = ranked_list(filters, None)
     return ProductPage(
         total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match,
-        facets=facets_from_hits(ranked, facets, facet_size) if facets else {},
+        facets=_ranked_facets(ranked, match, ranked_list, filters, facets, facet_size),
     )
+
+
+def _ranked_facets(
+    ranked: Sequence[ProductHit],
+    match: str,
+    ranked_list: Callable[[Mapping[str, object] | None, str | None], tuple[list[ProductHit], str]],
+    filters: Mapping[str, object] | None,
+    kinds: Mapping[str, str | None] | None,
+    size: int,
+) -> dict[str, Facet]:
+    """Facets for a list ranked here: each disjunctive key over the list ``ranked_list`` gives without that key's
+    filter (same word rule), every other key over ``ranked``. In the order the keys were asked for.
+
+    The results already succeeded, so a recount the engine fails leaves that key counted over ``ranked`` (its ordinary,
+    non-disjunctive count) rather than failing the search; only the error's type is logged.
+    """
+    if not kinds:
+        return {}
+    facets = facets_from_hits(ranked, kinds, size)
+    for key in disjunctive_keys(kinds, filters):
+        try:
+            recount, _ = ranked_list(_without(filters, key), match)
+        except EngineError as exc:
+            logger.warning("disjunctive facet recount failed, counting the results instead: %s", type(exc).__name__)
+            continue
+        facets[key] = facets_from_hits(recount, {key: kinds[key]}, size)[key]
+    return facets
 
 
 def fetch_products(
@@ -827,38 +908,44 @@ def hybrid_search_page(
     past it are empty. A product found only by the vector side still ranks: that is how a query finds products that
     share its meaning but not its words. The score is the fused score, not a BM25 score.
 
-    Facets are counted here over the fused (and reranked) list, before paging: the set ``total`` counts.
+    Facets are counted here over the fused (and reranked) list, before paging: the set ``total`` counts. A filtered
+    key's own facet is counted over the list fused and reranked again without that filter (both sides), with the
+    same word rule on the keyword side.
     """
     text = query.strip()
     offset = (page - 1) * page_size
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=(), retrieval="hybrid")
-    _, lexical, match, _ = _lexical(
-        client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters
-    )
-    body = {
-        "size": HYBRID_DEPTH,
-        "_source": _DISPLAY_FIELDS,
-        "query": vector_query(vector, HYBRID_DEPTH, profile=profile, locale=locale, filters=filters),
-    }
-    dense = [
-        hit for hit in client.search(index, body).get("hits", {}).get("hits", [])
-        if float(hit.get("_score") or 0.0) >= MIN_VECTOR_SCORE
-    ]
-    scores: dict[str, float] = {}
-    sources: dict[str, dict[str, Any]] = {}
-    for weight, hits in ((1.0, lexical), (vector_weight, dense)):
-        for rank, hit in enumerate(hits, start=1):
-            product_id = str(hit["_id"])
-            scores[product_id] = scores.get(product_id, 0.0) + weight / (RRF_K + rank)
-            sources.setdefault(product_id, hit)
-    fused = sorted(scores, key=lambda product_id: (-scores[product_id], product_id))
-    ranked = [_hit(sources[pid], round(scores[pid], 8)) for pid in fused]
-    if rerank is not None:
-        ranked = rerank(ranked)
+
+    def ranked_list(only: Mapping[str, object] | None, word_rule: str | None) -> tuple[list[ProductHit], str]:
+        _, lexical, match, _ = _lexical(
+            client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=only,
+            match=word_rule,
+        )
+        body = {
+            "size": HYBRID_DEPTH,
+            "_source": _DISPLAY_FIELDS,
+            "query": vector_query(vector, HYBRID_DEPTH, profile=profile, locale=locale, filters=only),
+        }
+        dense = [
+            hit for hit in client.search(index, body).get("hits", {}).get("hits", [])
+            if float(hit.get("_score") or 0.0) >= MIN_VECTOR_SCORE
+        ]
+        scores: dict[str, float] = {}
+        sources: dict[str, dict[str, Any]] = {}
+        for weight, hits in ((1.0, lexical), (vector_weight, dense)):
+            for rank, hit in enumerate(hits, start=1):
+                product_id = str(hit["_id"])
+                scores[product_id] = scores.get(product_id, 0.0) + weight / (RRF_K + rank)
+                sources.setdefault(product_id, hit)
+        fused = sorted(scores, key=lambda product_id: (-scores[product_id], product_id))
+        ranked = [_hit(sources[pid], round(scores[pid], 8)) for pid in fused]
+        return (rerank(ranked) if rerank is not None else ranked), match
+
+    ranked, match = ranked_list(filters, None)
     return ProductPage(
         total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match, retrieval="hybrid",
-        facets=facets_from_hits(ranked, facets, facet_size) if facets else {},
+        facets=_ranked_facets(ranked, match, ranked_list, filters, facets, facet_size),
     )
 
 

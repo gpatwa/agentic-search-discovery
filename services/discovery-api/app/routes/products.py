@@ -179,7 +179,8 @@ class ProductSearchResponse(BaseModel):
     )
     facets: dict[str, FacetResult] = Field(
         default_factory=dict,
-        description="Counts per requested key, over the products total_matches counts. Empty unless requested.",
+        description="Counts per requested key, over the products total_matches counts; a key that also has a "
+        "filter is counted with every filter but its own (disjunctive). Empty unless requested.",
     )
     error: ProductSearchError | None = None
 
