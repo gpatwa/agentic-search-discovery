@@ -31,7 +31,7 @@ def _plant(fake: FakeCluster, name: str, age: float = 7200.0) -> str:
 
 
 def _job(backend, engine):  # type: ignore[no-untyped-def]
-    return orphan_sweep_job(backend.accounts(), backend.rebuilds(), engine, 86400, 3600)
+    return orphan_sweep_job(backend.accounts(), backend.rebuilds(), engine, 86400, 3600, stale_after_seconds=180)
 
 
 def _account(backend) -> str:  # type: ignore[no-untyped-def]
@@ -69,6 +69,24 @@ def test_a_plain_index_and_one_of_unknown_age_are_never_unused() -> None:
 
     engine = OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(cluster)))
     assert engine.unused_indexes(index) == []
+
+
+def test_a_job_a_dead_process_left_running_does_not_block_the_sweep(backend) -> None:
+    engine, fake = _engine()
+    account_id = _account(backend)
+    orphan = _plant(fake, f"{product_index_for(account_id)}-{'2' * 20}")
+    now = [time.time()]
+    rebuilds = backend.rebuilds(clock=lambda: now[0])
+    dead = rebuilds.create(account_id, "accurate")
+    assert rebuilds.mark_running(dead.job_id)
+    job = orphan_sweep_job(backend.accounts(), rebuilds, engine, 86400, 3600, stale_after_seconds=180)
+    assert job.run(account_id, lambda: None).output_count == 0  # still within the stale cutoff: skipped
+    now[0] += 181  # no heartbeat for longer than the cutoff
+    assert job.run(account_id, lambda: None).result == {"deleted": 1}
+    assert orphan not in fake.indexes
+    assert (rebuilds.get(account_id, dead.job_id).status, rebuilds.get(account_id, dead.job_id).error) == (
+        "failed", "interrupted"
+    )
 
 
 @pytest.mark.parametrize("busy", ["rebuild", "lease"])

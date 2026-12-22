@@ -85,6 +85,7 @@ def build_scheduler(settings, storage: Storage | None) -> JobScheduler | None:  
         jobs.append(orphan_sweep_job(
             accounts=catalog.store, rebuilds=catalog.rebuilds, engine=OpenSearchEngine.from_settings(settings),
             interval_seconds=settings.orphan_sweep_seconds, min_age_seconds=settings.orphan_min_age_seconds,
+            stale_after_seconds=3 * settings.rebuild_lease_seconds,
         ))
     if not jobs:
         return None

@@ -251,6 +251,7 @@ def rebuild_product_index(
         raise ValueError("the products need embedding for this model, so an embedder is required")
     target = _dated(alias)
     client.create_index(target, product_mapping(embedding))
+    swapping = False
     try:
         total = client.count(previous)
         if progress is not None:
@@ -268,6 +269,7 @@ def rebuild_product_index(
             raise OpenSearchError(f"rebuild copied {copied} of {expected} products")
         if before_swap is not None:
             before_swap()
+        swapping = True
         if targets:
             client.update_aliases([
                 {"add": {"index": target, "alias": alias, "is_write_index": True}},
@@ -279,10 +281,7 @@ def rebuild_product_index(
                 {"remove_index": {"index": previous}},
             ])
     except BaseException:
-        try:
-            client.delete_index(target)
-        except OpenSearchError:
-            pass  # the original failure matters more; an orphaned dated index is harmless and visible
+        _discard(client, alias, target, swapping)
         raise
     if targets:
         try:
@@ -290,6 +289,18 @@ def rebuild_product_index(
         except OpenSearchError as exc:  # the swap is done: an unused index is left for the sweep to remove
             logger.warning("the previous index was not deleted after a rebuild: %s", exc)
     return Rebuild(previous_index=previous, index=target, documents=copied, reused_vectors=reuse)
+
+
+def _discard(client: OpenSearchClient, alias: str, target: str, swapping: bool) -> None:
+    """Best effort: delete the new index after a failed rebuild. Once the swap was sent it may have been applied even
+    though its answer failed (a timeout, say), so the alias is read again first, and an index it points at is kept."""
+    try:
+        if swapping and target in client.alias_targets(alias):
+            logger.warning("a rebuild's swap failed but was applied; the new index is kept")
+            return
+        client.delete_index(target)
+    except OpenSearchError:
+        pass  # the original failure matters more; the sweep removes an unused index later
 
 
 def _copy_in_cluster(
@@ -354,7 +365,11 @@ def _stop_task(client: OpenSearchClient, task: str, poll_seconds: float) -> None
         if poll_seconds > 0:
             time.sleep(max(poll_seconds, 0.2))
         elif polls >= 50:
-            return
+            break
+    logger.warning(
+        "a cancelled copy task had not ended when its rebuild stopped; a late batch may recreate the new index, "
+        "which the sweep removes later"
+    )
 
 
 def _scan_records(client: OpenSearchClient, index: str, page: int = BATCH_SIZE) -> Iterator[ProductRecord]:

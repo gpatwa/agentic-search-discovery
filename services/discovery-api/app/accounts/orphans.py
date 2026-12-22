@@ -22,11 +22,16 @@ LEASE_SECONDS = 60.0
 
 def orphan_sweep_job(
     accounts: AccountStore, rebuilds: RebuildStore, engine: SearchEngine, interval_seconds: float,
-    min_age_seconds: float,
+    min_age_seconds: float, *, stale_after_seconds: float,
 ) -> Job:
+    """``stale_after_seconds``: the rebuild runner's stale cutoff (three lease periods). A job a dead process left
+    running is ended first, so it cannot keep the account from being swept."""
     def run(account_id: str, keep_alive: KeepAlive) -> Outcome:
         # ``output_count`` 0 means skipped: the scheduler tries the account again sooner.
-        if accounts.get(account_id) is None or rebuilds.active(account_id) is not None:
+        if accounts.get(account_id) is None:
+            return Outcome(output_count=0)
+        rebuilds.fail_stale(stale_after_seconds, account_id)
+        if rebuilds.active(account_id) is not None:
             return Outcome(output_count=0)
         holder = new_holder()
         if not rebuilds.acquire(account_id, holder, "write", LEASE_SECONDS):

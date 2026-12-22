@@ -334,7 +334,8 @@ class SqlRebuildStore(SqlStore):
             cutoff = now - older_than_seconds
             failed = db.execute(
                 "UPDATE rebuild_jobs SET status = CASE WHEN cancel_requested_at IS NOT NULL THEN 'cancelled' "
-                "ELSE 'failed' END, error = ?, finished_at = ? WHERE ("
+                "ELSE 'failed' END, error = CASE WHEN cancel_requested_at IS NOT NULL THEN NULL ELSE CAST(? AS TEXT) END, "
+                "finished_at = ? WHERE ("
                 "(status = 'running' AND heartbeat_at < ?) OR (status = 'queued' AND ("
                 "EXISTS (SELECT 1 FROM rebuild_owners o WHERE o.owner_id = rebuild_jobs.owner_id AND o.last_seen < ?) "
                 "OR (created_at < ? AND NOT EXISTS "

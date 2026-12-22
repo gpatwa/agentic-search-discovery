@@ -371,8 +371,8 @@ handed to another process, and are failed after the same three lease periods.
 mid-copy, or deleting the old index after a swap fails, a dated index (`<account index>-<20 digits>`) is left that no
 alias points at. Three things remove it. A rebuild, holding the account, deletes every such index of its account before
 it starts and again when it fails or is cancelled (never after it lost the lease, when another holder may own a fresh
-index). A scheduled sweep on the control plane (`DISCOVERY_ORPHAN_SWEEP_SECONDS`, daily by default) checks each account:
-it skips an account with a queued or running rebuild, takes the account's lease (a busy account is tried again an hour
+index, and never once the swap was sent: if the swap's answer fails, the alias is read again and the index it points at is kept). A scheduled sweep on the control plane (`DISCOVERY_ORPHAN_SWEEP_SECONDS`, daily by default) checks each account:
+it first ends a job a dead process left behind (as at a restart), skips an account with a queued or running rebuild, takes the account's lease (a busy account is tried again an hour
 later), and deletes dated indexes of that account no alias points at that are older than
 `DISCOVERY_ORPHAN_MIN_AGE_SECONDS` (1 hour). Names are matched exactly, never by wildcard, and the index creation time
 comes from the cluster. It logs counts only. Deleting the account also removes them (below).

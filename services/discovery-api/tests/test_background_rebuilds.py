@@ -25,7 +25,7 @@ from tests.test_catalog_api import (  # noqa: F401 - fixtures
 from app.accounts import RebuildActive, RebuildStore
 from app.config import DiscoverySettings, settings_from_env
 from app.opensearch import products as product_module
-from app.opensearch.client import OpenSearchClient, OpenSearchError
+from app.opensearch.client import OpenSearchClient, OpenSearchError, OpenSearchUnavailable
 from app.opensearch.products import EmbeddingSpec, rebuild_product_index
 from app.routes import catalog
 from app.routes.rebuild_runner import RebuildRunner
@@ -731,7 +731,7 @@ def test_a_stale_job_with_a_cancel_requested_ends_cancelled(backend) -> None:
     now[0] = 1200.0
     assert store.fail_stale(150) == 1
     ended = store.get("acct-1", job.job_id)
-    assert (ended.status, ended.error) == ("cancelled", "interrupted")
+    assert (ended.status, ended.error) == ("cancelled", None)
 
 
 def test_a_cancel_while_waiting_for_the_lease_ends_the_job_without_running_it(backend) -> None:
@@ -792,6 +792,54 @@ def test_a_previous_index_that_cannot_be_deleted_does_not_fail_the_rebuild(monke
     result = rebuild_product_index(client, alias, EmbeddingSpec("fake-model-d8", 8, "exact"), poll_seconds=0)
     assert result is not None and fake.resolve(alias) == result.index
     assert old in fake.indexes
+
+
+def test_a_swap_applied_whose_answer_failed_keeps_the_new_index(monkeypatch) -> None:
+    client, fake, alias = _loaded_cluster(2)
+    (old,) = fake.indexes
+    apply = client.update_aliases
+
+    def applied_then_timed_out(actions):  # type: ignore[no-untyped-def]
+        apply(actions)
+        raise OpenSearchUnavailable("opensearch unreachable (ReadTimeout)")
+
+    monkeypatch.setattr(client, "update_aliases", applied_then_timed_out)
+    with pytest.raises(OpenSearchUnavailable):
+        rebuild_product_index(client, alias, EmbeddingSpec("fake-model-d8", 8, "exact"), poll_seconds=0)
+    (new,) = set(fake.indexes) - {old}
+    assert fake.resolve(alias) == new and len(fake.docs(alias)) == 2  # the alias's index was not deleted
+    assert old in fake.indexes  # the old one is left for the sweep
+
+
+def test_a_swap_that_was_not_applied_still_deletes_the_new_index(monkeypatch) -> None:
+    client, fake, alias = _loaded_cluster(2)
+    (old,) = fake.indexes
+
+    def refused(actions):  # type: ignore[no-untyped-def]
+        raise OpenSearchUnavailable("opensearch unavailable (HTTP 503)")
+
+    monkeypatch.setattr(client, "update_aliases", refused)
+    with pytest.raises(OpenSearchUnavailable):
+        rebuild_product_index(client, alias, EmbeddingSpec("fake-model-d8", 8, "exact"), poll_seconds=0)
+    assert set(fake.indexes) == {old} and fake.resolve(alias) == old
+
+
+def test_nothing_is_cleaned_after_the_swap_started(backend) -> None:
+    store = backend.rebuilds()
+    cleaned: list[str] = []
+
+    def run(job, progress, before_swap):  # type: ignore[no-untyped-def]
+        before_swap()
+        raise OpenSearchUnavailable("opensearch unreachable (ReadTimeout)")  # the swap's answer failed
+
+    runner = RebuildRunner(store, run, lambda job: cleaned.append(job.job_id), executor=InlineExecutor())
+    try:
+        job = runner.submit("acct", "accurate")
+    finally:
+        runner.shutdown()
+    assert cleaned == [job.job_id]  # before the run only
+    ended = store.get("acct", job.job_id)
+    assert ended.status == "failed" and ended.swapping and store.holder_purpose("acct") is None
 
 
 # Task polls -------------------------------------------------------------------------------------------------------

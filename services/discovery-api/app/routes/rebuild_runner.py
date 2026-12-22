@@ -177,7 +177,9 @@ class RebuildRunner:
                             raise RebuildInterrupted("the account lease was lost")
                     except BaseException:
                         # Only under a lease still ours: another holder may own a fresh index by now.
-                        if not lost.is_set() and self._still_ours(job, holder):
+                        # Never once the swap was sent: it may have been applied, so the old index may be unused yet
+                        # still be all the account has if the new one is in doubt.
+                        if not lost.is_set() and not self._swap_started(job) and self._still_ours(job, holder):
                             self._clean(job)
                         raise
                     cancelled = result is None and self._store.cancel_requested(job.job_id)
@@ -213,6 +215,14 @@ class RebuildRunner:
             self._cleanup(job)
         except Exception as exc:  # noqa: BLE001 - the scheduled sweep removes what is left
             logger.warning("rebuild %s clean-up failed: %s", job.job_id, safe_error(exc))
+
+    def _swap_started(self, job: RebuildJob) -> bool:
+        try:
+            current = self._store.get(job.account_id, job.job_id)
+        except Exception as exc:  # noqa: BLE001 - if we cannot tell, do not clean up
+            logger.warning("rebuild %s state not read: %s", job.job_id, safe_error(exc))
+            return True
+        return current is None or current.swapping
 
     def _still_ours(self, job: RebuildJob, holder: str) -> bool:
         try:
