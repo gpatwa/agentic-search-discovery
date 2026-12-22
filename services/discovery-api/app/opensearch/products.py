@@ -23,6 +23,7 @@ Run: ``python -m app.opensearch.products load --subset DIR [--index NAME]`` with
 from __future__ import annotations
 
 import argparse
+import logging
 import math
 import sys
 import time
@@ -33,6 +34,7 @@ from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 from app.analytics import normalize_query
 from app.config import settings_from_env
+from app.engine.errors import EngineError
 
 # Engine-neutral types, moved to app.engine.types; re-exported here for existing imports.
 from app.engine.types import (  # noqa: F401
@@ -60,6 +62,8 @@ from app.engine.types import (  # noqa: F401
 )
 from app.ingest import IngestError, ProductRecord, verify_subset
 from app.opensearch.client import OpenSearchClient, OpenSearchError
+
+logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 500
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
@@ -743,12 +747,20 @@ def _ranked_facets(
     size: int,
 ) -> dict[str, Facet]:
     """Facets for a list ranked here: each disjunctive key over the list ``ranked_list`` gives without that key's
-    filter (same word rule), every other key over ``ranked``. In the order the keys were asked for."""
+    filter (same word rule), every other key over ``ranked``. In the order the keys were asked for.
+
+    The results already succeeded, so a recount the engine fails leaves that key counted over ``ranked`` (its ordinary,
+    non-disjunctive count) rather than failing the search; only the error's type is logged.
+    """
     if not kinds:
         return {}
     facets = facets_from_hits(ranked, kinds, size)
     for key in disjunctive_keys(kinds, filters):
-        recount, _ = ranked_list(_without(filters, key), match)
+        try:
+            recount, _ = ranked_list(_without(filters, key), match)
+        except EngineError as exc:
+            logger.warning("disjunctive facet recount failed, counting the results instead: %s", type(exc).__name__)
+            continue
         facets[key] = facets_from_hits(recount, {key: kinds[key]}, size)[key]
     return facets
 

@@ -24,7 +24,9 @@ remove it when the pull request that delivers it merges.
   `<alias>-<digits>` indexes across all accounts (today only deletion of that account removes its orphans).
 - **Facets, follow-ups:** facet counts exist (see CATALOG_API.md). Left: numeric range buckets and
   histograms (today a number gives only min, max and count); case-insensitive grouping (needs a keyword normalizer,
-  so a rebuild); and facets over all matches for hybrid search, not just the top 100.
+  so a rebuild); facets over all matches for hybrid search, not just the top 100; and batching the disjunctive
+  recounts into one `_msearch` (hybrid search now sends up to 2 + 2N sequential requests for N filtered facet keys,
+  at most 10; keyword search with merchandising rules, 1 + N).
 - **Keyword search over attribute values:** attributes are filter-only; they are not in the searched fields or the
   embedded text, so "Sofas" in a category does not help a query find a product.
 - **Changing an attribute's type:** the first value seen fixes a key's type, and conflicting products are rejected at

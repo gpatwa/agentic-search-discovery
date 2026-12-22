@@ -204,6 +204,8 @@ default 10) caps the values returned per text facet.
   fused and reranked the same way, and the key is counted over that list; at most 10 keys can be filtered. One gap: a
   pinned product from outside that list is checked against every filter, so it adds to a filtered key's counts only
   if it passes that key's filter too.
+- If one of those recounts fails, the search still answers: that key is counted over the results instead (its
+  ordinary, non-disjunctive count), and the error type is logged.
 - Each key's type comes from the index mapping, read once per account and refreshed after every load or rebuild.
 
 ## Hybrid search

@@ -323,6 +323,75 @@ def test_the_word_rule_of_the_results_is_kept_for_the_recount(cluster, api, monk
     assert operators == ["and", "or", "or"]  # strict, widened, then the recount widened without trying strict
 
 
+def _failing_on(cluster, monkeypatch, failing: int) -> list[dict]:  # type: ignore[no-untyped-def]  # noqa: F811
+    """Search bodies sent from now on; the ``failing``-th search (1-based) answers 503."""
+    bodies: list[dict] = []
+    original = cluster.__call__
+
+    def spy(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/_search"):
+            bodies.append(json.loads(request.content))
+            if len(bodies) == failing:
+                return httpx.Response(503)
+        return original(request)
+
+    monkeypatch.setattr(
+        catalog, "engine", OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    )
+    return bodies
+
+
+def _hide(api: TestClient, key: dict, *product_ids: str, pins: list | None = None) -> None:
+    rule = api.post("/v1/merchandising/rules", headers=key, json={
+        "name": "rule", "condition": {"match": "always"}, "hide": list(product_ids), "pins": pins or [],
+    })
+    assert rule.status_code == 201, rule.text
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_a_failed_recount_falls_back_to_counting_the_results(
+    cluster, api, monkeypatch, caplog, request, hybrid  # noqa: F811
+) -> None:
+    if hybrid:
+        request.getfixturevalue("model")  # before the load, so the index holds vectors
+    key = _catalogue(api)
+    if not hybrid:
+        _hide(api, key, "P2")  # rules rank the results here
+    # Keyword with rules: the main search, then the recount. Hybrid: main keyword, main vector, then the recount.
+    bodies = _failing_on(cluster, monkeypatch, 3 if hybrid else 2)
+    with caplog.at_level("WARNING", logger="app.opensearch.products"):
+        found = _search(api, key, facets=["category", "brand"], filters={"category": "Sofas"})
+    assert found.get("error") is None and found["retrieval"] == ("hybrid" if hybrid else "lexical")
+    assert len(bodies) == (3 if hybrid else 2)
+    assert found["total_matches"] >= 3 and all(r["attributes"]["category"].lower() == "sofas" for r in found["results"])
+    # category is counted over the results, as with no disjunctive facets.
+    counted = dict(_values(found["facets"]["category"]))
+    assert set(counted) <= {"Sofas", "sofas"} and sum(counted.values()) == found["total_matches"]
+    (record,) = [r for r in caplog.records if "recount failed" in r.getMessage()]
+    # The error type only, never the query or the response.
+    assert record.getMessage() == "disjunctive facet recount failed, counting the results instead: OpenSearchUnavailable"
+
+
+def test_a_pin_from_outside_the_list_counts_only_if_it_passes_every_filter(cluster, api) -> None:  # noqa: F811
+    """Known gap: a pin fetched from outside the retrieved list is checked against every filter, its own key's too."""
+    key = _catalogue(api)
+    _hide(api, key, pins=[{"product_id": "P6", "position": 1}])  # P6 "office chair" (Chairs) never matches "sofa"
+    found = _search(api, key, facets=["category"], filters={"category": "Sofas"})
+    assert "P6" not in [r["product_id"] for r in found["results"]]  # fails the filter, so it is not shown
+    # Choosing Chairs would show the pinned chair, but the recount fetches it with category = Sofas, so no Chairs.
+    assert _values(found["facets"]["category"]) == [("Sofas", 3), ("Tables", 1), ("sofas", 1)]
+
+
+def test_a_ranked_search_with_no_filtered_faceted_key_sends_no_extra_request(cluster, api, monkeypatch) -> None:  # noqa: F811
+    key = _catalogue(api)
+    _hide(api, key, "P1")
+    bodies = _bodies(cluster, monkeypatch)
+    found = _search(api, key, facets=["category", "brand"], filters={"in_stock": True})
+    assert found["applied_rules"] and found["total_matches"] == 2  # P3, P4: P1 is hidden
+    assert len(bodies) == 1 and "post_filter" not in bodies[0]
+    assert _values(found["facets"]["category"]) == [("Sofas", 1), ("Tables", 1)]
+
+
 def test_the_demo_route_has_disjunctive_facets(cluster, api, monkeypatch) -> None:  # noqa: F811
     from app.accounts.store import product_index_for
     from app.routes import products
