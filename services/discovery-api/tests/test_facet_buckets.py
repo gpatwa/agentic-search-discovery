@@ -20,6 +20,7 @@ from app.engine.types import BucketSpec, Facet, FacetBucket, interval_bucket_cou
 from app.opensearch.client import OpenSearchClient
 from app.opensearch.products import (
     bucket_aggregations,
+    facet_aggregations,
     numeric_bucket_specs,
     with_buckets_from_aggregations,
     with_buckets_from_hits,
@@ -143,12 +144,14 @@ def test_the_request_sends_a_range_or_histogram_beside_the_stats(cluster, api, m
     _search(api, key, facets=["price"], facet_buckets={"price": {"edges": [0, 100]}})
     assert bodies[-1]["aggs"] == {
         "facet_price": {"stats": {"field": "attributes.price"}},
-        "facet_price__buckets": {"range": {"field": "attributes.price", "ranges": [{"from": 0, "to": 100}, {"from": 100}]}},
+        "facet_price__buckets": {"filter": {"match_all": {}}, "aggs": {"facet_buckets": {"range": {
+            "field": "attributes.price", "ranges": [{"from": 0, "to": 100}, {"from": 100}],
+        }}}},
     }
     bodies.clear()
     _search(api, key, facets=["price"], facet_buckets={"price": {"interval": 500}})
     assert bodies[0]["size"] == 0 and set(bodies[0]["aggs"]) == {"facet_price"}  # the bounds pass: stats only
-    assert bodies[1]["aggs"]["facet_price__buckets"] == {"histogram": {
+    assert bodies[1]["aggs"]["facet_price__buckets"]["aggs"]["facet_buckets"] == {"histogram": {
         "field": "attributes.price", "interval": 500, "min_doc_count": 0,
         "extended_bounds": {"min": 10.0, "max": 2000.0},
     }}
@@ -271,26 +274,152 @@ def test_bucket_aggregation_bodies() -> None:
         "price": BucketSpec(edges=(0, 100)), "category": BucketSpec(interval=5), "gone": BucketSpec(edges=(1,)),
     })
     assert list(specs) == ["price"]
-    assert bucket_aggregations(specs, {}) == {
-        "facet_price__buckets": {"range": {"field": "attributes.price", "ranges": [{"from": 0, "to": 100}, {"from": 100}]}},
+    ranges = {"range": {"field": "attributes.price", "ranges": [{"from": 0, "to": 100}, {"from": 100}]}}
+    assert bucket_aggregations(specs, {}, kinds, {}) == {
+        "facet_price__buckets": {"filter": {"match_all": {}}, "aggs": {"facet_buckets": ranges}},
     }
-    assert bucket_aggregations({"price": BucketSpec(edges=(7,))}, {}) == {
-        "facet_price__buckets": {"range": {"field": "attributes.price", "ranges": [{"from": 7}]}},
+    assert bucket_aggregations({"price": BucketSpec(edges=(7,))}, {}, kinds, None)[
+        "facet_price__buckets"]["aggs"]["facet_buckets"] == {
+        "range": {"field": "attributes.price", "ranges": [{"from": 7}]},
     }
-    assert bucket_aggregations({"price": BucketSpec(interval=5)}, {"price": None}) == {}
+    assert bucket_aggregations({"price": BucketSpec(interval=5)}, {"price": None}, kinds, None) == {}
+
+
+def test_a_bucket_is_filtered_like_its_facet_by_every_disjunctive_filter_but_its_own() -> None:
+    kinds = {"price": "double", "category": "keyword"}
+    filters = {"price": {"gte": 100}, "category": "Sofas", "colour": "red"}  # colour is not a facet: a query filter
+    aggs = bucket_aggregations({"price": BucketSpec(edges=(0,))}, {}, kinds, filters)
+    clauses = aggs["facet_price__buckets"]["filter"]["bool"]["filter"]
+    assert len(clauses) == 1 and "category" in json.dumps(clauses) and "price" not in json.dumps(clauses)
+    stats = facet_aggregations(kinds, 1, filters)["facet_price"]
+    assert stats["filter"] == aggs["facet_price__buckets"]["filter"]  # the same set as the key's stats
 
 
 def test_parsing_bucket_responses_leaves_other_facets_alone() -> None:
     facets = {"price": Facet(type="range", min=1, max=9, count=3), "other": Facet()}
-    parsed = with_buckets_from_aggregations(facets, {"price": BucketSpec(edges=(0, 5))}, {
-        "facet_price__buckets": {"buckets": [{"from": 0.0, "to": 5.0, "doc_count": 2}, {"from": 5.0, "doc_count": 1}]},
-    })
+
+    def wrapped(buckets: list) -> dict:
+        return {"facet_price__buckets": {"doc_count": 3, "facet_buckets": {"buckets": buckets}}}
+
+    parsed = with_buckets_from_aggregations(facets, {"price": BucketSpec(edges=(0, 5))}, wrapped([
+        {"from": 0.0, "to": 5.0, "doc_count": 2}, {"from": 5.0, "doc_count": 1},
+    ]))
     assert parsed["price"].buckets == (FacetBucket(0.0, 5.0, 2), FacetBucket(5.0, None, 1))
     assert parsed["price"].min == 1 and parsed["other"] is facets["other"] and facets["price"].buckets is None
-    interval = with_buckets_from_aggregations(facets, {"price": BucketSpec(interval=0.1)}, {
-        "facet_price__buckets": {"buckets": [{"key": 0.30000000000000004, "doc_count": 1}]},
-    })
+    interval = with_buckets_from_aggregations(
+        facets, {"price": BucketSpec(interval=0.1)}, wrapped([{"key": 0.30000000000000004, "doc_count": 1}])
+    )
     assert interval["price"].buckets == (FacetBucket(0.3, 0.4, 1),)
+    # A result that holds other keys, even one called "facet", is not mistaken for the wrapper: only the name counts.
+    odd = {"facet_price__buckets": {"facet": {"buckets": [{"from": 0, "doc_count": 9}]}, "buckets": []}}
+    assert with_buckets_from_aggregations(facets, {"price": BucketSpec(edges=(0,))}, odd)["price"].buckets == ()
+
+
+# Disjunctive: a filter on the key does not narrow its own buckets ----------------------------------------------------
+
+EDGES = {"price": {"edges": [0, 100, 500, 1000]}}
+ALL_PRICES = [(0, 100, 2), (100, 500, 2), (500, 1000, 0), (1000, None, 2)]  # 10, 99 | 100, 499 | - | 1299.5, 2000
+
+
+def test_a_price_filter_does_not_shrink_the_price_histogram(cluster, api) -> None:  # noqa: F811
+    key = _shop(api)
+    found = _search(api, key, facets=["price"], filters={"price": {"gte": 100}}, facet_buckets=EDGES)
+    assert found["total_matches"] == 4  # the results do apply the filter
+    assert _spans(found["facets"]["price"]) == ALL_PRICES
+    assert found["facets"]["price"]["count"] == 6  # as does the facet's own min, max and count
+    interval = _search(api, key, facets=["price"], filters={"price": {"gte": 100}}, facet_buckets={"price": {"interval": 500}})
+    assert _spans(interval["facets"]["price"]) == [
+        (0, 500, 4), (500, 1000, 0), (1000, 1500, 1), (1500, 2000, 0), (2000, 2500, 1),
+    ]
+
+
+def test_a_category_filter_narrows_the_price_histogram(cluster, api) -> None:  # noqa: F811
+    key = _shop(api)
+    found = _search(api, key, facets=["price", "category"], filters={"category": "Tables"}, facet_buckets=EDGES)
+    assert _spans(found["facets"]["price"]) == [(0, 100, 0), (100, 500, 0), (500, 1000, 0), (1000, None, 1)]
+    both = _search(
+        api, key, facets=["price", "category"], filters={"category": "Sofas", "price": {"gte": 500}}, facet_buckets=EDGES,
+    )
+    assert _spans(both["facets"]["price"]) == [(0, 100, 2), (100, 500, 2), (500, 1000, 0), (1000, None, 1)]  # Sofas only
+
+
+def test_the_interval_bounds_follow_the_same_rule(cluster, api, monkeypatch) -> None:  # noqa: F811
+    key = _shop(api)
+    bodies: list[dict] = []
+    real = cluster.__call__
+
+    def spy(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/_search"):
+            bodies.append(json.loads(request.content))
+        return real(request)
+
+    monkeypatch.setattr(catalog, "engine", OpenSearchEngine(OpenSearchClient(
+        "http://fake:9200", transport=httpx.MockTransport(spy))))
+    # The bounds pass counts what the key's facet counts: Tables only (price 2000), with the price filter ignored.
+    response = api.post("/v1/catalog/search", headers=key, json={
+        "query": "sofa", "facets": ["price", "category"], "filters": {"price": {"gte": 1000}, "category": "Tables"},
+        "facet_buckets": {"price": {"interval": 100}},
+    })
+    assert response.status_code == 200, response.text
+    assert _spans(response.json()["facets"]["price"]) == [(2000, 2100, 1)]
+    stats_pass = bodies[0]
+    assert stats_pass["size"] == 0 and "post_filter" in stats_pass  # the price filter is a post filter here
+    assert "price" not in json.dumps(stats_pass["aggs"]["facet_price"]["filter"])  # not in this key's own aggregation
+    assert "Tables" in json.dumps(stats_pass["aggs"]["facet_price"]["filter"])  # the category filter is
+
+
+def _hide(api: TestClient, key: dict, *product_ids: str) -> None:
+    rule = api.post("/v1/merchandising/rules", headers=key, json={
+        "name": "hide", "condition": {"match": "always"}, "hide": list(product_ids),
+    })
+    assert rule.status_code == 201, rule.text
+
+
+def test_rules_mode_counts_buckets_over_the_list_retrieved_without_the_key_s_filter(cluster, api) -> None:  # noqa: F811
+    key = _shop(api)
+    _hide(api, key, "P1")  # price 10; rules rank the results here, in Python
+    found = _search(api, key, facets=["price"], filters={"price": {"gte": 100}}, facet_buckets=EDGES)
+    assert found["applied_rules"] and found["total_matches"] == 4
+    assert _spans(found["facets"]["price"]) == [(0, 100, 1), (100, 500, 2), (500, 1000, 0), (1000, None, 2)]
+    assert found["facets"]["price"]["count"] == 5
+    narrowed = _search(
+        api, key, facets=["price", "category"], filters={"price": {"gte": 100}, "category": "Tables"}, facet_buckets=EDGES,
+    )
+    assert _spans(narrowed["facets"]["price"]) == [(0, 100, 0), (100, 500, 0), (500, 1000, 0), (1000, None, 1)]
+
+
+def test_rules_mode_falls_back_to_the_results_when_the_recount_fails(cluster, api, monkeypatch) -> None:  # noqa: F811
+    key = _shop(api)
+    _hide(api, key, "P1")
+    real = cluster.__call__
+    seen = {"searches": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/_search"):
+            seen["searches"] += 1
+            if seen["searches"] > 1:  # the main search worked; the recount does not
+                return httpx.Response(500, json={"error": "boom"})
+        return real(request)
+
+    monkeypatch.setattr(catalog, "engine", OpenSearchEngine(OpenSearchClient(
+        "http://fake:9200", transport=httpx.MockTransport(flaky))))
+    found = _search(api, key, facets=["price"], filters={"price": {"gte": 100}}, facet_buckets=EDGES)
+    assert _spans(found["facets"]["price"]) == [(0, 100, 0), (100, 500, 2), (500, 1000, 0), (1000, None, 2)]
+
+
+def test_hybrid_buckets_follow_the_same_rule(cluster, model, api) -> None:  # noqa: F811
+    key = _shop(api)
+    unfiltered = _search(api, key, facets=["price"], facet_buckets=EDGES)
+    assert unfiltered["retrieval"] == "hybrid"
+    price_filtered = _search(api, key, facets=["price"], filters={"price": {"gte": 100}}, facet_buckets=EDGES)
+    assert price_filtered["total_matches"] < unfiltered["total_matches"]
+    assert price_filtered["facets"]["price"]["buckets"] == unfiltered["facets"]["price"]["buckets"]
+    category = _search(
+        api, key, facets=["price", "category"], filters={"category": "Tables"}, facet_buckets=EDGES,
+    )
+    assert sum(b["count"] for b in category["facets"]["price"]["buckets"]) < sum(
+        b["count"] for b in unfiltered["facets"]["price"]["buckets"]
+    )
 
 
 def test_counting_buckets_over_hits() -> None:

@@ -198,7 +198,7 @@ class FakeCluster:
     @staticmethod
     def _filter_clauses(node: dict | None) -> list[dict]:
         """The clauses of a filter: a bare clause, or a ``bool.filter`` list."""
-        if not node:
+        if not node or "match_all" in node:
             return []
         return list(node["bool"]["filter"]) if "bool" in node and "filter" in node["bool"] else [node]
 

@@ -920,17 +920,24 @@ def _ranked_facets(
 
     The results already succeeded, so a recount the engine fails leaves that key counted over ``ranked`` (its ordinary,
     non-disjunctive count) rather than failing the search; only the error's type is logged.
+
+    ``buckets`` are counted over the same list as their key's facet: the recount for a filtered key (so a price filter
+    does not shrink the price histogram), else ``ranked`` (also when the recount failed).
     """
     if not kinds:
         return {}
     facets = facets_from_hits(ranked, kinds, size)
+    recounted: dict[str, list[ProductHit]] = {}
     for key in disjunctive_keys(kinds, filters):
         try:
             recount, _ = ranked_list(_without(filters, key), match)
         except EngineError as exc:
             logger.warning("disjunctive facet recount failed, counting the results instead: %s", type(exc).__name__)
             continue
+        recounted[key] = recount
         facets[key] = facets_from_hits(recount, {key: kinds[key]}, size)[key]
+    for key, spec in numeric_bucket_specs(kinds, buckets).items():
+        facets = with_buckets_from_hits(facets, recounted.get(key, ranked), {key: spec})
     return facets
 
 
@@ -1068,6 +1075,7 @@ def hybrid_search_page(
     filters: Mapping[str, object] | None = None,
     facets: Mapping[str, str | None] | None = None,
     facet_size: int = 10,
+    buckets: Mapping[str, BucketSpec] | None = None,
 ) -> ProductPage:
     """Keyword and vector results fused by weighted reciprocal rank fusion, optionally reranked, then paged.
 
@@ -1079,7 +1087,7 @@ def hybrid_search_page(
 
     Facets are counted here over the fused (and reranked) list, before paging: the set ``total`` counts. A filtered
     key's own facet is counted over the list fused and reranked again without that filter (both sides), with the
-    same word rule on the keyword side.
+    same word rule on the keyword side. Buckets follow the same rule (``_ranked_facets``).
     """
     text = query.strip()
     offset = (page - 1) * page_size

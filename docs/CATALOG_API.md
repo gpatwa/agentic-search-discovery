@@ -244,11 +244,12 @@ A numeric facet can also return bucket counts, to draw a histogram behind a slid
 - `facet_buckets` holds at most 5 keys, each also in `facets` (otherwise 422). A key that is not numeric, or that no
   product has, gets no `buckets`, as it would without the field. `min`, `max` and `count` are unchanged, and a facet
   without `facet_buckets` is returned exactly as before (no `buckets` field).
-- Buckets count the same set as the rest of the facet (see above): every match for a plain keyword search, the ranked
-  list of at most 100 results for hybrid search and merchandising rules. A bucket count is therefore also capped by
-  that list, and an interval is checked against the values in it.
-- Filters narrow buckets like any facet count; a price filter shrinks the price histogram until disjunctive facets are
-  done.
+- Buckets count exactly the set the rest of the facet counts, so they are disjunctive too: a filter on the key itself
+  does not narrow its buckets (a price filter of 100 and up leaves the price histogram whole, so the slider can be
+  dragged back), while every other filter does (a category filter narrows the price buckets). For a plain keyword
+  search that is every match; for hybrid search and merchandising rules it is the ranked list of at most 100 results,
+  retrieved again without the key's own filter. An interval is checked against the values in that same set, so the
+  50-bucket limit is judged with the key's own filter ignored.
 
 ## Hybrid search
 
