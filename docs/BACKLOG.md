@@ -45,6 +45,20 @@ remove it when the pull request that delivers it merges.
   Mining now runs on its own on the control plane (`app/jobs`), with status, "Refresh now" and block-list screens in
   the console. Left: a review step so new completions wait for a person, as rewrites do;
   a shared list of offensive words applied by default.
+- **Refinement chips (Pinterest-style guided search, agreed 2026-12-21):** chips under the search box that narrow a
+  query, such as "Crochet" for "christmas ideas", like Pinterest's guided search. Not facets: no counts and no
+  attribute fields; the chips come from search behaviour. Offline only, no model:
+  - Mine: for each mined query Q, take the mined queries that are Q plus one or two words (from the same job as query
+    completions, `app.suggestions.mine`, with the same thresholds, privacy filter and block list). The extra words are
+    the chips. Keep a chip only if Q plus the chip still finds products.
+  - Serve: return `refinements` with search results (or from a small data-plane route), not metered or logged beyond
+    search itself.
+  - Request shape: the chip travels as its own field (for example `refine: ["crochet"]`); the query `q` is not
+    rewritten, so the original query and the refinement are measured separately. Log the refinement and the step depth
+    (as Pinterest's `add_refine` and `journey_depth` do).
+  - Console: chips per query, block a chip, and which chips lead to clicks.
+  - Order: after disjunctive facets. Move it first if the target customers browse for inspiration (home decor,
+    fashion) more than they search a catalogue.
 - **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters.
   The filters themselves exist now (`filters` on search); what is left is the model step that proposes them from the
   query and the check that keeps its output inside the account's attribute keys and values.
