@@ -1,10 +1,9 @@
 # Landing page
 
 A static site, built for Cloudflare Pages (output directory `apps/landing`, no build command): `index.html`,
-`styles.css`, `404.html`, `robots.txt`, `sitemap.xml`, `llms.txt` and `_headers` (CSP, `nosniff`, `Referrer-Policy`,
-HSTS). **Prepared, not
-deployed.** A workflow (`.github/workflows/landing-deploy.yml`) deploys it once the owner adds two secrets; see [`docs/CLOUDFLARE_LANDING.md`](../../docs/CLOUDFLARE_LANDING.md); the hostname is
-`discovery.koraiq.dev` (positioning doc, decision 13). Nothing is hosted: the Cloudflare page's calls to action are
+`styles.css`, `console-preview.webp`, `404.html`, `robots.txt`, `sitemap.xml`, `llms.txt` and `_headers` (CSP, `nosniff`, `Referrer-Policy`,
+HSTS). **Live at `https://discovery.koraiq.dev`:** every merge to `main` that changes this folder deploys it
+(`.github/workflows/landing-deploy.yml`, [`docs/CLOUDFLARE_LANDING.md`](../../docs/CLOUDFLARE_LANDING.md)). Nothing is hosted: the Cloudflare page's calls to action are
 "Run it yourself" ([`docs/SELF_RUN.md`](../../docs/SELF_RUN.md) on GitHub) and the docs, with no `/signup` link.
 
 ## One source, two copies
@@ -12,7 +11,7 @@ deployed.** A workflow (`.github/workflows/landing-deploy.yml`) deploys it once 
 `apps/landing/index.html` and `styles.css` are the source of truth. The web app also serves the page at `/welcome/`
 (next to the demo and `/signup`; the self-run stack's smoke test checks it), but its Docker build context is
 `apps/discovery-web` and cannot see this folder, so that copy is committed in
-`apps/discovery-web/public/welcome/` and **generated** (only `index.html` and `styles.css`; `robots.txt`, `sitemap.xml`
+`apps/discovery-web/public/welcome/` and **generated** (only `index.html`, `styles.css` and `console-preview.webp`; `robots.txt`, `sitemap.xml`
 and `llms.txt` belong to the public site alone):
 
 ```bash
@@ -23,7 +22,8 @@ scripts/sync_landing.sh --check   # exit 1 (with a diff) if it is out of date; C
 Edit only `apps/landing/`, then run the script and commit both. The copies differ only in the three
 `<!--cta:...-->` regions (nav button, hero and bottom buttons), which become "Sign up" (`/signup`) in the app; the
 `<!--seo:robots-->` region (the canonical link), which becomes `<meta name="robots" content="noindex, nofollow">` in
-the app so self-run installs do not compete with the public page; and a "generated" comment. Keep those markers when
+the app so self-run installs do not compete with the public page; the `<!--public:...-->` regions (the design partner
+contact), which the app leaves out; and a "generated" comment. Keep those markers when
 editing.
 
 ## Preview
@@ -71,6 +71,15 @@ search engine" (PRs #80, #81). Pricing model only, no numbers: "Free tier, then 
 The one-command self-run package (PR #87, `docs/SELF_RUN.md`), sign-up through Keycloak (PR #84), limited public keys
 for browsers (PR #88, replacing the old "keep keys off the browser" line), plans and the usage endpoint (PR #85,
 no billing), and Postgres for several hosts with the SQLite copy command (PRs #93, #96).
+
+**2026-12-24:** the admin console with a screenshot (PRs #118 to #120), a quickstart whose commands run as printed
+(PRs #87, #130), and a design partner section. The owner approved its contact address (`discovery@koraiq.dev`) and its
+offer: help loading a catalogue and setting up search, and feedback that shapes what is built. It promises no price,
+service level or time.
+
+The screenshot is the console's rule preview for "oak table" over the synthetic sample catalogue
+(`scripts/self_run.sh seed`), with a rule that pins `HG-0049`, boosts the brand Brisselby and hides `HG-0035`. The analytics screen
+is not shown, because its latency and rates would read as performance claims.
 
 ## Content-Security-Policy
 

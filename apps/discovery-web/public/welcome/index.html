@@ -185,6 +185,23 @@
       </div>
     </section>
 
+    <section id="console" class="section" aria-labelledby="console-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="kicker">Admin console</p>
+          <h2 id="console-title">See what a rule does before shoppers do</h2>
+          <p class="section-lede">Merchandisers work in a web console: rules, synonyms, rewrites, query suggestions,
+            analytics and keys. The preview runs one search twice, without and with your saved rules, and marks what moved.</p>
+        </div>
+        <figure class="screenshot">
+          <a href="console-preview.webp"><img src="console-preview.webp" width="1600" height="845" loading="lazy" decoding="async"
+            alt="Console preview for the search “oak table”, in two columns. Without merchandising there are five results, with a navy dining table first. With merchandising a side table is pinned first, two coffee tables have moved up, and the navy dining table is hidden."></a>
+          <figcaption>The console's preview screen, with the synthetic sample catalogue. The rule pins one table, boosts
+            one brand and hides one product.</figcaption>
+        </figure>
+      </div>
+    </section>
+
     <section id="how-it-fits" class="section section-alt" aria-labelledby="fits-title">
       <div class="wrap">
         <div class="section-head">
@@ -309,52 +326,51 @@
       <div class="wrap quick-grid">
         <div class="quick-intro">
           <p class="kicker">Quickstart</p>
-          <h2 id="how-title">How it works in five minutes</h2>
-          <p>A local run with <code>curl</code>. Everything stays on your machine. Shortened from the
-            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/QUICKSTART.md">quickstart</a>, which has the full commands.</p>
-          <div class="terminal terminal-solo">
-            <div class="terminal-bar"><span class="dots" aria-hidden="true"><span></span><span></span><span></span></span><span class="terminal-title">Start the whole stack</span></div>
-            <pre tabindex="0"><code class="cmd">scripts/self_run.sh up</code></pre>
-          </div>
-          <p class="small">One command starts the whole stack on one machine with Docker Compose. See the
+          <h2 id="how-title">Run it on your machine</h2>
+          <p>Copy these commands in order. You need Docker, <code>git</code>, <code>curl</code> and Python 3. Everything
+            stays on your machine.</p>
+          <p class="small">The first start builds the images and downloads an embedding model of about 1.2 GB. To skip
+            the model and search by keyword only, see the
             <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md">self-run guide</a>.</p>
-          <p class="small">Headers such as <code>Content-Type</code> and some fields are left out of the steps; copy the
-            commands from the quickstart, not from this page.</p>
+          <p class="small">Prefer to run only the API, without the web app? Use the
+            <a href="https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/QUICKSTART.md">curl quickstart</a>.</p>
         </div>
         <ol class="steps">
           <li class="step">
+            <h3>Start the whole stack</h3>
+            <div class="terminal">
+              <pre tabindex="0"><code class="cmd">git clone https://github.com/gpatwa/agentic-search-discovery</code><code class="cmd">cd agentic-search-discovery</code><code class="cmd">scripts/self_run.sh up</code></pre>
+            </div>
+          </li>
+          <li class="step">
             <h3>Create an account and key</h3>
+            <p class="small">Open <code>http://127.0.0.1:8280/signup</code> and sign in with the local test user this
+              prints. The page shows your key once.</p>
             <div class="terminal">
-              <pre tabindex="0"><code class="cmd">curl -X POST "$API/v1/accounts" -d '{"name": "Quickstart shop"}'</code><code class="comment"># The response holds your api_key, shown only once.
-# Keep it as $KEY.</code></pre>
+              <pre tabindex="0"><code class="cmd">grep KEYCLOAK_TEST deploy/self-run/.env</code><code class="cmd">export KEY="paste your key here"</code></pre>
             </div>
           </li>
           <li class="step">
-            <h3>Load products</h3>
+            <h3>Load the sample store</h3>
             <div class="terminal">
-              <pre tabindex="0"><code class="cmd">curl -X PUT "$API/v1/catalog/products" -H "X-API-Key: $KEY" \
-  -d '{"products": [{"product_id": "SKU-1", "locale": "us",
-       "title": "Grey three-seat sofa"}]}'</code></pre>
+              <pre tabindex="0"><code class="cmd">SEED_API_KEY="$KEY" scripts/self_run.sh seed</code></pre>
             </div>
+            <p class="small">Then shop at <code>http://127.0.0.1:8280/</code>, and open the console at
+              <code>http://127.0.0.1:8280/admin</code> with the same key.</p>
           </li>
           <li class="step">
-            <h3>Search</h3>
+            <h3>Search from your own code</h3>
             <div class="terminal">
-              <pre tabindex="0"><code class="cmd">curl -X POST "$API/v1/catalog/search" -H "X-API-Key: $KEY" \
-  -d '{"query": "sofa", "locale": "us", "facets": ["category"]}'</code></pre>
-            </div>
-          </li>
-          <li class="step">
-            <h3>Send a click</h3>
-            <div class="terminal">
-              <pre tabindex="0"><code class="cmd">curl -X POST "$API/v1/catalog/events" -H "X-API-Key: $KEY" \
-  -d '{"events": [{"action_name": "click", "query_id": "…"}]}'</code></pre>
+              <pre tabindex="0"><code class="cmd">curl http://127.0.0.1:8280/api/discovery/v1/catalog/search \
+  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{"query": "sofa", "facets": ["category"]}'</code></pre>
             </div>
           </li>
           <li class="step">
             <h3>Read the analytics</h3>
             <div class="terminal">
-              <pre tabindex="0"><code class="cmd">curl "$API/v1/analytics/summary?days=7" -H "X-API-Key: $KEY"</code></pre>
+              <pre tabindex="0"><code class="cmd">curl http://127.0.0.1:8280/api/discovery/v1/analytics/summary \
+  -H "X-API-Key: $KEY"</code></pre>
             </div>
           </li>
         </ol>
@@ -423,6 +439,7 @@
           <h2 class="footer-head">Product</h2>
           <ul>
             <li><a href="#features">Features</a></li>
+            <li><a href="#console">Console</a></li>
             <li><a href="#how-it-fits">How it fits</a></li>
             <li><a href="#how-it-works">Quickstart</a></li>
           </ul>
