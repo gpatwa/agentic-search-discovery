@@ -50,12 +50,13 @@ sign-up mode built in).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `WEB_PORT` | `8280` | Web app: welcome page at `/welcome/`, sign-up at `/signup`, and `/api` proxied to the API |
+| `WEB_PORT` | `8280` | Web app: sample storefront at `/`, demo at `/demo`, console at `/admin`, welcome page at `/welcome/`, sign-up at `/signup`, and `/api` proxied to the API |
 | `API_PORT` | `8110` | The API, directly (health at `/health`, routes under `/api/discovery`) |
 | `KEYCLOAK_PORT` | `8180` | Keycloak (verified sign-up only) |
 | `OPENSEARCH_PORT` | `9200` | OpenSearch, bound to `127.0.0.1` with its security plugin off |
 | `OPENSEARCH_HEAP` | `512m` | OpenSearch JVM heap (`-Xms` and `-Xmx`) |
 | `DISCOVERY_SIGNUP_MODE` | `verified` | `verified`: sign-up needs a sign-in through Keycloak. `open`: no identity check, anyone who can reach the API can create an account; for a quick local try only |
+| `DISCOVERY_PUBLIC_IP_RATE_LIMIT` | `60/minute` | Requests per client address with a public (`dpk_`) key. The web app proxies the API, so every browser using the storefront shares one address and this one limit |
 | `DISCOVERY_FREE_MAX_PRODUCTS` | `0` | Most products a free-plan account may hold; `0` is no limit |
 | `DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH` | `0` | Most searches a free-plan account may run per calendar month (UTC); `0` is no limit |
 | `DISCOVERY_MCP_ENABLED` | `false` | `true` turns on the MCP tools for your own AI agent at `http://127.0.0.1:8110/api/discovery/v1/mcp` (see [CATALOG_API.md](CATALOG_API.md#mcp-tools)). Agents authenticate with the account's secret key |
@@ -147,6 +148,31 @@ reports the products were embedded, and the search response reports `"retrieval"
   hit the sign-up rate limit.
 - Verified mode: the script cannot sign in for you, so the data checks are skipped. Sign up in the browser, then run
   `SMOKE_API_KEY=<key> scripts/self_run.sh smoke`. `SMOKE_API_KEY` also works in open mode.
+
+## Sample storefront
+
+A small shop at `http://127.0.0.1:8280/` over a synthetic catalogue: 153 made-up home goods with made-up brands
+(`deploy/self-run/sample-catalog.json`, written by `scripts/generate_storefront_catalog.py`).
+
+```bash
+scripts/self_run.sh up
+scripts/self_run.sh seed                               # open mode: makes an account itself
+SEED_API_KEY=<secret key> scripts/self_run.sh seed     # verified mode: use the key from the sign-up page
+```
+
+`seed` loads the catalogue into the account, creates a public key allowed only from `http://127.0.0.1:<WEB_PORT>` and
+`http://localhost:<WEB_PORT>`, and writes it to `deploy/self-run/storefront/config.json` (git-ignored, mounted
+read-only into the web container). The page reads that file when it opens. No key is printed, and the secret key is
+never written to disk. If the stack was started before the storefront existed, run `up` again first.
+
+The page shows type-ahead, search results, filters with counts (category, brand, colour, material, room, price) and
+pages, and sends a click event when a result is opened. It cannot list the whole catalogue (search needs a query), so
+it starts with suggested searches. With hybrid search, a search counts and pages at most 100 results.
+
+Running `seed` again replaces the products by `product_id` and writes a new public key. The older public keys keep
+working until you revoke them in the console (`/admin`, Keys). In open mode without `SEED_API_KEY`, each run makes a new
+account (sign-up allows 5 per hour). To reset, `scripts/self_run.sh reset` deletes the data and the config file; then
+run `up` and `seed` again. To only turn the storefront off, delete the config file.
 
 ## Upgrade
 
