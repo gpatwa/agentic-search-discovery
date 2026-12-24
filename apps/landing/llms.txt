@@ -10,3 +10,7 @@ One command starts the whole stack on one machine with Docker Compose. The "agen
 - [Catalogue API reference](https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/CATALOG_API.md): accounts and keys, loading products, search, facets, merchandising, analytics, events and zero-result rewrites
 - [Quickstart](https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/QUICKSTART.md): a local run with curl, from account to analytics
 - [Self-run guide](https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md): run the whole stack yourself with Docker Compose
+
+## Contact
+
+- Design partners: teams who run their own product search can write to discovery@koraiq.dev

@@ -1,14 +1,15 @@
 #!/bin/sh
 # Produce the in-app welcome page from the standalone landing page.
 #
-#   scripts/sync_landing.sh           write apps/discovery-web/public/welcome/{index.html,styles.css}
+#   scripts/sync_landing.sh           write apps/discovery-web/public/welcome/{index.html,styles.css,console-preview.webp}
 #   scripts/sync_landing.sh --check   change nothing; exit 1 if the in-app copy is out of date
 #
 # Source of truth: apps/landing/ (the Cloudflare Pages site). The in-app copy is committed because the web image's
 # Docker build context is apps/discovery-web and cannot see apps/landing. It differs only in the three
 # <!--cta:NAME-->...<!--/cta:NAME--> regions (calls to action), which become /signup links, in the
 # <!--seo:robots-->...<!--/seo:robots--> region (the public canonical link), which becomes a noindex meta so self-run
-# installs do not compete with the public page in search results, plus a banner comment.
+# installs do not compete with the public page in search results, in the <!--public:NAME-->...<!--/public:NAME--> regions
+# (the design partner contact), which are left out, plus a banner comment.
 # Needs only python3 (standard library).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,6 +38,9 @@ if used != set(APP):
 out, n = re.subn(r"<!--seo:robots-->.*?<!--/seo:robots-->", '<meta name="robots" content="noindex, nofollow">', out, flags=re.S)
 if n != 1:
     sys.exit("expected exactly one <!--seo:robots--> region in apps/landing/index.html, found %d" % n)
+out, n = re.subn(r"[ \t]*<!--public:(\w+)-->.*?<!--/public:\1-->\n+", "", out, flags=re.S)
+if n != 2 or "mailto:" in out or "#design-partners" in out:
+    sys.exit("the design partner contact must sit inside the public:partners, public:footer and cta:hero regions")
 out = out.replace("<!DOCTYPE html>\n", "<!DOCTYPE html>\n" + BANNER, 1)
 want = {"index.html": out, "styles.css": (src / "styles.css").read_text()}
 bad = False
@@ -49,6 +53,13 @@ for name, text in want.items():
             sys.stdout.writelines(difflib.unified_diff(have.splitlines(True), text.splitlines(True), str(f), "expected", n=1))
     elif have != text:
         f.write_text(text); print("wrote", f.relative_to(root))
+image = "console-preview.webp"
+data, f = (src / image).read_bytes(), dst / image
+if not f.exists() or f.read_bytes() != data:
+    if mode == "--check":
+        bad = True; print("%s differs from apps/landing/%s" % (f, image))
+    else:
+        f.write_bytes(data); print("wrote", f.relative_to(root))
 if bad:
     sys.exit("In-app welcome page is out of sync with apps/landing. Run: scripts/sync_landing.sh")
 if mode == "--check": print("landing and in-app welcome page are in sync")
