@@ -2,7 +2,8 @@
 
 The first step toward a hosted product search service: a customer signs up, gets an API key, loads its products and
 searches them, tunes results with merchandising and reads search analytics. Code: `app/routes/catalog.py`,
-`app/accounts/` and `app/merchandising/`. An admin console is not built yet. To try it locally in five minutes, see
+`app/accounts/` and `app/merchandising/`. Search runs on OpenSearch. The admin console (`/admin` in `apps/discovery-web`)
+covers keys and usage, rules, synonyms, suggestions, proposals and analytics. To try it locally in five minutes, see
 [QUICKSTART.md](QUICKSTART.md).
 
 ## Turning it on

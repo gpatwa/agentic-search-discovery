@@ -78,7 +78,7 @@ describe('Analytics page', () => {
 
   it('shows an empty state when there are no searches', async () => {
     renderConsole('/admin/analytics', { ...routes(), 'GET /v1/analytics/top-queries': { body: { days: 7, queries: [] } } });
-    const panel = await screen.findByText('No searches in this period yet.');
+    const panel = await screen.findByText(/^No searches in this period yet\./);
     expect(within(panel.closest('[role="tabpanel"]') as HTMLElement).queryByRole('table')).toBeNull();
   });
 });

@@ -99,7 +99,7 @@ export function ProposalsPage() {
     <PageHeader title="Proposals"
       description="What AI agents proposed through MCP, and other items waiting for a person. Nothing here changes search until you approve it or turn it on." />
     <RewriteSuggestionsPanel onRunFinished={() => { rewrites.reload(); refreshProposals(); }} />
-    {allEmpty && <EmptyState>Nothing is waiting for review.</EmptyState>}
+    {allEmpty && <EmptyState>Nothing is waiting for review. Proposals from AI agents, turned-off rules and synonym sets will appear here.</EmptyState>}
 
     <Section id="proposals-rewrites" title="Rewrites waiting for review" count={rewrites.data?.length ?? null} load={rewrites}
       loadingLabel="Loading rewrites…" emptyText="No rewrites are waiting for review.">

@@ -154,7 +154,7 @@ function BlockList() {
     {loading && !data && <Loading label="Loading blocked terms…" />}
     {error && <ErrorNotice message={error} onRetry={reload} />}
     {removeError && <ErrorNotice message={removeError} />}
-    {data && (data.length === 0 ? <EmptyState>No blocked terms.</EmptyState> :
+    {data && (data.length === 0 ? <EmptyState>No blocked terms. Add a word or phrase above to keep it out of completions.</EmptyState> :
       <div className="admin-table-wrap"><table className="admin-table">
         <caption>Blocked terms</caption>
         <thead><tr><th scope="col">Term</th><th scope="col">Added</th><th scope="col">Actions</th></tr></thead>

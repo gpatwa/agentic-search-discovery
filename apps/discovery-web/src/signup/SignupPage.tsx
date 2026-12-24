@@ -97,7 +97,7 @@ export default function SignupPage(props: Props) {
   const verified = config.mode === 'verified';
 
   return <main className="shell signup">
-    <header className="topbar"><div className="brand"><Compass size={22} /><span>COMPASS / DISCOVERY</span></div></header>
+    <header className="topbar"><div className="brand"><Compass size={22} /><span>AGENTIC SEARCH DISCOVERY</span></div></header>
     <h1>Create a catalogue API account</h1>
     {!available && <section className="signup-panel" aria-label="Sign-up not available">
       <p>Sign-up is not available on this server.</p>

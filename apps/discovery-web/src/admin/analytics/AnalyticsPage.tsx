@@ -65,7 +65,7 @@ function QueryTab({ kind, days, limit }: { kind: 'top' | 'zero'; days: number; l
   if (loading && !data) return <Loading label="Loading queries…" />;
   if (error) return <ErrorNotice message={error} onRetry={reload} />;
   if (!data) return null;
-  if (data.queries.length === 0) return <EmptyState>No searches in this period yet.</EmptyState>;
+  if (data.queries.length === 0) return <EmptyState>No searches in this period yet. Searches made with this account's keys show up here; try a longer period or run a search.</EmptyState>;
   const caption = kind === 'top' ? 'Most frequent searches' : 'Searches that found nothing';
   return <div className="admin-table-wrap">
     <table className="admin-table">
@@ -103,7 +103,7 @@ function LowEngagementTab({ days, limit }: { days: number; limit: number }) {
     </div>
     {loading && !data ? <Loading label="Loading queries…" />
       : error ? <ErrorNotice message={error} onRetry={reload} />
-        : data && data.queries.length === 0 ? <EmptyState>No searches in this period yet.</EmptyState>
+        : data && data.queries.length === 0 ? <EmptyState>No searches in this period yet. Searches made with this account's keys show up here; try a longer period or run a search.</EmptyState>
           : data && <div className="admin-table-wrap">
             <table className="admin-table">
               <caption>Searches that get few clicks</caption>

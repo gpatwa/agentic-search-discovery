@@ -34,7 +34,7 @@ export function SignIn({ client, keyStore, notice, onSignedIn }: Props) {
   }
 
   return <main className="admin-signin">
-    <div className="brand"><Compass size={22} aria-hidden="true" /><span>DISCOVERY / ADMIN</span></div>
+    <div className="brand"><Compass size={22} aria-hidden="true" /><span>AGENTIC SEARCH DISCOVERY / ADMIN</span></div>
     <h1>Sign in to the console</h1>
     {notice && <p className="admin-signin-notice" role="status">{notice}</p>}
     <form className="admin-panel" onSubmit={(event) => void submit(event)} noValidate>
