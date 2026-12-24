@@ -52,7 +52,7 @@ export default function App({ session = defaultSession }: { session?: Session } 
   const canGoForward = page < pageCount && !loading;
 
   return <main className="shell">
-    <header className="topbar"><div className="brand"><Compass size={22} /><span>COMPASS / DISCOVERY</span></div><span className="status"><span className="dot" /> LOCAL DEMO</span></header>
+    <header className="topbar"><div className="brand"><Compass size={22} /><span>AGENTIC SEARCH DISCOVERY</span></div><span className="status"><span className="dot" /> LOCAL DEMO</span></header>
     <AuthPanel phase={authPhase} onSignIn={() => session.signIn()} />
     <section className="intro"><p className="eyebrow">IMMERSIVE DISCOVERY</p><h1>Find your next world.</h1><p className="lede">A governed search surface for experiences, creators, and communities.</p></section>
     <HomeDetailsExperience />

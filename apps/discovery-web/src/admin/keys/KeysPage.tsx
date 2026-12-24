@@ -150,7 +150,7 @@ export function KeysPage() {
       <h2 id="keys-list-title">Keys</h2>
       {keys.error && <ErrorNotice message={keys.error} onRetry={keys.reload} />}
       {keys.loading && !keys.data && <Loading label="Loading keys" />}
-      {keys.data && keys.data.length === 0 && <EmptyState>No active keys.</EmptyState>}
+      {keys.data && keys.data.length === 0 && <EmptyState>No active keys. Create one below to load products and search.</EmptyState>}
       {keys.data && keys.data.length > 0 && <div className="admin-table-wrap">
         <table className="admin-table">
           <caption>Active keys</caption>

@@ -77,7 +77,7 @@ describe('proposals lists', () => {
     expect(within(sets).getByText('sofa ↔ couch')).toBeInTheDocument();
     expect(within(sets).queryByText(/tv →/)).toBeNull();
     expect(within(sets).getByText(/Synonym sets do not record who created them/)).toBeInTheDocument();
-    expect(screen.queryByText('Nothing is waiting for review.')).toBeNull();
+    expect(screen.queryByText('Nothing is waiting for review. Proposals from AI agents, turned-off rules and synonym sets will appear here.')).toBeNull();
   });
 
   it('shows previews with the right links and the honest caveats', async () => {
@@ -94,7 +94,7 @@ describe('proposals lists', () => {
 
   it('shows an overall empty state when nothing waits', async () => {
     renderConsole('/admin/proposals', routes({ rules: [rule({ enabled: true })], synonyms: [twoWay({ enabled: true })] }));
-    expect(await screen.findByText('Nothing is waiting for review.')).toBeInTheDocument();
+    expect(await screen.findByText('Nothing is waiting for review. Proposals from AI agents, turned-off rules and synonym sets will appear here.')).toBeInTheDocument();
     expect(screen.getByText('No rewrites are waiting for review.')).toBeInTheDocument();
     expect(screen.queryByRole('status', { name: /Loading/ })).toBeNull();
     expect(screen.queryByRole('link', { name: /^Proposals/ })).toHaveAccessibleName('Proposals');
@@ -109,7 +109,7 @@ describe('proposals lists', () => {
     const alert = await within(section).findByRole('alert');
     expect(alert).toBeInTheDocument();
     expect(within(await region('Rewrites waiting for review')).getByText('sofaa')).toBeInTheDocument();
-    expect(screen.queryByText('Nothing is waiting for review.')).toBeNull();
+    expect(screen.queryByText('Nothing is waiting for review. Proposals from AI agents, turned-off rules and synonym sets will appear here.')).toBeNull();
     fail = false;
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
     expect(await within(section).findByText('Winter boots')).toBeInTheDocument();
@@ -134,7 +134,7 @@ describe('proposals nav badge', () => {
   it('shows no badge when the count is zero or cannot be loaded', async () => {
     renderConsole('/admin/proposals', routes({}));
     const nav = await screen.findByRole('navigation', { name: 'Console sections' });
-    await screen.findByText('Nothing is waiting for review.');
+    await screen.findByText('Nothing is waiting for review. Proposals from AI agents, turned-off rules and synonym sets will appear here.');
     expect(within(nav).getByRole('link', { name: 'Proposals' })).toBeInTheDocument();
     expect(nav.querySelector('.admin-nav-count')).toBeNull();
     cleanup();

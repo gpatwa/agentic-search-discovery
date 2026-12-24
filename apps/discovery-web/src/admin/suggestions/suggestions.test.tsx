@@ -76,7 +76,7 @@ describe('suggestions status', () => {
 describe('suggestion block list', () => {
   it('shows the empty state', async () => {
     renderConsole('/admin/suggestions', { 'GET /v1/merchandising/suggestions/status': { body: status() }, ...blocksRoute });
-    expect(await screen.findByText('No blocked terms.')).toBeInTheDocument();
+    expect(await screen.findByText('No blocked terms. Add a word or phrase above to keep it out of completions.')).toBeInTheDocument();
   });
 
   it('adds a term with the right body and clears the input', async () => {
@@ -86,7 +86,7 @@ describe('suggestion block list', () => {
       'GET /v1/merchandising/suggestion-blocks': () => ({ body: { blocks } }),
       'POST /v1/merchandising/suggestion-blocks': () => { blocks = [block]; return { status: 201, body: block }; },
     });
-    await screen.findByText('No blocked terms.');
+    await screen.findByText('No blocked terms. Add a word or phrase above to keep it out of completions.');
     fireEvent.change(screen.getByLabelText('Word or phrase to block'), { target: { value: ' badword ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Block' }));
     expect(await screen.findByText('badword')).toBeInTheDocument();

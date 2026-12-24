@@ -34,7 +34,7 @@ export function AdminLayout({ toasts, onToastClosed }: Props) {
     <div className="admin-shell">
       <a className="admin-skip" href="#admin-main">Skip to content</a>
       <header className="admin-topbar">
-        <div className="brand"><Compass size={22} aria-hidden="true" /><span>DISCOVERY / ADMIN</span></div>
+        <div className="brand"><Compass size={22} aria-hidden="true" /><span>AGENTIC SEARCH DISCOVERY / ADMIN</span></div>
         <div className="admin-account">
           {account.data && <span>{account.data.name} · {account.data.plan === 'free' ? 'Free plan' : 'Usage plan'}</span>}
           <span className="admin-key-hint">Key …{keyHint}</span>

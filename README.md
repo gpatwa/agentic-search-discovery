@@ -1,4 +1,4 @@
-# agentic-search-discovery
+# Agentic Search Discovery
 
 Hybrid (lexical and vector) search and personalised discovery over OpenSearch. Model use is optional and off by default, and a safety boundary sits between the search path and any language model.
 
