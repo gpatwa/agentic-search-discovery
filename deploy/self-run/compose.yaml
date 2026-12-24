@@ -43,7 +43,10 @@ services:
       DISCOVERY_SIGNUP_OIDC_ISSUER: "http://127.0.0.1:${KEYCLOAK_PORT:-8180}/realms/discovery"
       DISCOVERY_SIGNUP_OIDC_AUDIENCE: discovery-signup
       DISCOVERY_SIGNUP_OIDC_JWKS_URL: http://keycloak:8080/realms/discovery/protocol/openid-connect/certs
-      # Requests per client address with a public key. Behind the web app's proxy every browser counts as one address.
+      # Whose X-Forwarded-For uvicorn believes, for per-address rate limits: the web container's fixed address, and any
+      # DISCOVERY_TRUSTED_PROXIES. Never the whole network: calls to API_PORT arrive from its gateway address.
+      FORWARDED_ALLOW_IPS: "${SELF_RUN_NET_PREFIX:-172.30.28}.10,${DISCOVERY_TRUSTED_PROXIES:-}"
+      # Requests per client address with a public key.
       DISCOVERY_PUBLIC_IP_RATE_LIMIT: "${DISCOVERY_PUBLIC_IP_RATE_LIMIT:-60/minute}"
       DISCOVERY_FREE_MAX_PRODUCTS: "${DISCOVERY_FREE_MAX_PRODUCTS:-0}"
       DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH: "${DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH:-0}"
@@ -76,6 +79,9 @@ services:
         VITE_SIGNUP_QUICKSTART_URL: "${VITE_SIGNUP_QUICKSTART_URL:-}"
     environment:
       DISCOVERY_API_HOST: discovery-api:8110
+    networks:
+      default:
+        ipv4_address: "${SELF_RUN_NET_PREFIX:-172.30.28}.10"
     volumes:
       # The sample storefront's runtime config (its public key), written by `scripts/self_run.sh seed`.
       - ./storefront:/usr/share/nginx/html/storefront:ro
@@ -156,6 +162,15 @@ services:
       keycloak:
         condition: service_healthy
     restart: "no"
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${SELF_RUN_NET_PREFIX:-172.30.28}.0/24"
+          gateway: "${SELF_RUN_NET_PREFIX:-172.30.28}.1"
+          # Other containers get addresses from the upper half, so none can take the web container's.
+          ip_range: "${SELF_RUN_NET_PREFIX:-172.30.28}.128/25"
 
 volumes:
   opensearch_data:

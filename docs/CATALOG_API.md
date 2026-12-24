@@ -894,8 +894,9 @@ await fetch(`${API}/api/discovery/v1/catalog/events`, {
   signals. Revoke and rotate a leaked or abused key.
 - Searches with a public key use the account's monthly quota, so an abuser can burn it. Events from a public key
   also count against the account's events limit, so abuse can crowd out events your server sends.
-- Behind a proxy, run uvicorn with `--proxy-headers` (and `--forwarded-allow-ips`), or every client shares the proxy's
-  IP and its per-IP limit.
+- Behind a proxy, set `FORWARDED_ALLOW_IPS` for the API to that proxy's address, or every client shares the proxy's IP
+  and its per-IP limit. Never set `*`: a client could then pick its own IP. The self-run stack sets it
+  ([SELF_RUN.md](SELF_RUN.md#client-addresses)).
 - With the default `memory://` storage, rate limits count per process.
 
 ## Sign-up protection
@@ -929,8 +930,8 @@ account ID, so all of an account's keys share one count and a new key does not s
 - The default `memory://` storage counts per process. With more than one API process, set
   `DISCOVERY_RATE_LIMIT_STORAGE_URI` to a Redis URL such as `redis://host:6379` (this needs the `redis` package,
   which is not in requirements.txt yet).
-- Behind a proxy or load balancer, run uvicorn with `--proxy-headers` and `--forwarded-allow-ips` set to the proxy, or
-  every client appears to have the proxy's IP.
+- Behind a proxy or load balancer, set `FORWARDED_ALLOW_IPS` for the API to the proxy's address, or every client
+  appears to have the proxy's IP.
 
 ## Plans and usage
 

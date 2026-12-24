@@ -2,7 +2,7 @@
 
 Sign-up is limited per client IP and key creation per account. Counts live in ``storage_uri``: the default
 ``memory://`` counts per process, so set it to a Redis URL when running more than one API process. Behind a proxy,
-run uvicorn with ``--proxy-headers`` and ``--forwarded-allow-ips`` so the client IP is the real one.
+set uvicorn's ``FORWARDED_ALLOW_IPS`` to the proxy's address (never ``*``) so the client IP is the real one.
 
 Requests that use a public (browser) key are also limited per key and per client IP (``check_public``); both counters
 are hit on every request. Only a hash of the key is used as a counter identifier.
