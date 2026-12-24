@@ -16,6 +16,10 @@ behind the alias and swaps it atomically. The rebuild is a background job (``app
 answers 202 with the job, search keeps working, and loads and deletes for that account answer 409 until it ends.
 Loads, deletes and rebuilds for one account are ordered in this process by a lock and across processes by a
 lease in the accounts database (``app.accounts.rebuilds``).
+
+A full sync replaces the whole catalogue: batches fill a second index, and committing it (a job like a rebuild,
+``app.routes.sync_commit``) swaps the alias. Writes made meanwhile still go to the live index and are recorded, so the
+commit can carry them over (``app.accounts.syncs``). Batches take the sync's own lease, not the account's.
 """
 
 from __future__ import annotations
@@ -24,8 +28,8 @@ import json
 import logging
 import threading
 import time
-from collections import defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
@@ -47,18 +51,40 @@ from app.accounts import (
     new_holder,
 )
 from app.accounts.deletion import AccountBusy, delete_account
+from app.accounts.rebuilds import LeasePurpose
 from app.accounts.store import PUBLIC_KEY_PREFIX, product_index_for
+from app.accounts.syncs import (
+    IDLE_EXPIRY_SECONDS,
+    SYNC_LEASE_SECONDS,
+    Change,
+    Sync,
+    SyncOpen,
+    SyncStore,
+    discard_staging,
+    expire_if_idle,
+    settle,
+    sync_lease_key,
+)
 from app.analytics import EngagementCount, EventInput, QueryCount, QueryLog, SearchEvent, normalize_query
 from app.analytics.query_log import EVENT_ACTIONS
 from app.dataplane.writer import BackgroundWriter
 from app.embedding.azure_openai import EmbeddingError
 from app.engine import EngineError, SearchEngine
-from app.engine.types import DEFAULT_VECTOR_PROFILE, AttributeUpdate, EmbeddingSpec, UpdateRefusal, VectorProfile
+from app.engine.errors import IndexMissing
+from app.engine.types import (
+    DEFAULT_VECTOR_PROFILE,
+    AttributeUpdate,
+    DocumentEmbedder,
+    EmbeddingSpec,
+    UpdateRefusal,
+    VectorProfile,
+)
 from app.ingest import ProductRecord
 from app.ingest.models import MAX_ATTRIBUTES, AttributeValue, check_attribute_key, clean_attributes
 from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
 from app.routes.products import ProductSearchRequest, ProductSearchResponse, ProductSearchService
 from app.routes.rebuild_runner import BeforeSwap, Progress, RebuildResult, RebuildRunner
+from app.routes.sync_commit import SyncRefused, commit_sync, reusing_embedder
 from app.security import public_keys, rate_limit
 from app.security.auth import AuthError
 from app.security.signup_identity import SignupIdentityVerifier
@@ -83,6 +109,7 @@ query_log: QueryLog | None = None
 storage: Storage | None = None  # the accounts database; account deletion purges its rows
 rebuilds: RebuildStore | None = None  # rebuild jobs and the account lease; set with the runner
 rebuild_runner: RebuildRunner | None = None
+syncs: SyncStore | None = None  # full catalogue syncs; set on the control plane
 merchandising: MerchandisingStore | None = None
 writer: BackgroundWriter | None = None  # data role only: write-behind for the query log and events
 usage: UsageStore | None = None  # monthly search and event counters; None means no metering and no limits
@@ -252,6 +279,7 @@ class RebuildJobResponse(_Model):
     cancel_requested: bool = Field(
         description="A cancel was asked for and the job will stop at its next safe point."
     )
+    sync_id: str | None = Field(default=None, description="The catalogue sync this job commits, if it is one.")
 
 
 class ReindexResponse(_Model):
@@ -268,7 +296,7 @@ def _job_response(job: RebuildJob) -> RebuildJobResponse:
         job_id=job.job_id, status=job.status, vector_profile=job.vector_profile,  # type: ignore[arg-type]
         documents_total=job.documents_total, documents_done=job.documents_done, reused_vectors=job.reused_vectors,
         error=job.error, created_at=job.created_at, started_at=job.started_at, finished_at=job.finished_at,
-        cancel_requested=job.cancel_requested,
+        cancel_requested=job.cancel_requested, sync_id=job.sync_id,
     )
 
 
@@ -488,7 +516,7 @@ def delete_account_route(
         if busy.job is not None:
             headers["X-Rebuild-Job"] = busy.job.job_id
         raise HTTPException(
-            status_code=409, detail="The account is busy (a rebuild, write or deletion is running); retry.",
+            status_code=409, detail="The account is busy (a rebuild, write, sync batch or deletion is running); retry.",
             headers=headers,
         ) from None
     except EngineError as exc:
@@ -512,6 +540,14 @@ def revoke_key(key_hint: str, account: Account = Depends(require_account)) -> Re
 
 def run_rebuild(job: RebuildJob, progress: Progress, before_swap: BeforeSwap) -> RebuildResult | None:
     """The work of a rebuild job, run by ``RebuildRunner`` with the account lease held. Errors fail the job."""
+    if job.sync_id is not None:
+        return _run_sync_commit(job, progress, before_swap)
+    if syncs is not None:
+        # Submitted just before a sync started: rebuilding would swap the live index under the sync.
+        current = syncs.open_sync(job.account_id)
+        ended = current is None or settle(current, syncs=syncs, rebuilds=rebuilds, engine=_engine())  # type: ignore[arg-type]
+        if not ended:
+            raise SyncRefused("a catalogue sync is open; commit or cancel it first")
     wanted = _spec(job.vector_profile)  # type: ignore[arg-type]
     if wanted is None or _store().get(job.account_id) is None:  # no model, or the account was deleted meanwhile
         return None
@@ -526,10 +562,30 @@ def run_rebuild(job: RebuildJob, progress: Progress, before_swap: BeforeSwap) ->
         _attribute_types.pop(index, None)
 
 
+def _run_sync_commit(job: RebuildJob, progress: Progress, before_swap: BeforeSwap) -> RebuildResult | None:
+    account = _store().get(job.account_id)
+    if syncs is None or account is None:
+        return None
+    index = account.product_index
+    capped = usage is not None and account.plan == "free"
+    try:
+        return commit_sync(
+            job.sync_id, job.account_id, syncs=syncs, rebuilds=rebuilds, engine=_engine(),  # type: ignore[arg-type]
+            embed=None if embedder is None else embedder.embed_documents, usable=_usable,
+            max_products=free_max_products if capped else 0, progress=progress, before_swap=before_swap,
+        )
+    finally:
+        _index_specs.pop(index, None)
+        _attribute_types.pop(index, None)
+
+
 def clean_rebuild(job: RebuildJob) -> None:
     """Delete the account's indexes its searches do not use, for ``RebuildRunner``, with the account lease held."""
     engine = _engine()
     names = engine.unused_indexes(product_index_for(job.account_id), 0.0)
+    current = None if syncs is None else syncs.open_sync(job.account_id)
+    if current is not None:  # an open sync's staging index is in use, though no search reads it yet
+        names = [name for name in names if name != current.index_name]
     for name in names:
         engine.delete_index(name)
     if names:
@@ -581,6 +637,7 @@ def set_vector_profile(
     model is unchanged. Answers 200 with no job when the index already matches, and 409, changing nothing, while a
     rebuild is running."""
     _runner()
+    _refuse_during_sync(account)
     active = rebuilds.active(account.account_id)  # type: ignore[union-attr]
     if active is not None:
         return _rebuild_conflict(active)
@@ -608,6 +665,7 @@ def reindex_catalog(response: Response, account: Account = Depends(require_accou
     if embedder is None:
         raise HTTPException(status_code=409, detail="No embedding model is configured, so there is nothing to build.")
     _runner()
+    _refuse_during_sync(account)
     try:
         exists = _engine().index_exists(account.product_index)
     except EngineError as exc:
@@ -667,39 +725,84 @@ def cancel_rebuild(
 
 
 @contextmanager
-def _write_lease(account_id: str) -> Iterator[None]:
-    """Hold the account's cross-process lease for a load or delete. A rebuild holding it means 409 at once; another
-    process's write is waited for a few seconds first. The caller already holds this process's account lock."""
+def _held_lease(
+    account_id: str, key: str, purpose: LeasePurpose, ttl: float, *, busy: str,
+    refuse_now: Callable[[], None] | None = None,
+) -> Iterator[str]:
+    """Hold the cross-process lease ``key`` of the account, waiting a few seconds for another holder before answering
+    409 with ``busy``; yields the holder token. ``refuse_now`` may raise to answer without waiting."""
     leases = rebuilds
-    if leases is None:
-        yield
-        return
+    assert leases is not None
     holder = new_holder()
     waited = 0.0
-    while not leases.acquire(account_id, holder, "write", WRITE_LEASE_SECONDS):
-        if leases.holder_purpose(account_id) == "rebuild":
-            headers = {"Retry-After": "5"}
-            job = leases.active(account_id)
-            if job is not None:
-                headers["X-Rebuild-Job"] = job.job_id
-            raise HTTPException(
-                status_code=409, detail="A rebuild is in progress for this account; retry after it finishes.",
-                headers=headers,
-            )
+    while not leases.acquire(key, holder, purpose, ttl):
+        if refuse_now is not None:
+            refuse_now()
         if waited >= WRITE_WAIT_SECONDS:
-            raise HTTPException(
-                status_code=409, detail="Another write to this account is in progress; retry.",
-                headers={"Retry-After": "1"},
-            )
+            raise HTTPException(status_code=409, detail=busy, headers={"Retry-After": "1"})
         time.sleep(WRITE_POLL_SECONDS)
         waited += WRITE_POLL_SECONDS
     try:
         # The wait may have spanned a deletion of this account: writing now would recreate its index.
         if _store().get(account_id) is None:
             raise HTTPException(status_code=401, detail="A valid X-API-Key header is required.")
-        yield
+        yield holder
     finally:
-        leases.release(account_id, holder)
+        leases.release(key, holder)
+
+
+@contextmanager
+def _write_lease(account_id: str) -> Iterator[None]:
+    """Hold the account's lease for a load or delete. A rebuild holding it means 409 at once; another process's write
+    is waited for. The caller already holds this process's account lock."""
+    leases = rebuilds
+    if leases is None:
+        yield
+        return
+
+    def refuse_rebuild() -> None:
+        if leases.holder_purpose(account_id) != "rebuild":
+            return
+        headers = {"Retry-After": "5"}
+        job = leases.active(account_id)
+        if job is not None:
+            headers["X-Rebuild-Job"] = job.job_id
+        raise HTTPException(
+            status_code=409, detail="A rebuild is in progress for this account; retry after it finishes.",
+            headers=headers,
+        )
+
+    with _held_lease(
+        account_id, account_id, "write", WRITE_LEASE_SECONDS,
+        busy="Another write to this account is in progress; retry.", refuse_now=refuse_rebuild,
+    ):
+        yield
+
+
+@contextmanager
+def _sync_lease(account_id: str) -> Iterator[str]:
+    """Hold the sync's own lease, so no two requests change a staging index at once and writes are not held up."""
+    with _held_lease(
+        account_id, sync_lease_key(account_id), "sync", SYNC_LEASE_SECONDS,
+        busy="Another batch of this sync is in progress; retry.",
+    ) as holder:
+        yield holder
+
+
+def _record_writes(account_id: str, changes: Sequence[Change]) -> None:
+    """Note a successful direct write for an open sync, under the account lease and before answering. A failure is a
+    503, so the caller sends the write again (writes are idempotent); otherwise the commit would undo it."""
+    if syncs is None or not changes:
+        return
+    try:
+        current = syncs.open_sync(account_id)
+        if current is not None:
+            syncs.record(account_id, current.sync_id, changes)
+    except Exception as exc:  # noqa: BLE001 - whatever the database raised, the caller must retry
+        logger.warning("a write was not recorded for the open sync: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503, detail="The write was applied but not recorded for the open sync; send it again."
+        ) from None
 
 
 @router.put("/v1/catalog/products", response_model=LoadResponse)
@@ -728,6 +831,8 @@ def load_catalog_products(
             raise _unavailable(exc) from None
         finally:
             _attribute_types.pop(account.product_index, None)  # the load may have added attribute keys
+        taken = Counter(product.product_id for product in batch.products) - Counter(evidence.failed)
+        _record_writes(account.account_id, [Change(product_id, "full") for product_id in taken])
     return LoadResponse(
         received=evidence.received, accepted=evidence.accepted, failed=evidence.failed, vectors=vectors
     )
@@ -762,6 +867,11 @@ def update_catalog_products(
             raise _unavailable(exc) from None
         finally:
             _attribute_types.pop(account.product_index, None)  # the update may have added attribute keys
+        unchanged = {*evidence.not_found, *(product_id for product_id, _ in evidence.failed)}
+        _record_writes(account.account_id, [
+            Change(update.product_id, "keys", tuple(sorted(update.attributes)))
+            for update in batch.updates if update.product_id not in unchanged
+        ])
     return UpdateResponse(
         received=len(ids), accepted=evidence.accepted, not_found=evidence.not_found,
         failed=tuple(RefusedUpdate(product_id=product_id, reason=reason) for product_id, reason in evidence.failed),
@@ -783,6 +893,8 @@ def delete_catalog_products(
                 missing = ids
         except EngineError as exc:
             raise _unavailable(exc) from None
+        # Every requested ID, found or not: a sync may hold one the live index does not.
+        _record_writes(account.account_id, [Change(product_id, "full") for product_id in ids])
     return DeleteResponse(received=len(ids), deleted=len(ids) - len(missing), not_found=missing)
 
 
@@ -796,9 +908,336 @@ def delete_catalog_product(product_id: str, account: Account = Depends(require_a
             )
         except EngineError as exc:
             raise _unavailable(exc) from None
+        _record_writes(account.account_id, [Change(product_id, "full")])
     if not found:
         raise HTTPException(status_code=404, detail="No product with that ID.")
     return Response(status_code=204)
+
+
+class CommitRequest(_Model):
+    confirm_large_removal: bool = Field(
+        default=False, description="Commit even if more than 20% of the live products would be removed."
+    )
+
+
+class SyncProblemResponse(_Model):
+    code: str
+    detail: str
+    would_remove: int | None
+    live_products: int | None
+
+
+class SyncResultResponse(_Model):
+    products: int = Field(description="Products in the catalogue after the swap.")
+    removed: int = Field(description="Live products the sync did not have.")
+    kept_live: int = Field(description="Products the sync refused that kept their live version.")
+    changes_applied: int = Field(description="Products written to directly during the sync and carried over.")
+    changes_refused: int = Field(description="Carried-over writes the new index refused (another attribute type).")
+
+
+class SyncResponse(_Model):
+    sync_id: str
+    status: Literal["open", "committing", "succeeded", "cancelled", "expired"]
+    products: int | None = Field(description="Products received while open; the final count once succeeded.")
+    created_at: datetime
+    last_activity_at: datetime
+    finished_at: datetime | None
+    job: RebuildJobResponse | None = Field(description="The job of the latest commit, if any.")
+    problem: SyncProblemResponse | None = Field(description="Why the latest commit attempt stopped.")
+    result: SyncResultResponse | None
+
+
+class SyncListResponse(_Model):
+    syncs: tuple[SyncResponse, ...]
+
+
+def _syncs() -> SyncStore:
+    _runner()
+    if syncs is None:
+        raise HTTPException(status_code=503, detail="Catalogue syncs are not configured.")
+    return syncs
+
+
+def _committing(sync: Sync, job: RebuildJob | None) -> bool:
+    return sync.status == "open" and job is not None and job.active
+
+
+def _current(account_id: str, sync_id: str) -> tuple[Sync, RebuildJob | None]:
+    """The sync and its latest commit job. A dead process's job is ended first, and a sync whose commit had swapped
+    before its process died is recorded as succeeded. 404 for an ID that is not the account's."""
+    store, runner = _syncs(), _runner()
+    assert rebuilds is not None
+    sync = store.get(account_id, sync_id)
+    if sync is None:
+        raise HTTPException(status_code=404, detail="No sync with that ID.")
+    rebuilds.fail_stale(runner.stale_after, account_id)
+    job = rebuilds.latest_for_sync(account_id, sync_id)
+    if sync.status == "open" and not _committing(sync, job):
+        try:
+            if settle(sync, syncs=store, rebuilds=rebuilds, engine=_engine()):
+                job = rebuilds.latest_for_sync(account_id, sync_id)
+        except EngineError as exc:
+            raise _unavailable(exc) from None
+    # Read the sync again, after the job: a commit that has just ended recorded the sync first.
+    return store.get(account_id, sync_id) or sync, job
+
+
+def _sync_view(sync: Sync, job: RebuildJob | None) -> SyncResponse:
+    status = "committing" if _committing(sync, job) else sync.status
+    products = None
+    if status == "succeeded" and sync.result is not None:
+        products = sync.result.products
+    elif status == "open":
+        try:
+            engine = _engine()
+            products = engine.count(sync.index_name) if engine.index_exists(sync.index_name) else 0
+        except EngineError as exc:
+            raise _unavailable(exc) from None
+    problem = sync.problem
+    result = sync.result if status == "succeeded" else None
+    return SyncResponse(
+        sync_id=sync.sync_id, status=status, products=products, created_at=sync.created_at,
+        last_activity_at=sync.last_activity_at, finished_at=sync.finished_at,
+        job=None if job is None else _job_response(job),
+        problem=None if problem is None else SyncProblemResponse(**vars(problem)),
+        result=None if result is None else SyncResultResponse(**vars(result)),
+    )
+
+
+def _require_open(account_id: str, sync_id: str) -> Sync:
+    """The sync, if it can take batches or be committed or cancelled now; else 409."""
+    sync, job = _current(account_id, sync_id)
+    if _committing(sync, job):
+        assert job is not None
+        raise HTTPException(
+            status_code=409,
+            detail=f"The sync is being committed. To stop it, cancel the job: "
+            f"POST /v1/catalog/rebuilds/{job.job_id}/cancel.",
+        )
+    if sync.status != "open":
+        raise HTTPException(status_code=409, detail=f"The sync is {sync.status}.")
+    return sync
+
+
+def _refuse_during_sync(account: Account) -> None:
+    """A rebuild would swap the live index under an open sync: 409, changing nothing."""
+    current = None if syncs is None else syncs.open_sync(account.account_id)
+    if current is None:
+        return
+    sync, _ = _current(account.account_id, current.sync_id)
+    if sync.status == "open":
+        raise HTTPException(
+            status_code=409,
+            detail=f"A catalogue sync is open ({sync.sync_id}); commit or cancel it before rebuilding the index.",
+        )
+
+
+def _sync_open_conflict(sync: Sync) -> JSONResponse:
+    assert rebuilds is not None
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": "A sync is already open for this account.",
+            "sync": _sync_view(sync, rebuilds.latest_for_sync(sync.account_id, sync.sync_id)).model_dump(mode="json"),
+        },
+    )
+
+
+def _new_sync(account: Account) -> Sync | JSONResponse:
+    """Create the staging index and its sync, with the account lease held."""
+    store, engine = _syncs(), _engine()
+    name = engine.create_staging_index(account.product_index, _spec(account.vector_profile))
+    try:
+        return store.create(account.account_id, name)
+    except SyncOpen as open_:  # another process started one meanwhile
+        engine.delete_index(name)
+        return _sync_open_conflict(open_.sync)
+    except LookupError:  # deleted since this request authenticated
+        engine.delete_index(name)
+        raise HTTPException(status_code=401, detail="A valid X-API-Key header is required.") from None
+
+
+@router.post(
+    "/v1/catalog/syncs", response_model=SyncResponse, status_code=201,
+    responses={409: {"description": "A sync is already open, or a rebuild is in progress."}},
+)
+def start_sync(account: Account = Depends(require_account)) -> SyncResponse | JSONResponse:
+    """Start a full catalogue sync: an empty second index that batches fill. One per account; an open one idle for 24
+    hours is expired and replaced."""
+    store, runner = _syncs(), _runner()
+    assert rebuilds is not None
+    account_id = account.account_id
+    with _account_locks[account_id]:
+        rebuilds.fail_stale(runner.stale_after, account_id)
+        current = store.open_sync(account_id)
+        if current is not None:
+            current, job = _current(account_id, current.sync_id)
+            if current.status == "open" and (_committing(current, job) or current.idle_seconds <= IDLE_EXPIRY_SECONDS):
+                return _sync_open_conflict(current)
+        active = rebuilds.active(account_id)
+        if active is not None and active.sync_id is None:
+            return _rebuild_conflict(active)
+        with _write_lease(account_id):
+            try:
+                expire_if_idle(account_id, syncs=store, rebuilds=rebuilds, engine=_engine())
+                current = store.open_sync(account_id)
+                if current is not None:  # a batch or commit arrived, so it is not idle after all
+                    return _sync_open_conflict(current)
+                created = _new_sync(account)
+            except EngineError as exc:
+                raise _unavailable(exc) from None
+    return created if isinstance(created, JSONResponse) else _sync_view(created, None)
+
+
+def _batch_embedder(
+    account: Account, batch: ProductBatch, spec: EmbeddingSpec | None, holder: str
+) -> DocumentEmbedder:
+    """Copies the live vector of a product whose text has not changed; only the rest call the model. Renews the sync
+    lease after the model, which can be slow, and stops before writing if it was lost."""
+    engine = _engine()
+    stored = []
+    try:
+        if engine.index_exists(account.product_index):
+            live = _index_spec(engine, account.product_index)
+            if live is not None and live.same_model(spec):
+                ids = [product.product_id for product in batch.products]
+                stored = list(engine.stored_products(account.product_index, ids).values())
+    except (EngineError, ValueError) as exc:  # a copy is only a saving: embed instead
+        logger.warning("live vectors not read for a sync batch: %s", type(exc).__name__)
+
+    def embed(texts: list[str]):  # type: ignore[no-untyped-def]
+        vectors = embedder.embed_documents(texts)  # type: ignore[union-attr]
+        assert rebuilds is not None
+        if not rebuilds.renew(sync_lease_key(account.account_id), holder, SYNC_LEASE_SECONDS):
+            raise HTTPException(status_code=409, detail="The batch took too long; send it again.")
+        return vectors
+
+    return reusing_embedder(embed, stored)
+
+
+def _load_staging(account: Account, sync: Sync, batch: ProductBatch, holder: str) -> LoadResponse | JSONResponse:
+    store, engine, staging = _syncs(), _engine(), sync.index_name
+    missing = HTTPException(status_code=409, detail="The sync's index is gone; cancel this sync and start again.")
+    try:
+        if not engine.index_exists(staging):
+            raise missing
+        refused = _product_quota(account, engine, True, batch, index=staging)
+        if refused is not None:
+            return refused
+        spec = engine.index_embedding(staging)
+        vectors = _usable(spec)
+        evidence = engine.load_products(
+            staging, batch.products,
+            embed=_batch_embedder(account, batch, spec, holder) if vectors else None, create=False,
+        )
+    except IndexMissing:
+        raise missing from None
+    except (EngineError, EmbeddingError) as exc:
+        raise _unavailable(exc) from None
+    taken = Counter(product.product_id for product in batch.products) - Counter(evidence.failed)
+    store.record(
+        account.account_id, sync.sync_id,
+        [Change(product_id, "keep") for product_id in set(evidence.failed) - set(taken)],
+    )
+    store.accepted(sync.sync_id, list(taken))
+    store.touch(sync.sync_id)
+    return LoadResponse(
+        received=evidence.received, accepted=evidence.accepted, failed=evidence.failed, vectors=vectors
+    )
+
+
+@router.put("/v1/catalog/syncs/{sync_id}/products", response_model=LoadResponse)
+def load_sync_products(
+    sync_id: str, batch: ProductBatch, account: Account = Depends(require_account)
+) -> LoadResponse | JSONResponse:
+    """Add up to 1000 products to the sync. Shoppers do not see them until the sync is committed."""
+    _require_open(account.account_id, sync_id)
+    with _sync_lease(account.account_id) as holder:
+        sync = _require_open(account.account_id, sync_id)
+        _syncs().touch(sync_id)
+        return _load_staging(account, sync, batch, holder)
+
+
+@router.post(
+    "/v1/catalog/syncs/{sync_id}/commit", response_model=SyncResponse, status_code=202,
+    responses={409: {"description": "The sync is not open or holds no products, or a rebuild is in progress."}},
+)
+def commit_catalog_sync(
+    sync_id: str, body: CommitRequest | None = Body(default=None), account: Account = Depends(require_account)
+) -> SyncResponse | JSONResponse:
+    """Start the background job that swaps the sync in. Poll the sync until it has succeeded, or is open again with a
+    ``problem`` or a failed job."""
+    store, runner = _syncs(), _runner()
+    account_id = account.account_id
+    _require_open(account_id, sync_id)
+    job: RebuildJob | None = None
+    try:
+        with _sync_lease(account_id):
+            sync = _require_open(account_id, sync_id)
+            try:
+                engine = _engine()
+                held = engine.count(sync.index_name) if engine.index_exists(sync.index_name) else 0
+            except EngineError as exc:
+                raise _unavailable(exc) from None
+            if not held:
+                raise HTTPException(status_code=409, detail="the sync holds no products")
+            store.start_commit(sync_id, body is not None and body.confirm_large_removal)
+            try:
+                job = runner.queue(account_id, account.vector_profile, sync_id=sync_id)
+            except RebuildActive as active:
+                return _rebuild_conflict(active.job)
+            except LookupError:  # deleted since this request authenticated
+                raise HTTPException(status_code=401, detail="A valid X-API-Key header is required.") from None
+            view = _sync_view(store.get(account_id, sync_id) or sync, job)
+    finally:
+        if job is not None:
+            runner.start(job)  # only now: the job takes the sync lease
+    return view
+
+
+@router.post(
+    "/v1/catalog/syncs/{sync_id}/cancel", response_model=SyncResponse,
+    responses={409: {"description": "The sync is being committed, or has succeeded or expired."}},
+)
+def cancel_sync(sync_id: str, account: Account = Depends(require_account)) -> SyncResponse:
+    """Drop the sync and its index; the live catalogue is not touched. Cancelling a cancelled sync changes nothing."""
+    account_id = account.account_id
+    sync, job = _current(account_id, sync_id)
+    if sync.status != "cancelled":
+        _require_open(account_id, sync_id)
+        with _sync_lease(account_id):
+            sync, job = _current(account_id, sync_id)
+            if sync.status != "cancelled":
+                sync = _require_open(account_id, sync_id)
+                try:
+                    discard_staging(sync, _engine())
+                except EngineError as exc:
+                    raise _unavailable(exc) from None
+                _syncs().finish(sync_id, "cancelled")
+                sync, job = _current(account_id, sync_id)
+    return _sync_view(sync, job)
+
+
+@router.get("/v1/catalog/syncs", response_model=SyncListResponse)
+def list_syncs(
+    limit: int = Query(default=10, ge=1, le=50), account: Account = Depends(require_account)
+) -> SyncListResponse:
+    """The account's syncs, latest first (the last 50 are kept)."""
+    store = _syncs()
+    assert rebuilds is not None
+    account_id = account.account_id
+    current = store.open_sync(account_id)
+    if current is not None:
+        _current(account_id, current.sync_id)  # ends a dead commit first
+    return SyncListResponse(syncs=tuple(
+        _sync_view(sync, rebuilds.latest_for_sync(account_id, sync.sync_id))
+        for sync in store.list(account_id, limit)
+    ))
+
+
+@router.get("/v1/catalog/syncs/{sync_id}", response_model=SyncResponse)
+def get_sync(sync_id: str, account: Account = Depends(require_account)) -> SyncResponse:
+    return _sync_view(*_current(account.account_id, sync_id))
 
 
 def _search_quota(account: Account) -> JSONResponse | None:
@@ -889,15 +1328,16 @@ def _new_product_count(engine: SearchEngine, index: str, product_ids: Sequence[s
 
 
 def _product_quota(
-    account: Account, engine: SearchEngine, exists: bool, batch: ProductBatch
+    account: Account, engine: SearchEngine, exists: bool, batch: ProductBatch, index: str | None = None
 ) -> JSONResponse | None:
     """A refusal when loading ``batch`` would take a free account past its product cap, else None. Re-sending a
     product the index already holds is an update and does not count. Nothing has been written when this runs."""
     if usage is None or account.plan != "free" or free_max_products <= 0:
         return None
+    index = index or account.product_index  # a sync counts its staging index
     incoming = [product.product_id for product in batch.products]
-    held = engine.count(account.product_index) if exists else 0
-    added = _new_product_count(engine, account.product_index, incoming) if exists else len(set(incoming))
+    held = engine.count(index) if exists else 0
+    added = _new_product_count(engine, index, incoming) if exists else len(set(incoming))
     if held + added <= free_max_products:
         return None
     return JSONResponse(

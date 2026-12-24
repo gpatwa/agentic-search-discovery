@@ -39,7 +39,7 @@ BeforeSwap = Callable[[], None]
 
 class RebuildResult(Protocol):
     documents: int
-    reused_vectors: bool
+    reused_vectors: bool | None  # None: not a plain copy (a catalogue sync commit)
 
 
 class RebuildInterrupted(RuntimeError):
@@ -93,14 +93,21 @@ class RebuildRunner:
         belongs to a dead process."""
         return 3 * self._lease
 
-    def submit(self, account_id: str, vector_profile: str) -> RebuildJob:
-        """Queue a rebuild. Raises ``RebuildActive`` (with the running job) if the account already has one."""
+    def submit(self, account_id: str, vector_profile: str, *, sync_id: str | None = None) -> RebuildJob:
+        """Queue a rebuild and run it. Raises ``RebuildActive`` (with the running job) if the account has one."""
+        job = self.queue(account_id, vector_profile, sync_id=sync_id)
+        self.start(job)
+        return job
+
+    def queue(self, account_id: str, vector_profile: str, *, sync_id: str | None = None) -> RebuildJob:
+        """Record the job without running it yet, so the caller can let go of what the job will need. ``start`` it."""
         self._store.fail_stale(self.stale_after, account_id)
-        job = self._store.create(account_id, vector_profile, self.owner_id)
+        return self._store.create(account_id, vector_profile, self.owner_id, sync_id=sync_id)
+
+    def start(self, job: RebuildJob) -> None:
         future = self._executor.submit(self._work, job)
         with self._futures_lock:
             self._futures = [f for f in self._futures if not f.done()] + [future]
-        return job
 
     def cancel(self, account_id: str, job_id: str) -> RebuildJob | None:
         """Ask for the job to be cancelled and return it as it is afterwards; None if the account has no such job. A

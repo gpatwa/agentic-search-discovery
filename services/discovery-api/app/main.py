@@ -85,7 +85,7 @@ def build_scheduler(settings, storage: Storage | None) -> JobScheduler | None:  
         jobs.append(orphan_sweep_job(
             accounts=catalog.store, rebuilds=catalog.rebuilds, engine=OpenSearchEngine.from_settings(settings),
             interval_seconds=settings.orphan_sweep_seconds, min_age_seconds=settings.orphan_min_age_seconds,
-            stale_after_seconds=3 * settings.rebuild_lease_seconds,
+            stale_after_seconds=3 * settings.rebuild_lease_seconds, syncs=catalog.syncs,
         ))
     if not jobs:
         return None
@@ -189,8 +189,10 @@ def create_app() -> FastAPI:
         # The data plane never runs rebuilds; it only reads when one finished (catalog._fresh).
         catalog.rebuilds = storage.rebuilds()
         catalog.rebuild_runner = None
+        catalog.syncs = None
     elif storage:
         catalog.rebuilds = storage.rebuilds()
+        catalog.syncs = storage.syncs()
         # The runner registers this process as an owner first, so the sweep sees it as alive.
         catalog.rebuild_runner = RebuildRunner(
             catalog.rebuilds, catalog.run_rebuild, catalog.clean_rebuild, lease_seconds=settings.rebuild_lease_seconds,
@@ -202,6 +204,7 @@ def create_app() -> FastAPI:
     else:
         catalog.rebuilds = None
         catalog.rebuild_runner = None
+        catalog.syncs = None
     catalog.usage = storage.usage() if storage else None
     catalog.free_max_products = settings.free_max_products
     catalog.free_max_searches_per_month = settings.free_max_searches_per_month

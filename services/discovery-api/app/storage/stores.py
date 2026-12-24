@@ -12,6 +12,7 @@ from typing import Protocol
 from app.accounts.deletion import guard_account_tables, purge_rows
 from app.accounts.rebuilds import RebuildStore, SqliteRebuildStore, SqlRebuildStore
 from app.accounts.store import AccountStore, SqlAccountStore, SqliteAccountStore
+from app.accounts.syncs import SqliteSyncStore, SqlSyncStore, SyncStore
 from app.accounts.usage import SqliteUsageStore, SqlUsageStore, UsageStore, utc_now
 from app.analytics.query_log import DEFAULT_RETENTION_DAYS, QueryLog, SqliteQueryLog, SqlQueryLog
 from app.config import DiscoverySettings
@@ -26,6 +27,10 @@ class Storage(Protocol):
 
     def rebuilds(self, *, clock: Callable[[], float] | None = None) -> RebuildStore:
         """``clock`` is for tests; by default the database's own clock, which every host shares."""
+        ...
+
+    def syncs(self, *, clock: Callable[[], float] | None = None) -> SyncStore:
+        """Full catalogue syncs. ``clock`` is for tests, as for ``rebuilds``."""
         ...
 
     def usage(self, *, clock: Callable[[], datetime] = utc_now) -> UsageStore: ...
@@ -63,6 +68,9 @@ class SqliteStorage:
 
     def rebuilds(self, *, clock: Callable[[], float] | None = None) -> SqliteRebuildStore:
         return self._track(SqliteRebuildStore(self._path, clock=clock or time.time))
+
+    def syncs(self, *, clock: Callable[[], float] | None = None) -> SqliteSyncStore:
+        return self._track(SqliteSyncStore(self._path, clock=clock or time.time))
 
     def usage(self, *, clock: Callable[[], datetime] = utc_now) -> SqliteUsageStore:
         return self._track(SqliteUsageStore(self._path, clock))
@@ -113,6 +121,9 @@ class PostgresStorage:
 
     def rebuilds(self, *, clock: Callable[[], float] | None = None) -> SqlRebuildStore:
         return SqlRebuildStore(self.db, clock=clock)
+
+    def syncs(self, *, clock: Callable[[], float] | None = None) -> SqlSyncStore:
+        return SqlSyncStore(self.db, clock=clock)
 
     def usage(self, *, clock: Callable[[], datetime] = utc_now) -> SqlUsageStore:
         return SqlUsageStore(self.db, clock)

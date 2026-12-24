@@ -14,3 +14,7 @@ class EngineUnavailable(EngineError):
 class BucketLimitExceeded(EngineError):
     """A fixed-width bucket request would return more buckets than ``app.engine.types.MAX_BUCKETS``; the caller's
     request is wrong, not the engine, so callers report it as a bad request."""
+
+
+class IndexMissing(EngineError):
+    """A write that must not create an index found none."""

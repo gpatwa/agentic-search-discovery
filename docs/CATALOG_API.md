@@ -88,8 +88,13 @@ and reports only the rejections it can decide at once. Bounds, readiness and the
 | `PATCH /v1/catalog/products` `{"updates": [...]}` | Changes some attributes of up to 1000 existing products (see Changing some attributes) |
 | `POST /v1/catalog/products/delete` `{"product_ids": [...]}` | Removes up to 1000 products; answers `deleted` and `not_found` |
 | `DELETE /v1/catalog/products/{product_id}` | Removes one product |
-| `PUT /v1/account/vector-profile` `{"vector_profile"}` | Changes the profile and starts a background rebuild to match: 202 with the job (below). 200 with `"job": null` when the index already matches or there is no index or model. 409, changing nothing, while a rebuild is active |
-| `POST /v1/catalog/reindex` | Starts a background rebuild for the account's profile and the configured model: 202 with the job, 200 with `"job": null` when there is no index, 409 without a model or while a rebuild is active |
+| `POST /v1/catalog/syncs` | Starts a full catalogue sync: 201 with the sync; 409 with the open sync, or with the job of an active rebuild (see Full catalogue sync) |
+| `PUT /v1/catalog/syncs/{sync_id}/products` `{"products": [...]}` | Adds up to 1000 products to the sync; same body and answer as `PUT /v1/catalog/products` |
+| `POST /v1/catalog/syncs/{sync_id}/commit` `{"confirm_large_removal"?}` | Starts the job that replaces the catalogue with the sync: 202 with the sync and its job |
+| `POST /v1/catalog/syncs/{sync_id}/cancel` | Drops an open sync: 200. 409 while it is committing, or once it has succeeded or expired |
+| `GET /v1/catalog/syncs?limit=10`, `GET /v1/catalog/syncs/{sync_id}` | The account's syncs, latest first (the last 50 are kept), or one; 404 for an ID that is not this account's |
+| `PUT /v1/account/vector-profile` `{"vector_profile"}` | Changes the profile and starts a background rebuild to match: 202 with the job (below). 200 with `"job": null` when the index already matches or there is no index or model. 409, changing nothing, while a rebuild is active or a sync is open |
+| `POST /v1/catalog/reindex` | Starts a background rebuild for the account's profile and the configured model: 202 with the job, 200 with `"job": null` when there is no index, 409 without a model, while a rebuild is active or while a sync is open |
 | `GET /v1/catalog/rebuilds?limit=10` | The account's rebuild jobs, latest first (the last 50 are kept; `limit` 1 to 50) |
 | `GET /v1/catalog/rebuilds/{job_id}` | One job; 404 for an ID that is not this account's |
 | `POST /v1/catalog/rebuilds/{job_id}/cancel` | Cancels a queued or running job (below): 200 when it is `cancelled`, 202 while a running job stops, 409 once it has started the swap or has ended |
@@ -136,7 +141,8 @@ objects and lists of anything but text are rejected with a 422.
 **Typing rule.** The index types each key by the first value it sees: text (and lists of text) as keyword, numbers as
 double, booleans as boolean. A later product whose value for that key has another type (`"price": "12"` and then
 `"price": 12.0`) is rejected by the index for that product only: its `product_id` appears in `failed` in the load
-response, and the rest of the batch is accepted. Changing a key's type needs a rebuild of the index (see the backlog).
+response, and the rest of the batch is accepted. To change a key's type, send the whole catalogue with the new type in a
+full catalogue sync (below): its index starts empty.
 An index created before attributes existed gets the mapping added on the next load; no re-index is needed.
 
 **Changing some attributes.** `PUT` replaces the whole product. For price, stock and other attributes that change often,
@@ -176,6 +182,56 @@ case-insensitive at query time (the index has no normalizer, which an existing i
 `"Sofas"`. `total_matches` counts only products that pass.
 
 **Boosting.** A merchandising boost can use `attributes.<key>` as its `field`; see Merchandising below.
+
+## Full catalogue sync
+
+A sync replaces the whole catalogue. Start one, send every product in batches, then commit. The batches fill a second
+index that no search reads. The commit swaps the account's alias to it in one atomic step, so shoppers search the old
+catalogue until the new one is complete, and products the sync did not have are gone. A sync that fails, is cancelled or
+is abandoned changes nothing. All routes need a secret key.
+
+```bash
+SYNC=$(curl -s -X POST "$API/api/discovery/v1/catalog/syncs" -H "X-API-Key: $KEY" | jq -r .sync_id)
+curl -X PUT "$API/api/discovery/v1/catalog/syncs/$SYNC/products" -H "X-API-Key: $KEY" \
+  -H "Content-Type: application/json" -d @batch-1.json          # {"products": [...]}, then batch-2.json, ...
+curl -X POST "$API/api/discovery/v1/catalog/syncs/$SYNC/commit" -H "X-API-Key: $KEY"      # 202
+curl "$API/api/discovery/v1/catalog/syncs/$SYNC" -H "X-API-Key: $KEY"                     # poll
+```
+
+**States.** `status` is `open`, `committing`, `succeeded`, `cancelled` or `expired`. Poll until it is `succeeded`, or
+`open` again: then `job.status` is `failed` or `cancelled`, `job.error` says why, and `problem` is set if the commit was
+refused. The sync and its products are still there, so fix the cause and commit again. To stop a commit, cancel its job
+(`POST /v1/catalog/rebuilds/{job_id}/cancel`). A commit whose process died is `open` again once its job counts as dead
+(Restarts below).
+
+| Field | Meaning |
+|---|---|
+| `products` | Products received while `open`; the final count once `succeeded`; else null |
+| `job` | The rebuild job of the latest commit, or null |
+| `problem` | `{"code", "detail", "would_remove", "live_products"}` from the latest commit, or null. `code` is `removal_limit` or `quota_exceeded` |
+| `result` | Once `succeeded`: `{"products", "removed", "kept_live", "changes_applied", "changes_refused"}` |
+
+- **Large removals.** A commit that would remove more than 20% of the live products is refused with `removal_limit` and
+  both counts. It counts the IDs, so replacing products with others counts too. If it is intended, commit again with
+  `{"confirm_large_removal": true}`. A sync with no products cannot be committed at all.
+- **Batches.** Send them one after another: a second batch at the same time waits a few seconds, then answers 409 with
+  `Retry-After: 1`. Sending a product again replaces it. A batch does not hold up `PUT`, `PATCH` or delete.
+- **Refused products.** A product the new index refuses (another attribute type than the sync's first) is listed in
+  `failed`. Unless you send it again and it is accepted, its live version is kept at commit, and counted in `kept_live`.
+- **Vectors.** A product whose embedded text (title, brand, colour, bullets, description) matches the live product's
+  keeps the live vector. Only new or changed text is embedded.
+- **Direct writes while a sync is open.** `PUT`, `PATCH` and both delete routes change the live catalogue as usual, and
+  are remembered. At commit they are carried into the new index, so they win over the sync, whichever came first: a
+  product you put or deleted directly is as the live catalogue has it, and a patched attribute has its live value (the
+  rest of the product is the sync's). A patch does not add a product the sync leaves out. A carried write that the new
+  types refuse is counted in `changes_refused`. During the commit itself these routes answer 409, as during a rebuild.
+  If a write cannot be remembered it answers 503: send it again.
+- **One at a time.** An account has one open sync. `POST /v1/catalog/syncs` answers 409 with it, so a caller that lost
+  the answer can carry on. While it is open, reindex and a vector profile change answer 409.
+- **Abandoned syncs.** A sync with no batch or commit for 24 hours expires when the next one is started, or at the next
+  scheduled sweep (below), and its index is deleted. Reading a sync does not keep it alive.
+- **Limits.** The cluster needs disk for two copies of the catalogue while a sync is open. On the free plan the sync may
+  not hold more than the product limit.
 
 ## Facets
 
@@ -342,14 +398,14 @@ copied inside the cluster (an OpenSearch task, polled for progress); otherwise e
 costs money with Azure OpenAI). Search keeps using the old index until the swap; if the rebuild fails, the new index is
 removed and the old one keeps serving. An index from before aliases (a plain index under the account's name) is
 replaced in the same atomic step. `GET /v1/account` reports `index_vector_profile`, `reindex_needed` and
-`rebuild_in_progress`.
+`rebuild_in_progress`. A full catalogue sync uses the same job and swap; while one is open these two routes answer 409.
 
 The request answers 202 with the job:
 
 ```json
 {"vector_profile": "exact", "job": {"job_id": "rb-3f9a1c0b7d2e", "status": "queued", "vector_profile": "exact",
  "documents_total": null, "documents_done": 0, "reused_vectors": null, "error": null, "cancel_requested": false,
- "created_at": "...", "started_at": null, "finished_at": null}}
+ "created_at": "...", "started_at": null, "finished_at": null, "sync_id": null}}
 ```
 
 Poll `GET /v1/catalog/rebuilds/{job_id}`. `status` is `queued`, `running`, `succeeded`, `failed` or `cancelled`. While running,
@@ -370,26 +426,28 @@ keeps working throughout. Once a job has started the swap it cannot be cancelled
 has `succeeded` or `failed`. Cancelling a `cancelled` job again is 200. A process that died with a cancel pending has
 its job ended `cancelled` by the restart sweep below.
 
-**Loads and deletes during a rebuild.** Copying does not carry over writes made to the old index meanwhile, so the
-account is held for the whole job: `PUT /v1/catalog/products`, `PATCH /v1/catalog/products` and both delete routes answer 409
-with `Retry-After: 5` and `X-Rebuild-Job: <job_id>`. Search is not affected. The hold is a lease row in the accounts
-database (`account_leases`), so it works across API processes that share the SQLite file on one host, or across hosts with Postgres. A load or delete
-takes the same lease for its own duration (60 s at most, released when it ends); a rebuild that finds one in flight
-waits up to 30 s for it, and a write that finds another process's write waits up to 5 s, then answers 409 with
-`Retry-After: 1`. A running rebuild renews its lease and the job's heartbeat every third of
-`DISCOVERY_REBUILD_LEASE_SECONDS`; if it ever loses the lease it stops and the job fails. A rebuild that cannot get the
-lease within 30 s fails with `account busy`.
+**Loads and deletes during a rebuild or a sync commit.** Copying does not carry over writes made to the old index
+meanwhile, so the account is held for the whole job: `PUT /v1/catalog/products`, `PATCH /v1/catalog/products` and both
+delete routes answer 409 with `Retry-After: 5` and `X-Rebuild-Job: <job_id>`. Search is not affected. The hold is a
+lease row in the accounts database (`account_leases`), so it works across API processes that share the SQLite file on
+one host, or across hosts with Postgres. A load or delete takes the same lease for its own duration (60 s at most,
+released when it ends); a rebuild that finds one in flight waits up to 30 s for it, and a write that finds another
+process's write waits up to 5 s, then answers 409 with `Retry-After: 1`. A running rebuild renews its lease and the
+job's heartbeat every third of `DISCOVERY_REBUILD_LEASE_SECONDS`; if it ever loses the lease it stops and the job fails.
+A rebuild that cannot get the lease within 30 s fails with `account busy`. Sync batches take a lease of their own (300
+s), so they do not hold writes up.
 
 **Restarts.** Jobs live in the accounts database (`rebuild_jobs`) and run in threads of the API process, so stopping the
-process stops the job. Each API process has a random owner id and refreshes a heartbeat row (`rebuild_owners`) every
-lease period; a queued job records the owner that will run it. A running job counts as dead when it has no heartbeat for
-three lease periods. A queued job counts as dead when its owner has not been seen for three lease periods, or, with no
-owner row at all (a job from before this table, or an owner already cleaned up), when it was created that long ago. A
-queued job's age alone never fails it while its owner is alive. A dead job is failed with error `interrupted`. Every API
-process does this for all accounts when it starts, and for one account before each new rebuild of it, and deletes owner
-rows older than the same period, so a dead job holds the account for three lease periods at most (writes are free again
-once its lease expires, after one). A process that stops cleanly deletes its owner row; jobs it had still queued are not
-handed to another process, and are failed after the same three lease periods.
+process stops the job. A sync commit is such a job (it carries the `sync_id`); after its process dies the sync can also
+stay busy for up to 300 s, until its lease expires. Each API process has a random owner id and refreshes a heartbeat row
+(`rebuild_owners`) every lease period; a queued job records the owner that will run it. A running job counts as dead
+when it has no heartbeat for three lease periods. A queued job counts as dead when its owner has not been seen for three
+lease periods, or, with no owner row at all (a job from before this table, or an owner already cleaned up), when it was
+created that long ago. A queued job's age alone never fails it while its owner is alive. A dead job is failed with error
+`interrupted`. Every API process does this for all accounts when it starts, and for one account before each new rebuild
+of it, and deletes owner rows older than the same period, so a dead job holds the account for three lease periods at
+most (writes are free again once its lease expires, after one). A process that stops cleanly deletes its owner row; jobs
+it had still queued are not handed to another process, and are failed after the same three lease periods.
 
 **Unused indexes.** A failed or cancelled rebuild deletes its new index. If that delete fails, or the process dies
 mid-copy, or deleting the old index after a swap fails, a dated index (`<account index>-<20 digits>`) is left that no
@@ -399,7 +457,9 @@ index, and never once the swap was sent: if the swap's answer fails, the alias i
 it first ends a job a dead process left behind (as at a restart), skips an account with a queued or running rebuild, takes the account's lease (a busy account is tried again an hour
 later), and deletes dated indexes of that account no alias points at that are older than
 `DISCOVERY_ORPHAN_MIN_AGE_SECONDS` (1 hour). Names are matched exactly, never by wildcard, and the index creation time
-comes from the cluster. It logs counts only. Deleting the account also removes them (below).
+comes from the cluster. It logs counts only. Deleting the account also removes them (below). None of this deletes the
+index of an open sync, which has the same kind of name. The sweep expires a sync idle for 24 hours and deletes its index
+at once; with the sweep off, only starting a new sync does that.
 
 **Several processes.** Each API process caches what an account's index holds (model, profile, attribute types). Before
 using the cache it compares the time of the account's last successful rebuild, read from the accounts database, so a
@@ -812,16 +872,18 @@ is 422 and nothing is touched. Success is 200 with `account_id`, `deleted_indexe
 Afterwards every key answers 401 and the sign-in that owned the account can sign up again.
 
 **Removed:** the account's OpenSearch index (the alias target, an old plain index of the same name, and any orphaned
-`<alias>-<20 digits>` index left by a killed rebuild), and every database row with that `account_id`: the account, keys,
-rebuild jobs and lease, merchandising rules, synonyms, rewrites and the search log. The table list is read from the
-database, so tables added later are covered. Indexes are deleted by exact name, never by wildcard.
+`<alias>-<20 digits>` index, from an open sync or left by a killed rebuild), and every database row with that
+`account_id`: the account, keys, rebuild jobs and leases, syncs and their recorded writes, merchandising rules,
+synonyms, rewrites and the search log. The table list is read from the database, so tables added later are covered.
+Indexes are deleted by exact name, never by wildcard.
 
-**Order, and why a retry is safe:** the account lease is taken first (purpose `delete`), then the indexes are deleted,
-then the rows are purged in one transaction. If OpenSearch fails the answer is 503 and no row has changed, so
-the key still works and the same request can be repeated. An index that is already gone is not an error.
+**Order, and why a retry is safe:** the account lease is taken first (purpose `delete`), then the sync lease, then the
+indexes are deleted, then the rows are purged in one transaction. If OpenSearch fails the answer is 503 and no row has
+changed, so the key still works and the same request can be repeated. An index that is already gone is not an error.
 
-**409** (with `Retry-After: 5`) when a rebuild is queued or running (the job is in `X-Rebuild-Job`) or another load, delete or
-deletion holds the account. Loads and deletes that arrive during a deletion also get 409.
+**409** (with `Retry-After: 5`) when a rebuild or sync commit is queued or running (the job is in `X-Rebuild-Job`) or
+another load, delete, sync batch or deletion holds the account. Loads and deletes that arrive during a deletion also get
+409.
 
 **Requests in flight.** A request that authenticated just before the deletion cannot leave data behind: a load or
 delete that waited for the lease re-checks the account and answers 401 rather than recreate the index, and database

@@ -257,7 +257,7 @@ def test_hosts_starting_together_migrate_once(postgres) -> None:
         return storage.applied
 
     results = _together(4, start)
-    assert sorted(results, key=len) == [[], [], [], ["0001_catalogue_stores", "0002_rebuild_owners", "0003_config_versions", "0004_query_suggestions", "0005_job_runs", "0006_merch_settings", "0007_rebuild_cancel"]]
+    assert sorted(results, key=len) == [[], [], [], ["0001_catalogue_stores", "0002_rebuild_owners", "0003_config_versions", "0004_query_suggestions", "0005_job_runs", "0006_merch_settings", "0007_rebuild_cancel", "0008_catalog_syncs"]]
     assert postgres.storage.db.migrate() == []
 
 
