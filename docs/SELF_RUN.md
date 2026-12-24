@@ -56,7 +56,9 @@ sign-up mode built in).
 | `OPENSEARCH_PORT` | `9200` | OpenSearch, bound to `127.0.0.1` with its security plugin off |
 | `OPENSEARCH_HEAP` | `512m` | OpenSearch JVM heap (`-Xms` and `-Xmx`) |
 | `DISCOVERY_SIGNUP_MODE` | `verified` | `verified`: sign-up needs a sign-in through Keycloak. `open`: no identity check, anyone who can reach the API can create an account; for a quick local try only |
-| `DISCOVERY_PUBLIC_IP_RATE_LIMIT` | `60/minute` | Requests per client address with a public (`dpk_`) key. The web app proxies the API, so every browser using the storefront shares one address and this one limit |
+| `DISCOVERY_PUBLIC_IP_RATE_LIMIT` | `60/minute` | Requests per client address with a public (`dpk_`) key (see [Client addresses](#client-addresses)) |
+| `DISCOVERY_TRUSTED_PROXIES` | empty | Your own reverse proxy in front of the web app, if any (see [Client addresses](#client-addresses)) |
+| `SELF_RUN_NET_PREFIX` | `172.30.28` | First three parts of the stack's Docker network, a `/24`. Change it if `up` says the address pool overlaps |
 | `DISCOVERY_FREE_MAX_PRODUCTS` | `0` | Most products a free-plan account may hold; `0` is no limit |
 | `DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH` | `0` | Most searches a free-plan account may run per calendar month (UTC); `0` is no limit |
 | `DISCOVERY_MCP_ENABLED` | `false` | `true` turns on the MCP tools for your own AI agent at `http://127.0.0.1:8110/api/discovery/v1/mcp` (see [CATALOG_API.md](CATALOG_API.md#mcp-tools)). Agents authenticate with the account's secret key |
@@ -173,6 +175,23 @@ Running `seed` again replaces the products by `product_id` and writes a new publ
 working until you revoke them in the console (`/admin`, Keys). In open mode without `SEED_API_KEY`, each run makes a new
 account (sign-up allows 5 per hour). To reset, `scripts/self_run.sh reset` deletes the data and the config file; then
 run `up` and `seed` again. To only turn the storefront off, delete the config file.
+
+## Client addresses
+
+Sign-up and public-key requests are limited per client address. The web app passes on the address it sees, and the API
+believes it only from the web container, which has a fixed address on the stack's network. An `X-Forwarded-For` header
+sent by anyone else is ignored.
+
+On one machine there is one client address, so its browsers share the limits: Docker shows them all as the network's
+gateway (`172.30.28.1`). With your own reverse proxy in front of the web app, shoppers arrive through that same gateway.
+To count each by their own address:
+
+1. Make the proxy set `X-Forwarded-For` to the address it sees.
+2. Set `DISCOVERY_TRUSTED_PROXIES` to the address the web container sees for the proxy: `172.30.28.1` for one on this
+   machine (`scripts/self_run.sh logs discovery-web` shows it at the start of each line). Run `up` again.
+
+Trusting the gateway also trusts every program on this machine that calls `API_PORT`, so do not route the proxy to that
+port. Never set `*`: any client could then choose its own address and avoid the limits.
 
 ## Upgrade
 

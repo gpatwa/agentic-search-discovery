@@ -18,6 +18,9 @@ server {
         # Container Apps routes by Host header, so send the API's own host, not the web app's.
         proxy_set_header Host ${DISCOVERY_API_HOST};
         proxy_set_header X-Forwarded-Proto $scheme;
+        # Adds the address this server saw to the end of the list. The API uses it only when it is told to trust this
+        # server (FORWARDED_ALLOW_IPS), and then reads the list from the end, so a client cannot pass off a made-up one.
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
     location /health {
