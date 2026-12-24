@@ -16,6 +16,7 @@ import { SuggestionsPage } from './suggestions/SuggestionsPage';
 import { AnalyticsPage } from './analytics/AnalyticsPage';
 import { KeysPage } from './keys/KeysPage';
 import { ProposalsPage } from './proposals/ProposalsPage';
+import { ImportPage } from './import/ImportPage';
 
 type Props = { keyStore?: KeyStore; fetchFn?: typeof fetch; baseUrl?: string };
 
@@ -92,6 +93,7 @@ export default function AdminConsole(props: Props) {
         <Route path="synonyms" element={<SynonymsPage />} />
         <Route path="suggestions" element={<SuggestionsPage />} />
         <Route path="analytics" element={<AnalyticsPage />} />
+        <Route path="import" element={<ImportPage />} />
         <Route path="keys" element={<KeysPage />} />
         <Route path="*" element={<Navigate to="/admin/rules" replace />} />
       </Route>

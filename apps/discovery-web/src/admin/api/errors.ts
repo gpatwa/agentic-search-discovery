@@ -6,8 +6,13 @@ export class AdminApiError extends Error {
   readonly status: number;
   /** Seconds to wait before retrying, from ``Retry-After`` on a 429 (or 409/503 when sent). */
   readonly retryAfterSeconds: number | null;
-  constructor(message: string, status: number, retryAfterSeconds: number | null = null) {
+  /** The API's ``code``, such as ``quota_exceeded``, and its ``detail`` when that is plain text. */
+  readonly code: string | null;
+  readonly detail: string | null;
+  constructor(message: string, status: number, retryAfterSeconds: number | null = null, code: string | null = null, detail: string | null = null) {
     super(message);
+    this.code = code;
+    this.detail = detail;
     this.name = 'AdminApiError';
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;

@@ -26,6 +26,8 @@ export type Usage = {
   resets_at: string;
 };
 
+export type LoadResponse = { received: number; accepted: number; failed: string[]; vectors: boolean };
+
 export type KeyKind = 'secret' | 'public';
 export type KeyInfo = { key_hint: string; kind: KeyKind; created_at: string; allowed_origins: string[] };
 /** The answer to creating a key. ``api_key`` is shown once and never stored by the console. */

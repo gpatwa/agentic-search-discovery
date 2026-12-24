@@ -176,6 +176,9 @@ working until you revoke them in the console (`/admin`, Keys). In open mode with
 account (sign-up allows 5 per hour). To reset, `scripts/self_run.sh reset` deletes the data and the config file; then
 run `up` and `seed` again. To only turn the storefront off, delete the config file.
 
+To load your own products for a trial, open the console at `http://127.0.0.1:<WEB_PORT>/admin/import` and choose a CSV
+or JSON file ([CATALOG_API.md](CATALOG_API.md#admin-console)); for regular updates, use the API.
+
 ## Client addresses
 
 Sign-up and public-key requests are limited per client address. The web app passes on the address it sees, and the API

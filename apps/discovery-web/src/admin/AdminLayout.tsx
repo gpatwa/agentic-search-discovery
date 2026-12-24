@@ -1,5 +1,5 @@
 import * as Toast from '@radix-ui/react-toast';
-import { BarChart3, Compass, Inbox, KeyRound, LogOut, Replace, Shuffle, Sparkles } from 'lucide-react';
+import { BarChart3, Compass, Inbox, KeyRound, LogOut, Replace, Shuffle, Sparkles, Upload } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router';
 import { ErrorNotice } from './components';
@@ -13,6 +13,7 @@ const SECTIONS = [
   { to: 'synonyms', label: 'Synonyms and rewrites', icon: Replace },
   { to: 'suggestions', label: 'Query suggestions', icon: Sparkles },
   { to: 'analytics', label: 'Search analytics', icon: BarChart3 },
+  { to: 'import', label: 'Import products', icon: Upload },
   { to: 'keys', label: 'Keys and usage', icon: KeyRound },
 ] as const;
 

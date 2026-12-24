@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
 import { errorMessage } from '../api/errors';
 import type { CreatedKey, KeyInfo, KeyKind, Usage } from '../api/types';
 import { ConfirmDialog, EmptyState, ErrorNotice, formatDateTime, Loading, Modal, PageHeader } from '../components';
@@ -52,6 +53,7 @@ function UsagePanel({ usage }: { usage: Usage }) {
       <div><dt>Events this month</dt><dd>{usage.events.toLocaleString()}</dd></div>
     </dl>
     <p className="admin-help">Counters reset on {formatDateTime(usage.resets_at)}</p>
+    {usage.products === 0 && <p>No products yet. <Link to="/admin/import">Import products</Link> from a CSV or JSON file.</p>}
   </section>;
 }
 
