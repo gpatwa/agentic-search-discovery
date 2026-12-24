@@ -3,7 +3,7 @@
 The first step toward a hosted product search service: a customer signs up, gets an API key, loads its products and
 searches them, tunes results with merchandising and reads search analytics. Code: `app/routes/catalog.py`,
 `app/accounts/` and `app/merchandising/`. Search runs on OpenSearch. The admin console (`/admin` in `apps/discovery-web`)
-covers keys and usage, rules, synonyms, suggestions, proposals and analytics. To try it locally in five minutes, see
+covers keys and usage, product import, rules, synonyms, suggestions, proposals and analytics. To try it locally in five minutes, see
 [QUICKSTART.md](QUICKSTART.md).
 
 ## Turning it on
@@ -1017,11 +1017,26 @@ The web app serves a merchandiser console at `/admin`, next to the sample storef
   and then replaces the set with `PUT /v1/merchandising/synonyms/{id}`. A disabled set is marked "Off".
 - **Search analytics:** the summary, top queries, zero-result queries and low-engagement queries over 7, 30 or 90 days.
   Each query links to "Create a rule" or "Suggest a rewrite" with the query filled in.
+- **Import products** (`/admin/import`): reads a CSV (comma, semicolon or tab) or JSON file (an array,
+  `{"products": [...]}` or one object per line) in the browser, matches its columns to product fields and filter
+  attributes, checks every row against the limits above and sends the rest with `PUT /v1/catalog/products`. For trials
+  and small catalogues: at most 50,000 products and 50 MB; use the API for regular updates. The file itself is not
+  uploaded or stored.
+  - Importing a `product_id` again replaces that product. Products missing from the file are not removed. When an ID
+    repeats within a file, the last row that passes the checks is sent.
+  - `brand` and `color` cannot be used as filters, so the screen offers to add them as the attributes `brand_name` and
+    `colour` too. Attribute types are guessed and can be changed before the first load fixes them (the typing rule above).
+    Text is UTF-8 or UTF-16; anything else is read as Windows-1252, with a note.
+  - Batches go one at a time: 50 products first, then up to 500 when the account does not embed them, each request
+    under 900,000 bytes. A busy answer (409, 429, 502, 503 or 504) or a network error is retried a few times; a batch refused with
+    422 is split to find the bad rows; a `quota_exceeded` refusal stops the import. Cancelling, leaving the screen or
+    signing out stops after the request in flight; products already sent stay loaded. Rejected rows can be downloaded
+    as CSV.
 - **Keys and usage:** the plan's usage and limits; list and revoke keys; create secret keys and public keys with their
   allowed origins. A new key is shown once, with a copy button, and never again. Revoking a key and deleting a rule
   or synonym set ask for confirmation.
-- **Not in the console:** account deletion (use `DELETE /v1/account` above), vector profiles and rebuilds, product
-  loads, and Keycloak sign-in (a later item).
+- **Not in the console:** account deletion (use `DELETE /v1/account` above), vector profiles and rebuilds, removing
+  products, and Keycloak sign-in (a later item).
 
 The console uses only plain CSS files and the native `<dialog>`, so the web app's Content-Security-Policy
 (`style-src 'self'`) stays unchanged. Radix Dialog and Select were not used because they add `<style>` elements at

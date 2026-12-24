@@ -1,6 +1,6 @@
 import { AdminApiError, messageFor, NETWORK_STATUS, parseRetryAfter } from './errors';
 import type {
-  Account, CreatedKey, CreateKeyRequest, EngagementList, KeyInfo, PreviewResponse, ProductSearchRequest, QueryList,
+  Account, CreatedKey, CreateKeyRequest, EngagementList, KeyInfo, LoadResponse, PreviewResponse, ProductSearchRequest, QueryList,
   QueryRewrite, RewriteBody, RewriteStatus, RewriteSuggestionStatus, Rule, RuleBody, SuggestionBlock, SuggestionStatus, Summary, SynonymBody, SynonymSet, Usage,
 } from './types';
 
@@ -22,6 +22,8 @@ export type AdminClient = {
   listKeys(): Promise<KeyInfo[]>;
   createKey(request: CreateKeyRequest): Promise<CreatedKey>;
   revokeKey(keyHint: string): Promise<void>;
+  /** Adds or replaces products by ``product_id``. */
+  loadProducts(products: unknown[]): Promise<LoadResponse>;
   listRules(): Promise<Rule[]>;
   getRule(ruleId: string): Promise<Rule>;
   createRule(body: RuleBody): Promise<Rule>;
@@ -86,10 +88,17 @@ export function createAdminClient(options: AdminClientOptions): AdminClient {
       return (await response.json()) as T;
     }
     let detail: unknown = null;
-    try { detail = ((await response.json()) as { detail?: unknown })?.detail ?? null; } catch { /* not JSON */ }
+    let code: string | null = null;
+    try {
+      const failure = (await response.json()) as { detail?: unknown; code?: unknown } | null;
+      detail = failure?.detail ?? null;
+      code = typeof failure?.code === 'string' ? failure.code : null;
+    } catch { /* not JSON */ }
     const retryAfter = parseRetryAfter(response.headers.get('retry-after'));
     if (response.status === 401) options.onUnauthorized?.();
-    throw new AdminApiError(messageFor(response.status, detail, retryAfter), response.status, retryAfter);
+    throw new AdminApiError(
+      messageFor(response.status, detail, retryAfter), response.status, retryAfter, code, typeof detail === 'string' ? detail : null,
+    );
   }
 
   const get = <T,>(path: string) => request<T>('GET', path);
@@ -101,6 +110,7 @@ export function createAdminClient(options: AdminClientOptions): AdminClient {
     listKeys: async () => (await get<{ keys: KeyInfo[] }>('/v1/account/keys')).keys,
     createKey: (body) => post<CreatedKey>('/v1/account/keys', body),
     revokeKey: (hint) => request<void>('DELETE', `/v1/account/keys/${seg(hint)}`),
+    loadProducts: (products) => request<LoadResponse>('PUT', '/v1/catalog/products', { products }),
     listRules: async () => (await get<{ rules: Rule[] }>('/v1/merchandising/rules')).rules,
     getRule: (id) => get<Rule>(`/v1/merchandising/rules/${seg(id)}`),
     createRule: (body) => post<Rule>('/v1/merchandising/rules', body),

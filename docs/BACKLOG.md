@@ -11,6 +11,8 @@ remove it when the pull request that delivers it merges.
     build a sign-up page or flow that obtains the token and calls `POST /v1/accounts`.
   - Edge rate limiting or a WAF in front of the API (Azure API Management or a Front Door rule).
   - Per-key search rate limits.
+- **Server-side catalogue sync (full replace, removals, partial updates, scheduled sources), next:** loads only add or
+  replace whole products, and the console's import screen is for trials and small catalogues. To be planned separately.
 - **Background rebuilds, what remains:** a queued job is not handed to another process when its process stops (it is
   failed after three lease periods).
 - **Measure `compact` memory:** the k-NN native memory statistic read 0 on OpenSearch 3.10.1, so the memory saving of
