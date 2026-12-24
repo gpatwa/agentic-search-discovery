@@ -23,6 +23,7 @@ Run: ``python -m app.opensearch.products load --subset DIR [--index NAME]`` with
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import sys
@@ -47,6 +48,7 @@ from app.engine.types import (  # noqa: F401
     PRODUCT_INDEX_PREFIX,
     PRODUCT_MAPPING_VERSION,
     VECTOR_PROFILES,
+    AttributeUpdate,
     BucketSpec,
     DocumentEmbedder,
     EmbeddingSpec,
@@ -60,6 +62,8 @@ from app.engine.types import (  # noqa: F401
     Rerank,
     SuggestedProduct,
     SuggestPage,
+    UpdateEvidence,
+    UpdateRefusal,
     VectorProfile,
     facet_kinds,
     interval_bucket_count,
@@ -455,6 +459,79 @@ def load_products(
     flush()
     client.refresh(index)
     return LoadEvidence(received=received, accepted=accepted, failed=tuple(failed))
+
+
+# Runs inside the cluster, one product at a time, so two updates to the same product cannot lose each other's changes.
+# The values are parameters, never part of the source: the cluster compiles the script once.
+_ATTRIBUTE_LIMIT = "attribute_limit_exceeded"
+_UPDATE_SCRIPT = f"""
+if (ctx._source.attributes == null) {{ ctx._source.attributes = [:]; }}
+def attributes = ctx._source.attributes;
+boolean changed = false;
+for (key in params.remove) {{
+  if (attributes.containsKey(key)) {{ attributes.remove(key); changed = true; }}
+}}
+for (entry in params.set.entrySet()) {{
+  if (!entry.getValue().equals(attributes.get(entry.getKey()))) {{
+    attributes[entry.getKey()] = entry.getValue();
+    changed = true;
+  }}
+}}
+if (!changed) {{ ctx.op = 'none'; return; }}
+if (attributes.size() > params.max) {{ throw new IllegalArgumentException('{_ATTRIBUTE_LIMIT}'); }}
+if (attributes.isEmpty()) {{ ctx._source.remove('attributes'); }}
+"""
+
+
+def _refusal(result: Mapping[str, Any]) -> UpdateRefusal:
+    status = int(result.get("status", 500))
+    if status == 400:
+        return "too_many_attributes" if _ATTRIBUTE_LIMIT in json.dumps(result.get("error")) else "type_conflict"
+    return "busy"  # another write to the product kept winning (409), or the cluster is overloaded
+
+
+def update_attributes(
+    client: OpenSearchClient, index: str, updates: Sequence[AttributeUpdate], *, max_attributes: int
+) -> UpdateEvidence:
+    """Set and remove attributes on products the index holds. The rest of the document stays, its vector included:
+    attributes are not part of the embedded text (``product_document_text``), so no embedding is needed."""
+    accepted = 0
+    not_found: list[str] = []
+    failed: list[tuple[str, UpdateRefusal]] = []
+    for start in range(0, len(updates), BATCH_SIZE):
+        batch = updates[start : start + BATCH_SIZE]
+        lines: list[Mapping[str, Any]] = []
+        for update in batch:
+            lines.append({"update": {"_index": index, "_id": update.product_id, "retry_on_conflict": 3}})
+            params = {"set": dict(update.set), "remove": list(update.remove), "max": max_attributes}
+            lines.append({"script": {"lang": "painless", "source": _UPDATE_SCRIPT, "params": params}})
+        for update, result in zip(batch, client.bulk_actions(lines, len(batch)), strict=True):
+            status = int(result.get("status", 500))
+            if status == 200:
+                accepted += 1
+            elif status == 404:
+                not_found.append(update.product_id)
+            else:
+                failed.append((update.product_id, _refusal(result)))
+    client.refresh(index)
+    return UpdateEvidence(accepted=accepted, not_found=tuple(not_found), failed=tuple(failed))
+
+
+def delete_products(client: OpenSearchClient, index: str, product_ids: Sequence[str]) -> list[str]:
+    """Delete products by ID; returns the IDs the index did not hold. Deleting again is harmless."""
+    lines = [{"delete": {"_index": index, "_id": product_id}} for product_id in product_ids]
+    missing: list[str] = []
+    refused = 0
+    for product_id, result in zip(product_ids, client.bulk_actions(lines, len(lines)), strict=True):
+        status = int(result.get("status", 500))
+        if status == 404:
+            missing.append(product_id)
+        elif status != 200:
+            refused += 1
+    client.refresh(index)
+    if refused:
+        raise OpenSearchUnavailable(f"{refused} deletes were refused")
+    return missing
 
 
 def reconcile(client: OpenSearchClient, expected: int, index: str = DEFAULT_PRODUCT_INDEX) -> Reconciliation:

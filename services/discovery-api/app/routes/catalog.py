@@ -25,10 +25,10 @@ import logging
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -53,8 +53,9 @@ from app.analytics.query_log import EVENT_ACTIONS
 from app.dataplane.writer import BackgroundWriter
 from app.embedding.azure_openai import EmbeddingError
 from app.engine import EngineError, SearchEngine
-from app.engine.types import DEFAULT_VECTOR_PROFILE, EmbeddingSpec, VectorProfile
+from app.engine.types import DEFAULT_VECTOR_PROFILE, AttributeUpdate, EmbeddingSpec, UpdateRefusal, VectorProfile
 from app.ingest import ProductRecord
+from app.ingest.models import MAX_ATTRIBUTES, AttributeValue, check_attribute_key, clean_attributes
 from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
 from app.routes.products import ProductSearchRequest, ProductSearchResponse, ProductSearchService
 from app.routes.rebuild_runner import BeforeSwap, Progress, RebuildResult, RebuildRunner
@@ -162,6 +163,73 @@ class LoadResponse(_Model):
     accepted: int
     failed: tuple[str, ...]
     vectors: bool = Field(description="Whether products were embedded for hybrid search.")
+
+
+class ProductUpdate(_Model):
+    product_id: str = Field(min_length=1, max_length=128)
+    attributes: dict[str, AttributeValue | None] = Field(
+        min_length=1, max_length=MAX_ATTRIBUTES,
+        description="Attributes to set; null removes one. Attributes not named here stay as they are.",
+    )
+
+    @field_validator("attributes")
+    @classmethod
+    def attributes_valid(cls, value: dict[str, AttributeValue | None]) -> dict[str, AttributeValue | None]:
+        for key in value:
+            check_attribute_key(key)
+        kept = clean_attributes({key: item for key, item in value.items() if item is not None})
+        return {key: kept.get(key) for key in value}
+
+
+def _distinct(product_ids: Iterable[str]) -> None:
+    seen: set[str] = set()
+    for product_id in product_ids:
+        if product_id in seen:
+            raise ValueError("each product_id may appear once per request")
+        seen.add(product_id)
+
+
+class ProductUpdateBatch(_Model):
+    updates: tuple[ProductUpdate, ...] = Field(min_length=1, max_length=MAX_PRODUCTS_PER_REQUEST)
+
+    @field_validator("updates")
+    @classmethod
+    def updates_distinct(cls, value: tuple[ProductUpdate, ...]) -> tuple[ProductUpdate, ...]:
+        _distinct(update.product_id for update in value)
+        return value
+
+
+class RefusedUpdate(_Model):
+    product_id: str
+    reason: UpdateRefusal = Field(
+        description="type_conflict: the attribute already has another type. too_many_attributes: the product would "
+        "hold more than 50. busy: send this one again."
+    )
+
+
+class UpdateResponse(_Model):
+    received: int
+    accepted: int = Field(description="Products that now hold the values, including any that already did.")
+    not_found: tuple[str, ...] = Field(description="No such product; an update never creates one.")
+    failed: tuple[RefusedUpdate, ...] = Field(description="Refused; these products are unchanged.")
+
+
+class ProductDeleteBatch(_Model):
+    product_ids: tuple[Annotated[str, Field(min_length=1, max_length=128)], ...] = Field(
+        min_length=1, max_length=MAX_PRODUCTS_PER_REQUEST
+    )
+
+    @field_validator("product_ids")
+    @classmethod
+    def ids_distinct(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        _distinct(value)
+        return value
+
+
+class DeleteResponse(_Model):
+    received: int
+    deleted: int
+    not_found: tuple[str, ...]
 
 
 class VectorProfileRequest(_Model):
@@ -663,6 +731,59 @@ def load_catalog_products(
     return LoadResponse(
         received=evidence.received, accepted=evidence.accepted, failed=evidence.failed, vectors=vectors
     )
+
+
+@router.patch("/v1/catalog/products", response_model=UpdateResponse)
+def update_catalog_products(
+    batch: ProductUpdateBatch, account: Account = Depends(require_account)
+) -> UpdateResponse:
+    """Change some attributes, such as price and stock, of up to 1000 existing products. The rest of each product
+    stays as it is, and nothing is embedded again."""
+    engine = _engine()
+    ids = tuple(update.product_id for update in batch.updates)
+    with _account_locks[account.account_id], _write_lease(account.account_id):
+        try:
+            if not engine.index_exists(account.product_index):
+                return UpdateResponse(received=len(ids), accepted=0, not_found=ids, failed=())
+            engine.ensure_attribute_fields(account.product_index)  # an index from before attributes
+            evidence = engine.update_attributes(
+                account.product_index,
+                [
+                    AttributeUpdate(
+                        product_id=update.product_id,
+                        set={key: value for key, value in update.attributes.items() if value is not None},
+                        remove=tuple(key for key, value in update.attributes.items() if value is None),
+                    )
+                    for update in batch.updates
+                ],
+                max_attributes=MAX_ATTRIBUTES,
+            )
+        except EngineError as exc:
+            raise _unavailable(exc) from None
+        finally:
+            _attribute_types.pop(account.product_index, None)  # the update may have added attribute keys
+    return UpdateResponse(
+        received=len(ids), accepted=evidence.accepted, not_found=evidence.not_found,
+        failed=tuple(RefusedUpdate(product_id=product_id, reason=reason) for product_id, reason in evidence.failed),
+    )
+
+
+@router.post("/v1/catalog/products/delete", response_model=DeleteResponse)
+def delete_catalog_products(
+    batch: ProductDeleteBatch, account: Account = Depends(require_account)
+) -> DeleteResponse:
+    """Delete up to 1000 products by ID. IDs the catalogue does not hold are listed, not an error."""
+    ids = batch.product_ids
+    with _account_locks[account.account_id], _write_lease(account.account_id):
+        try:
+            engine = _engine()
+            if engine.index_exists(account.product_index):
+                missing = tuple(engine.delete_products(account.product_index, ids))
+            else:
+                missing = ids
+        except EngineError as exc:
+            raise _unavailable(exc) from None
+    return DeleteResponse(received=len(ids), deleted=len(ids) - len(missing), not_found=missing)
 
 
 @router.delete("/v1/catalog/products/{product_id}", status_code=204)

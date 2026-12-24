@@ -69,6 +69,7 @@ class FakeCluster:
         self.cancelled_tasks: list[str] = []
         self.created: dict[str, float] = {}  # per index: when it was created (epoch seconds); tests may change it
         self.put_mappings: list[tuple[str, dict]] = []  # PUT /{index}/_mapping calls, as (index, body)
+        self.busy_products: set[str] = set()  # updates to these lose every version race
         self.attribute_types: dict[str, dict[str, str]] = {}  # per index: the type each attribute key was fixed to
 
     def resolve(self, name: str) -> str:
@@ -171,11 +172,18 @@ class FakeCluster:
             found = self.docs(parts[0]).pop(parts[2], None)
             return httpx.Response(200 if found is not None else 404, json={})
         if parts == ["_bulk"]:
-            lines = request.content.decode().strip().split("\n")
+            lines = iter([json.loads(line) for line in request.content.decode().strip().split("\n")])
             items = []
-            for action, doc in zip(lines[0::2], lines[1::2]):
-                meta = json.loads(action)["index"]
-                document = json.loads(doc)
+            for action in lines:
+                (kind, meta), = action.items()
+                if kind == "delete":
+                    found = self.docs(meta["_index"]).pop(meta["_id"], None)
+                    items.append({"delete": {"status": 200 if found is not None else 404}})
+                    continue
+                document = next(lines)
+                if kind == "update":
+                    items.append({"update": self._update(meta, document["script"]["params"])})
+                    continue
                 rejected = self._rejects(meta["_index"], document)
                 if not rejected:
                     self.docs(meta["_index"])[meta["_id"]] = document
@@ -189,6 +197,28 @@ class FakeCluster:
         if parts[-1] == "_search":
             return self._search(self.docs(parts[0]), body)
         return httpx.Response(404)
+
+    def _update(self, meta: dict, params: dict) -> dict:
+        """What the partial-update script does to one product."""
+        docs = self.docs(meta["_index"])
+        if meta["_id"] not in docs:
+            return {"status": 404, "error": {"type": "document_missing_exception"}}
+        if meta["_id"] in self.busy_products:
+            return {"status": 409, "error": {"type": "version_conflict_engine_exception"}}
+        current = docs[meta["_id"]]
+        attributes = {k: v for k, v in current.get("attributes", {}).items() if k not in params["remove"]}
+        attributes.update(params["set"])
+        if len(attributes) > params["max"]:
+            return {"status": 400, "error": {"type": "illegal_argument_exception", "caused_by": {
+                "type": "illegal_argument_exception", "reason": "attribute_limit_exceeded"}}}
+        document = {k: v for k, v in current.items() if k != "attributes"}
+        if attributes:
+            document["attributes"] = attributes
+        if self._rejects(meta["_index"], document):
+            return {"status": 400, "error": {"type": "mapper_parsing_exception"}}
+        docs[meta["_id"]] = document
+        self._fix_types(meta["_index"], document)
+        return {"status": 200}
 
     @staticmethod
     def _attribute_type(value: object) -> str:
