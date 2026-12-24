@@ -95,3 +95,7 @@ infra/terraform/*/personal.auto.tfvars.json
 
 # Sample storefront runtime config (holds a public API key), written by scripts/self_run.sh seed
 deploy/self-run/storefront/
+
+# Local research files, never committed
+/reports/
+/research_notes/
