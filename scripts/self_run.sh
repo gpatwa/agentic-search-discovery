@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # One-command self-run install: OpenSearch, the API, the web app, the embedder (hybrid search) and (verified sign-up)
 # Keycloak, with Docker Compose.
-#   scripts/self_run.sh up|down|status|smoke|reset [--yes] [--with-model]
+#   scripts/self_run.sh up|down|status|smoke|seed|reset [--yes] [--with-model]
+# `seed` loads the synthetic sample catalogue and writes the public key the storefront at / uses.
 # Settings live in deploy/self-run/.env (created from .env.example on the first `up`, with generated passwords).
 # See docs/SELF_RUN.md. Local use only: http, ports bound to 127.0.0.1.
 set -euo pipefail
@@ -14,6 +15,8 @@ HYBRID_FILE="$DIR/compose.hybrid.yaml"
 ENV_FILE="$DIR/.env"
 ENV_EXAMPLE="$DIR/.env.example"
 PROJECT="discovery-self-run"
+STOREFRONT_DIR="$DIR/storefront" # mounted read-only into the web container
+SAMPLE_CATALOG="$DIR/sample-catalog.json"
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -169,6 +172,9 @@ cmd_up() {
   else
     echo "Starting (sign-up mode: $m, search: keyword-only). The first run builds two images and pulls OpenSearch${PROFILES:+ and Keycloak}; this takes a few minutes."
   fi
+  # Made here, as this user: if Docker creates the bind-mounted directory, `seed` cannot write into it on Linux.
+  mkdir -p "$STOREFRONT_DIR"
+  chmod 755 "$STOREFRONT_DIR"
   # Build every image once, then start without building, so no image is rebuilt (or container recreated) mid-start.
   dc build
   if [ "$sm" = "hybrid" ]; then
@@ -198,7 +204,7 @@ cmd_up() {
   else
     echo "  Open sign-up: anyone who can reach the API can create an account. Local use only."
   fi
-  echo "Next: $0 smoke"
+  echo "Next: $0 smoke, then $0 seed for the sample storefront at http://127.0.0.1:$web/"
 }
 
 cmd_down() {
@@ -248,6 +254,7 @@ cmd_reset() {
   for vol in "${vols[@]}"; do
     docker volume rm "${PROJECT}_$vol" >/dev/null 2>&1 || true
   done
+  rm -f "$STOREFRONT_DIR/config.json" # its key went with the accounts database
   if [ "$model" -eq 1 ]; then echo "Removed the containers, the data volumes and the model cache."
   else echo "Removed the containers and the data volumes. The model cache is kept ('reset --with-model' removes it)."; fi
 }
@@ -401,19 +408,63 @@ cmd_smoke() {
   if [ "$FAILS" -eq 0 ]; then echo "Smoke test: all checks passed."; else echo "Smoke test: $FAILS check(s) failed."; exit 1; fi
 }
 
+# ---- seed -----------------------------------------------------------------------------------------------------------
+
+cmd_seed() {
+  need_env
+  command -v curl >/dev/null 2>&1 || die "curl is required."
+  command -v python3 >/dev/null 2>&1 || die "python3 is required."
+  local m web_port api_port api web
+  m="$(mode)"; web_port="$(env_get WEB_PORT 8280)"; api_port="$(env_get API_PORT 8110)"
+  api="http://127.0.0.1:$api_port"; web="http://127.0.0.1:$web_port"
+  local base="$api/api/discovery"
+
+  call GET "$api/health"
+  [ "$HTTP_CODE" = "200" ] || die "the API does not answer on port $api_port (HTTP $HTTP_CODE); run '$0 up' first."
+  call GET "$web/health"
+  [ "$HTTP_CODE" = "200" ] || die "the web app does not answer on port $web_port (HTTP $HTTP_CODE); run '$0 up' first."
+
+  local key=""
+  if [ -n "${SEED_API_KEY:-}" ]; then
+    key="$SEED_API_KEY"
+  elif [ "$m" = "open" ]; then
+    call POST "$base/v1/accounts" "{\"name\": \"storefront-$(date -u +%Y%m%d%H%M%S)\"}"
+    [ "$HTTP_CODE" != "429" ] || die "sign-up is rate limited (5 per hour per address by default); wait, or export SEED_API_KEY from an existing account."
+    [ "$HTTP_CODE" = "201" ] || die "sign-up answered HTTP $HTTP_CODE."
+    key="$(jget 'd["api_key"]')"
+    [ -n "$key" ] || die "sign-up answered 201 without a key."
+    echo "Created an account through the API (open sign-up)."
+  else
+    die "sign-up is verified, so the script cannot sign in for you. Open $web/signup, sign in, then run: SEED_API_KEY=<the key shown once> $0 seed"
+  fi
+
+  echo "Loading the sample catalogue (with hybrid search each product is embedded on this machine)."
+  SEED_KEY="$key" python3 "$HERE/storefront_seed.py" --api "$base" --catalog "$SAMPLE_CATALOG" \
+    --config "$STOREFRONT_DIR/config.json" --origin "$web" --origin "http://localhost:$web_port" || exit 1
+
+  # A web container started before the storefront folder was mounted does not see the file.
+  call GET "$web/storefront/config.json"
+  if [ -z "$(jget '"ok" if d["api_key"] else ""')" ]; then
+    die "the web app does not serve /storefront/config.json (HTTP $HTTP_CODE); run '$0 up' again to mount it."
+  fi
+  HTTP_BODY="" # it holds the public key
+  echo "Storefront: $web/"
+}
+
 cmd_logs() {
   need_docker
   need_env
   dc logs "$@"
 }
 
-usage() { echo "usage: $0 up|down|status|smoke|logs [-f] [service]|reset [--yes] [--with-model]" >&2; exit 2; }
+usage() { echo "usage: $0 up|down|status|smoke|seed|logs [-f] [service]|reset [--yes] [--with-model]" >&2; exit 2; }
 
 case "${1:-}" in
   up) shift; cmd_up "$@" ;;
   down) shift; cmd_down "$@" ;;
   status) shift; cmd_status "$@" ;;
   smoke) shift; cmd_smoke "$@" ;;
+  seed) shift; cmd_seed "$@" ;;
   reset) shift; cmd_reset "$@" ;;
   logs) shift; cmd_logs "$@" ;;
   *) usage ;;

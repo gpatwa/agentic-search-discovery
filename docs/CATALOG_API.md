@@ -990,8 +990,9 @@ product (an update) is allowed at the limit. Delete products to make room.
 
 ## Admin console
 
-The web app serves a merchandiser console at `/admin`, next to the demo at `/`, sign-up at `/signup` and the landing
-page at `/welcome/`. It is a front end only: every screen calls the routes on this page with the account's key.
+The web app serves a merchandiser console at `/admin`, next to the sample storefront at `/`
+([SELF_RUN.md](SELF_RUN.md#sample-storefront)), the demo at `/demo`, sign-up at `/signup` and the landing page at
+`/welcome/`. It is a front end only: every screen calls the routes on this page with the account's key.
 
 - **Open it:** with the self-run stack, `http://127.0.0.1:8280/admin` ([SELF_RUN.md](SELF_RUN.md)); in development,
   `DISCOVERY_API_PROXY=http://127.0.0.1:8110 npm run dev` in `apps/discovery-web`, then `http://localhost:5173/admin`.

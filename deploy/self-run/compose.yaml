@@ -43,6 +43,8 @@ services:
       DISCOVERY_SIGNUP_OIDC_ISSUER: "http://127.0.0.1:${KEYCLOAK_PORT:-8180}/realms/discovery"
       DISCOVERY_SIGNUP_OIDC_AUDIENCE: discovery-signup
       DISCOVERY_SIGNUP_OIDC_JWKS_URL: http://keycloak:8080/realms/discovery/protocol/openid-connect/certs
+      # Requests per client address with a public key. Behind the web app's proxy every browser counts as one address.
+      DISCOVERY_PUBLIC_IP_RATE_LIMIT: "${DISCOVERY_PUBLIC_IP_RATE_LIMIT:-60/minute}"
       DISCOVERY_FREE_MAX_PRODUCTS: "${DISCOVERY_FREE_MAX_PRODUCTS:-0}"
       DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH: "${DISCOVERY_FREE_MAX_SEARCHES_PER_MONTH:-0}"
       # MCP tools for your own AI agent at /api/discovery/v1/mcp; off unless set to true in .env (docs/CATALOG_API.md).
@@ -74,6 +76,9 @@ services:
         VITE_SIGNUP_QUICKSTART_URL: "${VITE_SIGNUP_QUICKSTART_URL:-}"
     environment:
       DISCOVERY_API_HOST: discovery-api:8110
+    volumes:
+      # The sample storefront's runtime config (its public key), written by `scripts/self_run.sh seed`.
+      - ./storefront:/usr/share/nginx/html/storefront:ro
     depends_on:
       discovery-api:
         condition: service_healthy

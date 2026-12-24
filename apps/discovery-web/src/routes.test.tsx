@@ -6,15 +6,26 @@ import { AppRoutes } from './routes';
 const at = (path: string) => render(<MemoryRouter initialEntries={[path]}><AppRoutes /></MemoryRouter>);
 
 describe('web app routes', () => {
-  afterEach(() => { vi.unstubAllGlobals(); window.sessionStorage.clear(); });
+  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); window.sessionStorage.clear(); window.history.replaceState({}, '', '/'); });
 
-  it('shows the demo at /', () => {
-    at('/');
+  it.each(['/', '/somewhere/else'])('shows the storefront at %s', async (path) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 404 })));
+    at(path);
+    expect(await screen.findByRole('heading', { level: 2, name: 'The sample store is not set up yet' })).toBeInTheDocument();
+    expect(screen.queryByText('Find your next world.')).not.toBeInTheDocument();
+  });
+
+  it('shows the demo at /demo', () => {
+    at('/demo');
     expect(screen.getByRole('heading', { level: 1, name: 'Find your next world.' })).toBeInTheDocument();
   });
 
-  it('shows the demo for any other unknown path, as before the router', () => {
-    at('/somewhere/else');
+  it('gives a Microsoft Entra sign-in response at / to the demo, which handles it', () => {
+    vi.stubEnv('VITE_ENTRA_CLIENT_ID', 'client');
+    vi.stubEnv('VITE_ENTRA_TENANT_ID', 'tenant');
+    vi.stubEnv('VITE_ENTRA_API_SCOPE', 'api://client/read');
+    window.history.replaceState({}, '', '/#code=abc&state=xyz');
+    at('/');
     expect(screen.getByRole('heading', { level: 1, name: 'Find your next world.' })).toBeInTheDocument();
   });
 

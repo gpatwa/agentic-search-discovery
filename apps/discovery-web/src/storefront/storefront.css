@@ -1,0 +1,47 @@
+/* The sample storefront. Colours and shapes follow ../styles.css; no inline styles or images (CSP). */
+.store-title { margin: 40px 0 8px; font-size: clamp(30px, 4vw, 44px); }
+.store-note { margin-bottom: 20px; color: #879992; font-size: 13px; }
+.store-status { margin-top: 14px; }
+.store-start { padding-top: 12px; color: #a5b6ae; }
+.store-suggested { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.store-start .store-suggested { justify-content: flex-start; }
+.store-suggested button, .store-clear { border: 1px solid #40504a; background: #16201e; color: #e7eee8; padding: 8px 12px; cursor: pointer; }
+.store-clear { color: #d1e35d; }
+.store-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; align-items: start; margin-top: 12px; }
+.store-facets { display: grid; gap: 14px; }
+.store-facets fieldset { min-width: 0; margin: 0; border: 1px solid #2b3a37; padding: 6px 12px 10px; }
+.store-facets legend { padding: 0 4px; color: #d1e35d; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
+.store-facets label { display: flex; align-items: center; gap: 8px; padding: 3px 0; color: #c5d2ca; font-size: 13px; cursor: pointer; }
+.store-facets input { accent-color: #d1e35d; }
+.store-count { margin-left: auto; color: #879992; font-size: 12px; }
+.store-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.store-card { border: 1px solid #2b3a37; background: #16201e; }
+.store-tile { display: flex; align-items: flex-end; height: 130px; padding: 14px; font-size: 40px; font-weight: 300; color: #e7eee8; background: linear-gradient(135deg, #253b36, #36544a); }
+.store-tile-grey { background: linear-gradient(135deg, #4a5254, #6d777a); }
+.store-tile-beige { background: linear-gradient(135deg, #7a6c52, #a4936f); }
+.store-tile-white { background: linear-gradient(135deg, #9aa29e, #c9cfca); color: #101716; }
+.store-tile-black { background: linear-gradient(135deg, #0a0d0d, #2a3030); }
+.store-tile-navy { background: linear-gradient(135deg, #1d2a4d, #34487a); }
+.store-tile-green { background: linear-gradient(135deg, #34594d, #66865c); }
+.store-tile-terracotta { background: linear-gradient(135deg, #713f3c, #b56c4e); }
+.store-tile-mustard { background: linear-gradient(135deg, #6f5a17, #a98c25); }
+.store-tile-natural { background: linear-gradient(135deg, #6b5a3e, #9c8660); }
+.store-tile-brown { background: linear-gradient(135deg, #3f2c20, #6b4b36); }
+.store-card-copy { padding: 14px; }
+.store-card h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.store-card h3 button { border: 0; background: transparent; padding: 0; color: #e7eee8; font-weight: inherit; text-align: left; cursor: pointer; }
+.store-card h3 button:hover { color: #d1e35d; }
+.store-price { margin: 0; font-size: 18px; }
+.store-detail { margin-top: 10px; border-top: 1px solid #2b3a37; padding-top: 10px; color: #a5b6ae; font-size: 13px; line-height: 1.5; }
+.store-detail p:last-child { margin-bottom: 0; }
+.store-setup { padding: 24px; }
+.store-setup code { border: 1px solid #40504a; background: #16201e; padding: 8px 12px; color: #d1e35d; }
+.store-setup a, .store-footer a { color: #d1e35d; }
+.store-footer { display: flex; gap: 18px; margin-top: 48px; border-top: 1px solid #2b3a37; padding-top: 16px; font-size: 12px; }
+.store-facets-toggle { display: none; border: 1px solid #40504a; background: #16201e; color: #d1e35d; padding: 10px 12px; cursor: pointer; }
+@media (max-width: 720px) {
+  .store-layout { grid-template-columns: minmax(0, 1fr); }
+  .store-facets-toggle { display: block; width: 100%; }
+  .store-facets { display: none; }
+  .store-facets.open { display: grid; margin-top: 14px; }
+}
