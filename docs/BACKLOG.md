@@ -11,12 +11,10 @@ remove it when the pull request that delivers it merges.
     build a sign-up page or flow that obtains the token and calls `POST /v1/accounts`.
   - Edge rate limiting or a WAF in front of the API (Azure API Management or a Front Door rule).
   - Per-key search rate limits.
-- **Server-side catalogue sync:** partial attribute updates and bulk delete exist (see CATALOG_API.md). Left, in order:
-  - Full catalogue sync, next: start a sync, send the whole catalogue in batches, commit. It builds a second index and
-    swaps the alias, so products missing from the sync go and attribute types can change; unchanged products keep their
-    vectors, and updates made meanwhile reach both indexes. Needs the owner's decision on when to refuse a sync that
-    would remove a large share of the catalogue.
+- **Server-side catalogue sync:** partial attribute updates, bulk delete and full catalogue sync exist (see
+  CATALOG_API.md). Left:
   - Scheduled sources (cloud storage, SFTP, a shop platform): wait for the first design partner to name one.
+  - Parallel batches into one sync: they are sent one after another today.
 - **Background rebuilds, what remains:** a queued job is not handed to another process when its process stops (it is
   failed after three lease periods).
 - **Measure `compact` memory:** the k-NN native memory statistic read 0 on OpenSearch 3.10.1, so the memory saving of
@@ -32,8 +30,8 @@ remove it when the pull request that delivers it merges.
   at most 10; keyword search with merchandising rules, 1 + N).
 - **Keyword search over attribute values:** attributes are filter-only; they are not in the searched fields or the
   embedded text, so "Sofas" in a category does not help a query find a product.
-- **Changing an attribute's type:** the first value seen fixes a key's type, and conflicting products are rejected at
-  load. Changing it (text to number, say) needs a rebuild that rewrites the stored values; there is no route for that.
+- **Changing an attribute's type:** a full catalogue sync does it, since its index starts empty (see CATALOG_API.md).
+  Left: there is no way to change one key's type without sending the whole catalogue again.
 - **Zero-result rewrites, follow-ups:** the offline suggestion job, review routes and the once-only fallback exist (see
   CATALOG_API.md). Left: measure the rescued share on real traffic (`rescued_searches` against zero-result searches)
   and whether rescued searches get clicks; scheduled runs exist behind two gates (an operator-named provider and a

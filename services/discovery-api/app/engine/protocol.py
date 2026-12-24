@@ -25,6 +25,7 @@ from app.engine.types import (
     ProductPage,
     Rebuild,
     Rerank,
+    StoredProduct,
     SuggestPage,
     UpdateEvidence,
     VectorProfile,
@@ -75,6 +76,19 @@ class SearchEngine(Protocol):
         it started and deletes the new index, and the old one stays live. None when there is no index. The caller holds
         writes off meanwhile."""
 
+    def create_staging_index(self, index: str, embedding: EmbeddingSpec | None) -> str:
+        """Create a second, empty index for ``index`` that searches do not use, and return its stored name."""
+
+    def uses_index(self, index: str, name: str) -> bool:
+        """True if searches of ``index`` read the stored index ``name``."""
+
+    def swap_index(self, index: str, name: str) -> None:
+        """Make searches of ``index`` read the stored index ``name``, atomically, and remove the one they read before,
+        if any. ``index`` need not exist yet."""
+
+    def refresh(self, index: str) -> None:
+        """Make every earlier write visible to the next read."""
+
     def account_indexes(self, index: str) -> list[str]:
         """Every stored index belonging to ``index`` (current, legacy and orphaned), by exact name, for deletion."""
 
@@ -89,9 +103,17 @@ class SearchEngine(Protocol):
     # Products
 
     def load_products(
-        self, index: str, records: Iterable[ProductRecord], *, embed: DocumentEmbedder | None = None
+        self, index: str, records: Iterable[ProductRecord], *, embed: DocumentEmbedder | None = None,
+        create: bool = True,
     ) -> LoadEvidence:
-        """Upsert products by ``product_id``, with vectors from ``embed`` when given."""
+        """Upsert products by ``product_id``, with vectors from ``embed`` when given. A missing index is created,
+        unless ``create`` is False: then ``IndexMissing`` is raised and nothing is written."""
+
+    def stored_products(self, index: str, product_ids: Sequence[str]) -> dict[str, StoredProduct]:
+        """The whole stored products with these IDs, by ID, at most 1000 at a time."""
+
+    def product_ids(self, index: str, after: str | None, limit: int) -> list[str]:
+        """Up to ``limit`` product IDs greater than ``after``, in order: for going through every product."""
 
     def update_attributes(
         self, index: str, updates: Sequence[AttributeUpdate], *, max_attributes: int

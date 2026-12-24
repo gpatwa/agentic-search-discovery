@@ -11,6 +11,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
+from app.ingest import ProductRecord
+
 # Index names. Every account's index is ``<prefix>-<version>-<account_id>``. The version marks the OpenSearch mapping
 # generation (v2: cjk_bigram analyzer for Japanese and Chinese text); it is part of every existing index's name, so
 # another engine keeps the same names rather than renaming accounts' indexes.
@@ -68,6 +70,22 @@ class Rebuild:
     index: str
     documents: int
     reused_vectors: bool  # True: vectors were copied inside the cluster; False: products were embedded again
+
+
+@dataclass(frozen=True)
+class StoredProduct:
+    """A product as an index holds it, with its vector if it has one."""
+
+    record: ProductRecord
+    vector: tuple[float, ...] | None = None
+
+
+def product_document_text(record: ProductRecord) -> str:
+    """The text a product is embedded from: the title counted twice, as in the fusion benchmarks."""
+    return " ".join(
+        part for part in (record.title, record.title, record.brand, record.color, record.bullets, record.description)
+        if part
+    )
 
 
 # Embeds a batch of product texts; None for a text that has nothing to embed.

@@ -1,8 +1,9 @@
 """Scheduled sweep of the indexes a rebuild left behind (its process died, or a delete failed).
 
 One run is one account: under the account's lease, so no rebuild or write is using a new index, the engine lists the
-indexes the account's searches do not use and that are old enough, and they are deleted. Only counts are recorded and
-logged.
+indexes the account's searches do not use and that are old enough, and they are deleted. An open catalogue sync's
+staging index is never one of them; a sync idle too long is expired here first, its staging index deleted. Only counts
+are recorded and logged.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import logging
 
 from app.accounts.rebuilds import RebuildStore, new_holder
 from app.accounts.store import AccountStore, product_index_for
+from app.accounts.syncs import SyncStore, expire_if_idle
 from app.engine import SearchEngine
 from app.jobs.scheduler import Job, KeepAlive, Outcome
 
@@ -22,7 +24,7 @@ LEASE_SECONDS = 60.0
 
 def orphan_sweep_job(
     accounts: AccountStore, rebuilds: RebuildStore, engine: SearchEngine, interval_seconds: float,
-    min_age_seconds: float, *, stale_after_seconds: float,
+    min_age_seconds: float, *, stale_after_seconds: float, syncs: SyncStore | None = None,
 ) -> Job:
     """``stale_after_seconds``: the rebuild runner's stale cutoff (three lease periods). A job a dead process left
     running is ended first, so it cannot keep the account from being swept."""
@@ -37,7 +39,13 @@ def orphan_sweep_job(
         if not rebuilds.acquire(account_id, holder, "write", LEASE_SECONDS):
             return Outcome(output_count=0)
         try:
+            expired, staging = False, None
+            if syncs is not None:
+                expired = expire_if_idle(account_id, syncs=syncs, rebuilds=rebuilds, engine=engine)
+                open_sync = syncs.open_sync(account_id)
+                staging = None if open_sync is None else open_sync.index_name
             names = engine.unused_indexes(product_index_for(account_id), min_age_seconds)
+            names = [name for name in names if name != staging]
             deleted = 0
             for name in names:
                 keep_alive()
@@ -49,6 +57,8 @@ def orphan_sweep_job(
             rebuilds.release(account_id, holder)
         if deleted:
             logger.info("orphan sweep deleted %d unused indexes", deleted)
+        if expired:
+            logger.info("orphan sweep expired an idle catalogue sync")
         return Outcome(output_count=1, result={"deleted": deleted})
 
     return Job(

@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 from app.analytics import normalize_query
 from app.config import settings_from_env
-from app.engine.errors import BucketLimitExceeded, EngineError
+from app.engine.errors import BucketLimitExceeded, EngineError, IndexMissing
 
 # Engine-neutral types, moved to app.engine.types; re-exported here for existing imports.
 from app.engine.types import (  # noqa: F401
@@ -60,6 +60,7 @@ from app.engine.types import (  # noqa: F401
     ProductPage,
     Rebuild,
     Rerank,
+    StoredProduct,
     SuggestedProduct,
     SuggestPage,
     UpdateEvidence,
@@ -67,6 +68,7 @@ from app.engine.types import (  # noqa: F401
     VectorProfile,
     facet_kinds,
     interval_bucket_count,
+    product_document_text,
 )
 from app.ingest import IngestError, ProductRecord, verify_subset
 from app.opensearch.client import OpenSearchClient, OpenSearchError, OpenSearchUnavailable
@@ -224,6 +226,31 @@ def create_aliased_index(client: OpenSearchClient, alias: str, embedding: Embedd
     return concrete
 
 
+def create_staging_index(client: OpenSearchClient, alias: str, embedding: EmbeddingSpec | None) -> str:
+    """A dated index for ``alias`` without the alias: filled first, swapped in later."""
+    name = _dated(alias)
+    client.create_index(name, product_mapping(embedding))
+    return name
+
+
+def swap_alias(client: OpenSearchClient, alias: str, target: str) -> None:
+    """Point ``alias`` at ``target`` in one atomic step and remove what it pointed at before. Three cases: an alias,
+    a plain index from before aliases (replaced in the same step), and nothing yet."""
+    targets = client.alias_targets(alias)
+    previous = [name for name in targets if name != target]
+    actions: list[Mapping[str, Any]] = [{"add": {"index": target, "alias": alias, "is_write_index": True}}]
+    if targets:
+        actions += [{"remove": {"index": name, "alias": alias}} for name in previous]
+    elif client.index_exists(alias):
+        actions.append({"remove_index": {"index": alias}})
+    client.update_aliases(actions)
+    for name in previous:
+        try:
+            client.delete_index(name)
+        except OpenSearchError as exc:  # the swap is done: an unused index is left for the sweep to remove
+            logger.warning("the previous index was not deleted after a swap: %s", exc)
+
+
 def rebuild_product_index(
     client: OpenSearchClient,
     alias: str,
@@ -274,24 +301,10 @@ def rebuild_product_index(
         if before_swap is not None:
             before_swap()
         swapping = True
-        if targets:
-            client.update_aliases([
-                {"add": {"index": target, "alias": alias, "is_write_index": True}},
-                {"remove": {"index": previous, "alias": alias}},
-            ])
-        else:  # a plain index from before aliases: replace it in the same atomic step
-            client.update_aliases([
-                {"add": {"index": target, "alias": alias, "is_write_index": True}},
-                {"remove_index": {"index": previous}},
-            ])
+        swap_alias(client, alias, target)
     except BaseException:
         _discard(client, alias, target, swapping)
         raise
-    if targets:
-        try:
-            client.delete_index(previous)
-        except OpenSearchError as exc:  # the swap is done: an unused index is left for the sweep to remove
-            logger.warning("the previous index was not deleted after a rebuild: %s", exc)
     return Rebuild(previous_index=previous, index=target, documents=copied, reused_vectors=reuse)
 
 
@@ -400,16 +413,6 @@ def _document(record: ProductRecord) -> dict[str, object]:
     return document
 
 
-def product_document_text(record: ProductRecord) -> str:
-    """The text a product is embedded from: the title counted twice, as in the fusion benchmarks."""
-    return " ".join(
-        part for part in (record.title, record.title, record.brand, record.color, record.bullets, record.description)
-        if part
-    )
-
-
-
-
 def load_products(
     client: OpenSearchClient,
     records: Iterable[ProductRecord],
@@ -418,6 +421,7 @@ def load_products(
     embed: DocumentEmbedder | None = None,
     progress: Callable[[int, int], None] | None = None,
     total: int = 0,
+    create: bool = True,
 ) -> LoadEvidence:
     """Upsert products by ``product_id`` in batches; re-running with the same records changes nothing.
 
@@ -426,8 +430,13 @@ def load_products(
 
     With ``embed`` each product also gets a vector, so the index must have been created with an ``EmbeddingSpec``
     for the same model. An embedding failure raises before that batch is written.
+
+    With ``create`` False a missing index is an error, not a new index with a default mapping.
     """
-    ensure_product_index(client, index)
+    if create:
+        ensure_product_index(client, index)
+    elif not client.index_exists(index):
+        raise IndexMissing("the index to load into does not exist")
     received = accepted = 0
     failed: list[str] = []
     batch: list[ProductRecord] = []
@@ -459,6 +468,28 @@ def load_products(
     flush()
     client.refresh(index)
     return LoadEvidence(received=received, accepted=accepted, failed=tuple(failed))
+
+
+def stored_products(client: OpenSearchClient, index: str, product_ids: Sequence[str]) -> dict[str, StoredProduct]:
+    """The stored products with these IDs, vectors included."""
+    distinct = list(dict.fromkeys(product_ids))
+    if not distinct:
+        return {}
+    body = {"size": len(distinct), "_source": [*PRODUCT_FIELDS, "embedding"], "query": {"ids": {"values": distinct}}}
+    found: dict[str, StoredProduct] = {}
+    for hit in client.search(index, body).get("hits", {}).get("hits", []):
+        source = hit["_source"]
+        record = ProductRecord.model_validate({field: source[field] for field in PRODUCT_FIELDS if field in source})
+        vector = source.get("embedding")
+        found[str(hit["_id"])] = StoredProduct(record, None if vector is None else tuple(vector))
+    return found
+
+
+def product_ids(client: OpenSearchClient, index: str, after: str | None, limit: int) -> list[str]:
+    body: dict[str, object] = {"size": limit, "_source": False, "sort": [{"product_id": "asc"}]}
+    if after is not None:
+        body["search_after"] = [after]
+    return [str(hit["_id"]) for hit in client.search(index, body).get("hits", {}).get("hits", [])]
 
 
 # Runs inside the cluster, one product at a time, so two updates to the same product cannot lose each other's changes.

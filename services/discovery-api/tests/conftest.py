@@ -39,6 +39,7 @@ class Backend:
         self.storage = self.another()
         self.accounts = self.storage.accounts
         self.rebuilds = self.storage.rebuilds
+        self.syncs = self.storage.syncs
         self.usage = self.storage.usage
         self.merchandising = self.storage.merchandising
         self.query_log = self.storage.query_log

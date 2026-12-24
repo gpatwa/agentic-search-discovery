@@ -19,7 +19,7 @@ from typing import Literal, Protocol
 from app.storage import Database, Session, SqliteDatabase, SqlStore
 
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
-LeasePurpose = Literal["rebuild", "write", "delete"]
+LeasePurpose = Literal["rebuild", "write", "delete", "sync"]
 
 KEEP_JOBS_PER_ACCOUNT = 50
 INTERRUPTED = "interrupted"
@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS rebuild_jobs (
     heartbeat_at REAL NOT NULL,
     owner_id TEXT,
     cancel_requested_at REAL,
-    swap_started_at REAL
+    swap_started_at REAL,
+    sync_id TEXT
 );
 CREATE INDEX IF NOT EXISTS rebuild_jobs_account ON rebuild_jobs(account_id, created_at);
 CREATE TABLE IF NOT EXISTS account_leases (
@@ -59,7 +60,7 @@ CREATE TABLE IF NOT EXISTS rebuild_owners (
 
 _COLUMNS = (
     "job_id, account_id, vector_profile, status, documents_total, documents_done, reused_vectors, error, "
-    "created_at, started_at, finished_at, cancel_requested_at, swap_started_at"
+    "created_at, started_at, finished_at, cancel_requested_at, swap_started_at, sync_id"
 )
 
 
@@ -78,6 +79,7 @@ class RebuildJob:
     finished_at: datetime | None
     cancel_requested: bool = False  # a cancel was asked for while it ran
     swapping: bool = False  # the swap has started, so it can no longer be cancelled
+    sync_id: str | None = None  # set when the job commits a catalogue sync (app.accounts.syncs)
 
     @property
     def active(self) -> bool:
@@ -93,7 +95,13 @@ class RebuildActive(Exception):
 
 
 class RebuildStore(Protocol):
-    def create(self, account_id: str, vector_profile: str, owner_id: str | None = None) -> RebuildJob: ...
+    def create(
+        self, account_id: str, vector_profile: str, owner_id: str | None = None, *, sync_id: str | None = None
+    ) -> RebuildJob: ...
+
+    def latest_for_sync(self, account_id: str, sync_id: str) -> RebuildJob | None: ...
+
+    def confirm_swapped(self, account_id: str, sync_id: str) -> None: ...
 
     def touch_owner(self, owner_id: str, host: str) -> None: ...
 
@@ -147,14 +155,15 @@ def _at(value: float | None) -> datetime | None:
 
 
 def _job(row: tuple) -> RebuildJob:  # type: ignore[type-arg]
-    (job_id, account_id, profile, status, total, done, reused, error, created, started, finished, cancel, swap) = row
+    (job_id, account_id, profile, status, total, done, reused, error, created, started, finished, cancel, swap,
+     sync_id) = row
     created_at = _at(created)
     assert created_at is not None
     return RebuildJob(
         job_id=job_id, account_id=account_id, vector_profile=profile, status=status, documents_total=total,
         documents_done=done, reused_vectors=None if reused is None else bool(reused), error=error,
         created_at=created_at, started_at=_at(started), finished_at=_at(finished),
-        cancel_requested=cancel is not None, swapping=swap is not None,
+        cancel_requested=cancel is not None, swapping=swap is not None, sync_id=sync_id,
     )
 
 
@@ -170,7 +179,9 @@ class SqlRebuildStore(SqlStore):
 
     # Jobs --------------------------------------------------------------------------------------------------------
 
-    def create(self, account_id: str, vector_profile: str, owner_id: str | None = None) -> RebuildJob:
+    def create(
+        self, account_id: str, vector_profile: str, owner_id: str | None = None, *, sync_id: str | None = None
+    ) -> RebuildJob:
         job_id = f"rb-{secrets.token_hex(6)}"
         with self._db.transaction(lock=f"rebuild:{account_id}") as db:
             now = self._now(db)
@@ -182,9 +193,9 @@ class SqlRebuildStore(SqlStore):
             if row is not None:
                 raise RebuildActive(_job(row))
             db.execute(
-                "INSERT INTO rebuild_jobs (job_id, account_id, vector_profile, status, created_at, heartbeat_at, owner_id) "
-                "VALUES (?, ?, ?, 'queued', ?, ?, ?)",
-                (job_id, account_id, vector_profile, now, now, owner_id),
+                "INSERT INTO rebuild_jobs (job_id, account_id, vector_profile, status, created_at, heartbeat_at, "
+                "owner_id, sync_id) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)",
+                (job_id, account_id, vector_profile, now, now, owner_id, sync_id),
             )
             db.execute(
                 "DELETE FROM rebuild_jobs WHERE account_id = ? AND status IN ('succeeded', 'failed', 'cancelled') "
@@ -211,6 +222,23 @@ class SqlRebuildStore(SqlStore):
             (account_id,),
         ).first
         return None if row is None else _job(row)
+
+    def latest_for_sync(self, account_id: str, sync_id: str) -> RebuildJob | None:
+        row = self._db.execute(
+            f"SELECT {_COLUMNS} FROM rebuild_jobs WHERE account_id = ? AND sync_id = ? "
+            f"ORDER BY created_at DESC, {self._db.row_order} DESC LIMIT 1",
+            (account_id, sync_id),
+        ).first
+        return None if row is None else _job(row)
+
+    def confirm_swapped(self, account_id: str, sync_id: str) -> None:
+        """A commit job that swapped and then failed did in fact succeed. Finishing it now moves ``last_swap``."""
+        with self._db.session() as db:
+            db.execute(
+                "UPDATE rebuild_jobs SET status = 'succeeded', error = NULL, finished_at = ? "
+                "WHERE account_id = ? AND sync_id = ? AND status = 'failed' AND swap_started_at IS NOT NULL",
+                (self._now(db), account_id, sync_id),
+            )
 
     def last_swap(self, account_id: str) -> float:
         """When the account's latest successful rebuild finished (epoch seconds), or 0. Every API process compares
@@ -394,4 +422,6 @@ class SqliteRebuildStore(SqlRebuildStore):
         for name in ("cancel_requested_at", "swap_started_at"):  # a database created before cancel existed
             if name not in columns:
                 db.execute(f"ALTER TABLE rebuild_jobs ADD COLUMN {name} REAL")
+        if "sync_id" not in columns:  # a database created before catalogue syncs existed
+            db.execute("ALTER TABLE rebuild_jobs ADD COLUMN sync_id TEXT")
         super().__init__(db, clock=clock, owns_db=True)

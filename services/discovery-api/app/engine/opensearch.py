@@ -22,6 +22,7 @@ from app.engine.types import (
     ProductPage,
     Rebuild,
     Rerank,
+    StoredProduct,
     SuggestPage,
     UpdateEvidence,
     VectorProfile,
@@ -93,6 +94,18 @@ class OpenSearchEngine:
             before_swap=before_swap,
         )
 
+    def create_staging_index(self, index: str, embedding: EmbeddingSpec | None) -> str:
+        return products.create_staging_index(self.client, index, embedding)
+
+    def uses_index(self, index: str, name: str) -> bool:
+        return name == index or name in self.client.alias_targets(index)
+
+    def swap_index(self, index: str, name: str) -> None:
+        products.swap_alias(self.client, index, name)
+
+    def refresh(self, index: str) -> None:
+        self.client.refresh(index)
+
     def account_indexes(self, index: str) -> list[str]:
         """The concrete indexes behind ``index``: its alias targets, a plain index named exactly ``index`` (an
         account from before aliases), and orphaned dated indexes (``<index>-`` plus 20 digits) no alias points at."""
@@ -118,9 +131,16 @@ class OpenSearchEngine:
     # Products
 
     def load_products(
-        self, index: str, records: Iterable[ProductRecord], *, embed: DocumentEmbedder | None = None
+        self, index: str, records: Iterable[ProductRecord], *, embed: DocumentEmbedder | None = None,
+        create: bool = True,
     ) -> LoadEvidence:
-        return products.load_products(self.client, records, index, embed=embed)
+        return products.load_products(self.client, records, index, embed=embed, create=create)
+
+    def stored_products(self, index: str, product_ids: Sequence[str]) -> dict[str, StoredProduct]:
+        return products.stored_products(self.client, index, product_ids)
+
+    def product_ids(self, index: str, after: str | None, limit: int) -> list[str]:
+        return products.product_ids(self.client, index, after, limit)
 
     def update_attributes(
         self, index: str, updates: Sequence[AttributeUpdate], *, max_attributes: int

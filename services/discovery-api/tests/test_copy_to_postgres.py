@@ -12,6 +12,7 @@ from tests.conftest import POSTGRES_URL, Backend, needs_postgres
 
 from app.accounts import copy_to_postgres
 from app.accounts.copy_to_postgres import main
+from app.accounts.syncs import Change
 from app.analytics import EventInput, SearchEvent
 from app.merchandising import QuerySuggestion, RewriteBody, RuleBody, SuggestionBlockBody, SynonymBody
 from app.merchandising.models import Condition
@@ -84,6 +85,10 @@ def source(tmp_path: Path) -> Source:
     rebuilds.finish(job.job_id, ok=True, documents=5, reused_vectors=True)
     rebuilds.create(aid, "fast", "owner-1")
     assert rebuilds.acquire(other, "holder-1", "write", 3600.0)
+
+    syncs = storage.syncs()
+    sync = syncs.create(aid, "discovery-products-v2-staging")
+    syncs.record(aid, sync.sync_id, [Change("P1", "full"), Change("P2", "keys", ("price",))])
 
     # Scheduled job runs (app/jobs) are copied like any table: the last run's counts and when the job is next due.
     runs = storage.job_runs()

@@ -1,10 +1,10 @@
 """Delete an account and everything the service keeps for it.
 
 Order matters. The account lease (purpose ``delete``) is taken first, so no load, rebuild or second deletion runs
-alongside. Then the engine's indexes go, by exact name. Only then are the database rows purged, in one transaction.
-If the engine fails, no row has changed, so the account and its key still work and the same request can be
-retried; deleting an index that is already gone is not an error. Not removed: OpenSearch query-insights indexes,
-server logs, backups.
+alongside, then the sync lease, so no batch is writing to a sync's staging index. Then the engine's indexes go, by
+exact name. Only then are the database rows purged, in one transaction. If the engine fails, no row has changed, so
+the account and its key still work and the same request can be retried; deleting an index that is already gone is not
+an error. Not removed: OpenSearch query-insights indexes, server logs, backups.
 """
 
 from __future__ import annotations
@@ -77,8 +77,9 @@ def delete_account(
 ) -> DeletionReport:
     """``purge`` removes the account's rows: ``Storage.purge_account``."""
     from app.accounts.store import product_index_for  # noqa: PLC0415 - avoids an import cycle at package load
+    from app.accounts.syncs import sync_lease_key  # noqa: PLC0415 - as above
 
-    holder = new_holder()
+    holder, sync_key = new_holder(), sync_lease_key(account_id)
     if not leases.acquire(account_id, holder, "delete", lease_seconds):
         raise AccountBusy(leases.holder_purpose(account_id), leases.active(account_id))
     purged = False
@@ -86,6 +87,8 @@ def delete_account(
         job = leases.active(account_id)
         if job is not None:
             raise AccountBusy("rebuild", job)
+        if not leases.acquire(sync_key, holder, "delete", lease_seconds):
+            raise AccountBusy(leases.holder_purpose(sync_key))
         indexes = engine.account_indexes(product_index_for(account_id))
         for name in indexes:
             engine.delete_index(name)
@@ -93,6 +96,7 @@ def delete_account(
         rows.pop("account_leases", None)  # the lock row, including this deletion's own: not customer data
         purged = True
     finally:
+        leases.release(sync_key, holder)  # keyed apart from the account, so the purge does not remove it
         if not purged:
             leases.release(account_id, holder)
     logger.info("account deleted: %s (%d indexes, %d rows)", account_id, len(indexes), sum(rows.values()))

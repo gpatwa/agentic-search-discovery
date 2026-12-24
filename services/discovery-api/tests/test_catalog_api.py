@@ -431,6 +431,7 @@ def cluster(backend, monkeypatch) -> FakeCluster:
     monkeypatch.setattr(catalog, "merchandising", backend.merchandising())
     rebuilds = backend.rebuilds()
     monkeypatch.setattr(catalog, "rebuilds", rebuilds)
+    monkeypatch.setattr(catalog, "syncs", backend.syncs())
     monkeypatch.setattr(catalog, "REBUILD_POLL_SECONDS", 0.0)
     monkeypatch.setattr(catalog, "WRITE_POLL_SECONDS", 0.001)
     monkeypatch.setattr(catalog, "WRITE_WAIT_SECONDS", 0.01)
