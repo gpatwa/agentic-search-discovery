@@ -85,6 +85,8 @@ and reports only the rejections it can decide at once. Bounds, readiness and the
 | `GET /v1/account/keys` | The active keys: hint, kind, creation time and allowed origins. Never the keys themselves |
 | `DELETE /v1/account/keys/{key_hint}` | Revokes the key whose last six characters are `key_hint` |
 | `PUT /v1/catalog/products` `{"products": [...]}` | Adds or replaces up to 1000 products by `product_id` |
+| `PATCH /v1/catalog/products` `{"updates": [...]}` | Changes some attributes of up to 1000 existing products (see Changing some attributes) |
+| `POST /v1/catalog/products/delete` `{"product_ids": [...]}` | Removes up to 1000 products; answers `deleted` and `not_found` |
 | `DELETE /v1/catalog/products/{product_id}` | Removes one product |
 | `PUT /v1/account/vector-profile` `{"vector_profile"}` | Changes the profile and starts a background rebuild to match: 202 with the job (below). 200 with `"job": null` when the index already matches or there is no index or model. 409, changing nothing, while a rebuild is active |
 | `POST /v1/catalog/reindex` | Starts a background rebuild for the account's profile and the configured model: 202 with the job, 200 with `"job": null` when there is no index, 409 without a model or while a rebuild is active |
@@ -136,6 +138,27 @@ double, booleans as boolean. A later product whose value for that key has anothe
 `"price": 12.0`) is rejected by the index for that product only: its `product_id` appears in `failed` in the load
 response, and the rest of the batch is accepted. Changing a key's type needs a rebuild of the index (see the backlog).
 An index created before attributes existed gets the mapping added on the next load; no re-index is needed.
+
+**Changing some attributes.** `PUT` replaces the whole product. For price, stock and other attributes that change often,
+send only what changed; `null` removes an attribute:
+
+```bash
+curl -X PATCH "$API/api/discovery/v1/catalog/products" -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"updates": [
+  {"product_id": "SKU-1", "attributes": {"price": 449.0, "in_stock": false}},
+  {"product_id": "SKU-2", "attributes": {"sale_label": null}}]}'
+```
+
+```json
+{"received": 2, "accepted": 1, "not_found": ["SKU-2"], "failed": []}
+```
+
+- Attributes you do not name, the title and other fields, and the product's vector stay as they are. Attributes are not
+  part of the embedded text, so nothing is embedded again. To change a title or description, send the product with `PUT`.
+- An update never creates a product: unknown IDs are listed in `not_found`. Each `product_id` may appear once per request.
+- `accepted` counts products that now hold the values, including any that already did. Sending the same update again is
+  safe.
+- Each product changes completely or not at all. `failed` lists `{"product_id", "reason"}`: `type_conflict` (the typing
+  rule above), `too_many_attributes` (more than 50 after the change) or `busy` (send that one again).
 
 **Filters.** `filters` on a search request holds at most 10 entries, keyed by attribute name; every filter must hold.
 A filter is one of:
@@ -348,7 +371,7 @@ has `succeeded` or `failed`. Cancelling a `cancelled` job again is 200. A proces
 its job ended `cancelled` by the restart sweep below.
 
 **Loads and deletes during a rebuild.** Copying does not carry over writes made to the old index meanwhile, so the
-account is held for the whole job: `PUT /v1/catalog/products` and `DELETE /v1/catalog/products/{product_id}` answer 409
+account is held for the whole job: `PUT /v1/catalog/products`, `PATCH /v1/catalog/products` and both delete routes answer 409
 with `Retry-After: 5` and `X-Rebuild-Job: <job_id>`. Search is not affected. The hold is a lease row in the accounts
 database (`account_leases`), so it works across API processes that share the SQLite file on one host, or across hosts with Postgres. A load or delete
 takes the same lease for its own duration (60 s at most, released when it ends); a rebuild that finds one in flight

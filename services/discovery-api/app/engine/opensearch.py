@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from app.engine.types import (
     DEFAULT_VECTOR_PROFILE,
+    AttributeUpdate,
     BucketSpec,
     DocumentEmbedder,
     EmbeddingSpec,
@@ -22,6 +23,7 @@ from app.engine.types import (
     Rebuild,
     Rerank,
     SuggestPage,
+    UpdateEvidence,
     VectorProfile,
 )
 from app.ingest import ProductRecord
@@ -120,8 +122,16 @@ class OpenSearchEngine:
     ) -> LoadEvidence:
         return products.load_products(self.client, records, index, embed=embed)
 
+    def update_attributes(
+        self, index: str, updates: Sequence[AttributeUpdate], *, max_attributes: int
+    ) -> UpdateEvidence:
+        return products.update_attributes(self.client, index, updates, max_attributes=max_attributes)
+
     def delete_product(self, index: str, product_id: str) -> bool:
         return self.client.delete_document(index, product_id)
+
+    def delete_products(self, index: str, product_ids: Sequence[str]) -> list[str]:
+        return products.delete_products(self.client, index, product_ids)
 
     def existing_product_ids(self, index: str, product_ids: Sequence[str]) -> set[str]:
         distinct = list(dict.fromkeys(product_ids))

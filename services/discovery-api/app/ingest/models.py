@@ -35,6 +35,33 @@ def _clean_text(key: str, value: str) -> str:
     return text
 
 
+def clean_attributes(value: dict[str, AttributeValue]) -> dict[str, AttributeValue]:
+    """The attributes as stored, texts trimmed; ``ValueError`` for a key or value outside the limits."""
+    if len(value) > MAX_ATTRIBUTES:
+        raise ValueError(f"at most {MAX_ATTRIBUTES} attributes per product")
+    clean: dict[str, AttributeValue] = {}
+    for key, item in value.items():
+        check_attribute_key(key)
+        if isinstance(item, bool):
+            clean[key] = item
+        elif isinstance(item, str):
+            clean[key] = _clean_text(key, item)
+        elif isinstance(item, (int, float)):
+            if not math.isfinite(item):
+                raise ValueError(f"attribute '{key}': numbers must be finite")
+            clean[key] = item
+        else:
+            if not 1 <= len(item) <= MAX_ATTRIBUTE_LIST:
+                raise ValueError(f"attribute '{key}': a list needs 1 to {MAX_ATTRIBUTE_LIST} items")
+            clean[key] = [_clean_text(key, entry) for entry in item]
+    return clean
+
+
+def check_attribute_key(key: str) -> None:
+    if not _ATTRIBUTE_KEY.match(key):
+        raise ValueError(f"attribute key '{key[:50]}' must match {ATTRIBUTE_KEY_PATTERN}")
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -65,25 +92,7 @@ class ProductRecord(_Model):
     @field_validator("attributes")
     @classmethod
     def attributes_valid(cls, value: dict[str, AttributeValue]) -> dict[str, AttributeValue]:
-        if len(value) > MAX_ATTRIBUTES:
-            raise ValueError(f"at most {MAX_ATTRIBUTES} attributes per product")
-        clean: dict[str, AttributeValue] = {}
-        for key, item in value.items():
-            if not _ATTRIBUTE_KEY.match(key):
-                raise ValueError(f"attribute key '{key[:50]}' must match {ATTRIBUTE_KEY_PATTERN}")
-            if isinstance(item, bool):
-                clean[key] = item
-            elif isinstance(item, str):
-                clean[key] = _clean_text(key, item)
-            elif isinstance(item, (int, float)):
-                if not math.isfinite(item):
-                    raise ValueError(f"attribute '{key}': numbers must be finite")
-                clean[key] = item
-            else:
-                if not 1 <= len(item) <= MAX_ATTRIBUTE_LIST:
-                    raise ValueError(f"attribute '{key}': a list needs 1 to {MAX_ATTRIBUTE_LIST} items")
-                clean[key] = [_clean_text(key, entry) for entry in item]
-        return clean
+        return clean_attributes(value)
 
     @field_validator("title")
     @classmethod

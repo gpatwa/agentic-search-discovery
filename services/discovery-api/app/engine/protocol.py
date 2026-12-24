@@ -16,6 +16,7 @@ from typing import Protocol
 
 from app.engine.types import (
     DEFAULT_VECTOR_PROFILE,
+    AttributeUpdate,
     BucketSpec,
     DocumentEmbedder,
     EmbeddingSpec,
@@ -25,6 +26,7 @@ from app.engine.types import (
     Rebuild,
     Rerank,
     SuggestPage,
+    UpdateEvidence,
     VectorProfile,
 )
 from app.ingest import ProductRecord
@@ -91,8 +93,17 @@ class SearchEngine(Protocol):
     ) -> LoadEvidence:
         """Upsert products by ``product_id``, with vectors from ``embed`` when given."""
 
+    def update_attributes(
+        self, index: str, updates: Sequence[AttributeUpdate], *, max_attributes: int
+    ) -> UpdateEvidence:
+        """Change some attributes of existing products, visible to the next search. Never creates a product, and keeps
+        its other fields and its vector. Each product changes completely or not at all."""
+
     def delete_product(self, index: str, product_id: str) -> bool:
         """Delete one product, visible to the next search; True if it existed."""
+
+    def delete_products(self, index: str, product_ids: Sequence[str]) -> list[str]:
+        """Delete products, visible to the next search; returns the IDs that did not exist."""
 
     def existing_product_ids(self, index: str, product_ids: Sequence[str]) -> set[str]:
         """Which of the distinct ``product_ids`` the index holds (no documents read)."""

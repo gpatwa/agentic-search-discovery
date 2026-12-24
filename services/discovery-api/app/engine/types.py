@@ -44,6 +44,25 @@ class LoadEvidence:
 
 
 @dataclass(frozen=True)
+class AttributeUpdate:
+    """Attributes to set and to remove on one product; everything else about the product stays as it is."""
+
+    product_id: str
+    set: Mapping[str, object]
+    remove: tuple[str, ...] = ()
+
+
+UpdateRefusal = Literal["type_conflict", "too_many_attributes", "busy"]
+
+
+@dataclass(frozen=True)
+class UpdateEvidence:
+    accepted: int  # products now holding the values, including those that already did
+    not_found: tuple[str, ...]
+    failed: tuple[tuple[str, UpdateRefusal], ...]  # these products are unchanged
+
+
+@dataclass(frozen=True)
 class Rebuild:
     previous_index: str
     index: str

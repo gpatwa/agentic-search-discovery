@@ -43,6 +43,8 @@ ROUTE_PLANES: dict[tuple[str, str], Plane] = {
     ("GET", "/v1/catalog/rebuilds/{job_id}"): CONTROL,
     ("POST", "/v1/catalog/rebuilds/{job_id}/cancel"): CONTROL,
     ("PUT", "/v1/catalog/products"): CONTROL,
+    ("PATCH", "/v1/catalog/products"): CONTROL,
+    ("POST", "/v1/catalog/products/delete"): CONTROL,
     ("DELETE", "/v1/catalog/products/{product_id}"): CONTROL,
     # Usage and analytics reads.
     ("GET", "/v1/usage"): CONTROL,

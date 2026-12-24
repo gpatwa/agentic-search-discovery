@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib.parse import quote
 
 import httpx
@@ -165,19 +165,24 @@ class OpenSearchClient:
 
     def bulk(self, index: str, documents: list[tuple[str, Mapping[str, Any]]]) -> list[int]:
         """Upsert documents by ID; returns one HTTP-style status per document, in order."""
-        lines: list[str] = []
+        lines: list[Mapping[str, Any]] = []
         for document_id, document in documents:
-            lines.append(json.dumps({"index": {"_index": index, "_id": document_id}}))
-            lines.append(json.dumps(document, separators=(",", ":")))
+            lines.append({"index": {"_index": index, "_id": document_id}})
+            lines.append(document)
+        return [int(item.get("status", 500)) for item in self.bulk_actions(lines, len(documents))]
+
+    def bulk_actions(self, lines: Sequence[Mapping[str, Any]], actions: int) -> list[dict[str, Any]]:
+        """Send ``_bulk`` lines holding ``actions`` actions; returns each action's result, in order."""
+        content = "\n".join(json.dumps(line, separators=(",", ":")) for line in lines) + "\n"
         response = self._request(
-            "POST", "/_bulk", content="\n".join(lines) + "\n", headers={"Content-Type": "application/x-ndjson"}
+            "POST", "/_bulk", content=content, headers={"Content-Type": "application/x-ndjson"}
         )
         if response.status_code != 200:
             raise OpenSearchError(f"bulk failed (HTTP {response.status_code})")
         items = response.json().get("items", [])
-        if len(items) != len(documents):
+        if len(items) != actions:
             raise OpenSearchError("bulk response did not match the request")
-        return [int(next(iter(item.values())).get("status", 500)) for item in items]
+        return [dict(next(iter(item.values()))) for item in items]
 
     def delete_document(self, index: str, document_id: str) -> bool:
         """Delete one document; True if it existed. Refreshes so the next search no longer sees it."""
