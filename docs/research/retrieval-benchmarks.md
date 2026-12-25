@@ -97,6 +97,34 @@ By query length, suggestions lowered hybrid nDCG for 2 to 3 word queries (-0.053
 
 Conclusion: with a real embedding model, LLM expansion does not help hybrid search here, which agrees with the earlier ESCI result on a lexical baseline. The intent layer stays off.
 
+## Keyword matching and product type (WANDS, live OpenSearch)
+
+Method: `scripts/wands_keyword_benchmark.py` loads WANDS products into a temporary index on a local OpenSearch with the
+service's own mapping and loader (title = `product_name`, description, bullets = `product_features`,
+`attributes.category` = `product_class`, at most 255 characters) and runs every judged query through the service's
+own `search_page`, with `category` searched and 10 results per page. Reported: nDCG@10 (gains Exact 1, Partial 0.5,
+both assumed; unjudged products count as irrelevant), queries with fewer than 10 results, queries with none, and the
+median total. `--baseline` gives a paired bootstrap interval for the per-query difference from an earlier run. Keyword
+search only; hybrid search is not measured. The rule's constants were chosen on WANDS, so a WANDS result is not a
+held-out estimate.
+
+Result on 2026-12-25 (OpenSearch 3.10.1, one node, 42,994 products, 480 queries, before and after the change):
+
+| | Before | After |
+|---|---|---|
+| nDCG@10 | 0.571 | 0.778 |
+| Queries with fewer than 10 results | 137 | 1 |
+| Queries with no result | 1 | 1 |
+| Median products found | 62.5 | 296.5 |
+| Search time, p50 / p95 (local, one request at a time) | 3.8 / 11.5 ms | 13.0 / 23.1 ms |
+
+299 queries improve by more than 0.01 and 66 get worse. Most of the gain comes from no longer hiding products that
+miss a word; reading the product type adds about 0.01. A perfect product type would add about 0.04, measured on an
+earlier version of the rule, and the vote names the judged class for about 72% of queries. Preferring colour, material
+or style values that the query names changed the score by less than 0.001, so it was left out. The time grows because
+a search now makes two requests or more. The two timings used indexes with different sample attributes, so they are
+approximate.
+
 ## Not covered
 
 - Full-catalogue scale on TREC (1.1 million products): only pools were scored.

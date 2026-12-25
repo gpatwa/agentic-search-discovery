@@ -90,6 +90,7 @@ export type ProductSearchResponse = {
   applied_rules: string[];
   expanded_queries: string[];
   rewritten_query: string | null;
+  understood?: { attribute: string; types: { value: string; share: number }[] } | null;
   error: { code: string; message: string } | null;
 };
 export type PreviewResponse = { with_merchandising: ProductSearchResponse; without_merchandising: ProductSearchResponse };

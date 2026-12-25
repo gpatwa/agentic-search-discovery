@@ -170,7 +170,7 @@ def test_unknown_key_is_empty_and_sends_no_aggregation(cluster, api, monkeypatch
     found = _search(api, key, facets=["nothing", "category"])
     assert found["facets"]["nothing"] == {"type": "values", "values": [], "min": None, "max": None, "count": 0}
     assert _values(found["facets"]["category"])[0] == ("Sofas", 3)
-    assert set(bodies[0]["aggs"]) == {"facet_category"}
+    assert set(bodies[-1]["aggs"]) == {"facet_category"}
 
 
 def test_facet_size_caps_values_and_ties_break_by_value(cluster, api) -> None:  # noqa: F811
@@ -191,7 +191,7 @@ def test_aggregations_come_from_the_widened_run(cluster, api, monkeypatch) -> No
         response = original(request)
         if request.url.path.endswith("/_search"):
             body = json.loads(request.content)
-            seen.append((body["query"]["multi_match"]["operator"], response.json()))
+            seen.append((_rule(body), body, response.json()))
         return response
 
     monkeypatch.setattr(
@@ -199,8 +199,9 @@ def test_aggregations_come_from_the_widened_run(cluster, api, monkeypatch) -> No
     )
     found = _search(api, key, "grey chair", facets=["category"])  # no product has both words: widen to any word
     assert found["match"] == "any" and found["total_matches"] == 2
-    assert [operator for operator, _ in seen] == ["and", "or"]
-    assert "aggregations" in seen[0][1] and seen[0][1]["hits"]["total"]["value"] == 0
+    assert [rule for rule, _, _ in seen] == ["all", "any", "any"]  # the type vote, widened, then the results
+    assert [("aggs" in body) for _, body, _ in seen] == [False, False, True]
+    assert seen[0][2]["hits"]["total"]["value"] == 0
     assert _values(found["facets"]["category"]) == [("Chairs", 1), ("Sofas", 1)]
 
 
@@ -241,9 +242,9 @@ def test_one_filtered_key_keeps_its_other_values(cluster, api, monkeypatch) -> N
     assert found["total_matches"] == 4  # P1, P2, P3 and P5 ("sofas"): the filter ignores case
     assert _values(found["facets"]["category"]) == [("Sofas", 3), ("Tables", 1), ("sofas", 1)]
     assert _values(found["facets"]["brand"]) == [("Acme", 2), ("Zed", 1)]  # no filter on brand: the results
-    (body,) = bodies  # one request: the hits are post-filtered, the category aggregation is not
+    _, body = bodies  # after the type vote, one request: the hits are post-filtered, the category aggregation is not
     assert body["post_filter"] == {"term": {"attributes.category": {"value": "Sofas", "case_insensitive": True}}}
-    assert "multi_match" in body["query"]  # nothing is left to filter in the query itself
+    assert "Sofas" not in json.dumps(body["query"]["bool"]["filter"])  # nothing is left to filter in the query itself
     assert body["aggs"]["facet_category"] == {"terms": {
         "field": "attributes.category", "size": 10, "order": [{"_count": "desc"}, {"_key": "asc"}],
     }}
@@ -271,7 +272,7 @@ def test_a_filter_on_a_key_not_faceted_sends_no_post_filter(cluster, api, monkey
     bodies = _bodies(cluster, monkeypatch)
     found = _search(api, key, facets=["category"], filters={"in_stock": True})
     assert found["total_matches"] == 3 and _values(found["facets"]["category"]) == [("Sofas", 2), ("Tables", 1)]
-    assert "post_filter" not in bodies[0] and "filter" not in bodies[0]["aggs"]["facet_category"]
+    assert "post_filter" not in bodies[-1] and "filter" not in bodies[-1]["aggs"]["facet_category"]
 
 
 def test_the_brand_facet_is_never_disjunctive(cluster, api) -> None:  # noqa: F811
@@ -316,11 +317,14 @@ def test_the_word_rule_of_the_results_is_kept_for_the_recount(cluster, api, monk
     found = _search(api, key, "grey chair", facets=["category"], filters={"category": "Chairs"})
     assert found["match"] == "any" and [r["product_id"] for r in found["results"]] == ["P6"]
     assert _values(found["facets"]["category"]) == [("Chairs", 1), ("Sofas", 1)]  # P6 and P1 (grey sofa)
-    operators = [
-        b["query"].get("bool", {}).get("must", [b["query"]])[0]["multi_match"]["operator"]
-        for b in bodies if "multi_match" in json.dumps(b["query"])
-    ]
-    assert operators == ["and", "or", "or"]  # strict, widened, then the recount widened without trying strict
+    rules = [_rule(b) for b in bodies if "multi_match" in json.dumps(b["query"])]
+    # The type vote, strict then widened; the results and the recount are widened without trying strict again.
+    assert rules == ["all", "any", "any", "any"]
+
+
+def _rule(body: dict) -> str:
+    """The word rule a keyword request used: the strict one has the ``2<75%`` clause."""
+    return "all" if "minimum_should_match\": \"2<75%" in json.dumps(body["query"]) else "any"
 
 
 def _failing_on(cluster, monkeypatch, failing: int) -> list[dict]:  # type: ignore[no-untyped-def]  # noqa: F811
@@ -357,12 +361,13 @@ def test_a_failed_recount_falls_back_to_counting_the_results(
     key = _catalogue(api)
     if not hybrid:
         _hide(api, key, "P2")  # rules rank the results here
-    # Keyword with rules: the main search, then the recount. Hybrid: main keyword, main vector, then the recount.
-    bodies = _failing_on(cluster, monkeypatch, 3 if hybrid else 2)
+    # Keyword with rules: the type vote, the main search, then the recount. Hybrid: the vote, main keyword, main
+    # vector, then the recount.
+    bodies = _failing_on(cluster, monkeypatch, 4 if hybrid else 3)
     with caplog.at_level("WARNING", logger="app.opensearch.products"):
         found = _search(api, key, facets=["category", "brand"], filters={"category": "Sofas"})
     assert found.get("error") is None and found["retrieval"] == ("hybrid" if hybrid else "lexical")
-    assert len(bodies) == (3 if hybrid else 2)
+    assert len(bodies) == (4 if hybrid else 3)
     assert found["total_matches"] >= 3 and all(r["attributes"]["category"].lower() == "sofas" for r in found["results"])
     # category is counted over the results, as with no disjunctive facets.
     counted = dict(_values(found["facets"]["category"]))
@@ -388,7 +393,7 @@ def test_a_ranked_search_with_no_filtered_faceted_key_sends_no_extra_request(clu
     bodies = _bodies(cluster, monkeypatch)
     found = _search(api, key, facets=["category", "brand"], filters={"in_stock": True})
     assert found["applied_rules"] and found["total_matches"] == 2  # P3, P4: P1 is hidden
-    assert len(bodies) == 1 and "post_filter" not in bodies[0]
+    assert len(bodies) == 2 and "post_filter" not in bodies[1]  # the type vote and the results
     assert _values(found["facets"]["category"]) == [("Sofas", 1), ("Tables", 1)]
 
 

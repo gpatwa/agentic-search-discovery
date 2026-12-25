@@ -90,6 +90,7 @@ export function PreviewPage() {
 
   const without = result?.without_merchandising.results ?? [];
   const withResults = result?.with_merchandising.results ?? [];
+  const understood = result?.with_merchandising.understood;
   const gone = without.filter((product) => !withResults.some((other) => other.product_id === product.product_id));
 
   return <>
@@ -121,6 +122,7 @@ export function PreviewPage() {
       {loading && <Loading label="Running preview…" />}
       {result && !loading && <>
         <p className="rules-summary-line">Results for “{ranQuery}”</p>
+        {understood && <p className="rules-meta">Understood as: {understood.types.map((type) => type.value).join(', ')}</p>}
         <div className="rules-columns">
           <div>
             <Column heading="Without merchandising" response={result.without_merchandising} ruleNames={ruleNames} />

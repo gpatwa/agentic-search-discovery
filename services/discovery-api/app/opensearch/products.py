@@ -65,6 +65,7 @@ from app.engine.types import (  # noqa: F401
     StoredProduct,
     SuggestedProduct,
     SuggestPage,
+    Understanding,
     UpdateEvidence,
     UpdateRefusal,
     VectorProfile,
@@ -74,6 +75,7 @@ from app.engine.types import (  # noqa: F401
 )
 from app.ingest import IngestError, ProductRecord, verify_subset
 from app.opensearch.client import OpenSearchClient, OpenSearchError, OpenSearchUnavailable
+from app.query.product_type import type_attribute, understand
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,13 @@ TASK_CANCEL_WAIT_SECONDS = 30.0  # how long a stopped rebuild waits for its canc
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
 ATTRIBUTE_SEARCH_WEIGHT = 1  # a searchable attribute counts below the title and the brand
 ATTRIBUTE_EXAMPLES = 3
+TEXT_VERSION = 2  # how product_text analyzes; an index with an older one needs a rebuild (2: plural folding)
+# The keyword matching rule, measured on WANDS.
+MIN_SHOULD_MATCH = "2<75%"  # one or two words are all needed; longer queries about three quarters, across fields
+WIDEN_BELOW = 10  # fewer products than a first page: any word counts instead
+ALL_WORDS_BOOST = 5.0  # a product with every word ranks above one with only some
+VOTE_DEPTH = 30  # top products that vote on the product type
+TYPE_BOOST = 10.0  # times a type's vote share: enough to reorder close scores, not to bury a strong text match
 PRODUCT_FIELDS = ("product_id", "locale", "title", "description", "bullets", "brand", "color", "attributes")
 
 def _vector_field(embedding: EmbeddingSpec) -> dict[str, object]:
@@ -137,7 +146,7 @@ def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]
         # Twice the default: a text attribute is two fields, and a catalogue that fitted before must still fit.
         "mapping": {"total_fields": {"limit": 2000}},
     }
-    meta: dict[str, object] = {"mapping_version": PRODUCT_MAPPING_VERSION}
+    meta: dict[str, object] = {"mapping_version": PRODUCT_MAPPING_VERSION, "text_version": TEXT_VERSION}
     properties: dict[str, object] = {
         "product_id": {"type": "keyword"},
         "locale": {"type": "keyword"},
@@ -158,13 +167,19 @@ def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]
         "settings": {
             "index": index_settings,
             "analysis": {
+                # Only folds plurals, so other languages are barely touched.
+                "filter": {"plural_stem": {"type": "stemmer", "language": "minimal_english"}},
                 "analyzer": {
                     "product_text": {
                         "type": "custom",
                         "tokenizer": "standard",
-                        "filter": ["cjk_width", "lowercase", "cjk_bigram"],
+                        # keyword_repeat keeps the word as typed beside its stem, so autocomplete prefixes still match.
+                        "filter": [
+                            "cjk_width", "lowercase", "cjk_bigram", "keyword_repeat", "plural_stem",
+                            "remove_duplicates",
+                        ],
                     }
-                }
+                },
             },
         },
         "mappings": {
@@ -681,6 +696,7 @@ def attribute_mapping(client: OpenSearchClient, index: str) -> AttributeMapping:
             key for key, spec in specs.items()
             if spec["type"] == "keyword" and spec.get("fields", {}).get("text", {}).get("type") == "text"
         ),
+        current_text=mappings.get("_meta", {}).get("text_version", 1) >= TEXT_VERSION,
     )
 
 
@@ -1003,6 +1019,38 @@ def _filtered(query: dict[str, object], locale: str | None, filters: Mapping[str
     return {"bool": {"must": [query], "filter": clauses}} if clauses else query
 
 
+def _keyword_query(
+    texts: Sequence[str], fields: Sequence[str], match: str, boosts: Sequence[Mapping[str, object]]
+) -> dict[str, object]:
+    """The query and its synonym variants as alternatives: a product matches if any does, and scores as its best one.
+
+    Ranking adds up the fields, weighted, and favours products with every word. ``match`` ``all`` also requires most
+    words (``MIN_SHOULD_MATCH``) somewhere in the product; ``boosts`` only reorder.
+    """
+    unweighted = [f.split("^")[0] for f in fields]
+
+    def alternative(query: str) -> dict[str, object]:
+        def across(rule: Mapping[str, str]) -> dict[str, object]:
+            return {"multi_match": {"query": query, "fields": unweighted, "type": "cross_fields", **rule}}
+
+        every = {"constant_score": {"filter": across({"operator": "and"}), "boost": ALL_WORDS_BOOST}}
+        clause: dict[str, object] = {
+            "must": [{"multi_match": {"query": query, "fields": list(fields), "type": "most_fields", "operator": "or"}}],
+            "should": [every, *boosts],
+        }
+        if match == "all":
+            clause["filter"] = [across({"minimum_should_match": MIN_SHOULD_MATCH})]
+        return {"bool": clause}
+
+    alternatives = [alternative(text) for text in texts]
+    return alternatives[0] if len(alternatives) == 1 else {"dis_max": {"queries": alternatives}}
+
+
+def _total(response: Mapping[str, Any]) -> int:
+    total = response.get("hits", {}).get("total", 0)
+    return int(total.get("value", 0) if isinstance(total, dict) else total)
+
+
 def _lexical(
     client: OpenSearchClient,
     text: str,
@@ -1017,37 +1065,38 @@ def _lexical(
     post_filter_keys: Sequence[str] = (),
     match: str | None = None,
     searchable: Sequence[str] = (),
+    boosts: Sequence[Mapping[str, object]] = (),
+    source: Sequence[str] = tuple(_DISPLAY_FIELDS),
 ) -> tuple[int, list[dict[str, Any]], str, dict[str, Any]]:
-    """Every word must match; widen to any word only when no product has them all. Returns total, hits, match.
+    """Most words must match; any word counts when that finds too few products. Returns total, hits, match.
 
     ``variants`` are synonym rewrites of the query: a product matching the query or any variant counts, with the same
-    word rule applied to each. ``total`` counts all pages, so an out-of-range page of a strict result still counts as
-    a strict match and does not widen. ``aggs`` are returned (as ``aggregations``) from the run that produced the hits.
+    word rule applied to each. ``total`` counts all pages, so every page is decided alike. ``aggs`` are returned (as
+    ``aggregations``) from the run that produced the hits.
+
+    Whether to widen is decided without ``filters``, so narrowing by one never switches the rule and can never raise
+    the count; the extra count request is made only when the filtered results are too few to settle it. A query
+    without spaces (Japanese, say) is one word here and never widens: the strict rule already lets a quarter of its
+    character pairs be missing, and any single pair would match almost anything.
 
     The filters on ``post_filter_keys`` go in ``post_filter``: they still bound the hits and ``total`` but not the
     ``aggs``, which apply them themselves (disjunctive facets). ``match`` (``all`` or ``any``) fixes the word rule
-    instead of trying all words first, so a recount without one filter uses the rule the results used.
+    instead of deciding it, so every request of one search uses the same rule.
     """
     filters = filters or {}
     query_filters = {k: v for k, v in filters.items() if k not in post_filter_keys}
     post_clauses = [_attribute_clause(k, filters[k]) for k in post_filter_keys if k in filters]
 
     fields = [*SEARCH_FIELDS, *(f"attributes.{key}.text^{ATTRIBUTE_SEARCH_WEIGHT}" for key in searchable)]
+    texts = (text, *variants[:MAX_VARIANTS])
 
-    def clause(query: str, operator: str) -> dict[str, object]:
-        return {"multi_match": {"query": query, "fields": fields, "type": "best_fields", "operator": operator}}
-
-    def run(operator: str) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
-        alternatives = [clause(q, operator) for q in (text, *variants[:MAX_VARIANTS])]
-        matched = alternatives[0] if len(alternatives) == 1 else {
-            "bool": {"should": alternatives, "minimum_should_match": 1}
-        }
+    def run(rule: str) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
         body: dict[str, object] = {
             "from": offset,
             "size": size,
             "track_total_hits": True,
-            "_source": _DISPLAY_FIELDS,
-            "query": _filtered(matched, locale, query_filters),
+            "_source": list(source),
+            "query": _filtered(_keyword_query(texts, fields, rule, boosts), locale, query_filters),
             "sort": ["_score", {"product_id": "asc"}],
         }
         if post_clauses:
@@ -1055,22 +1104,52 @@ def _lexical(
         if aggs:
             body["aggs"] = dict(aggs)
         response = client.search(index, body)
-        result = response.get("hits", {})
-        total = result.get("total", 0)
         return (
-            int(total.get("value", 0) if isinstance(total, dict) else total),
-            list(result.get("hits", [])),
+            _total(response),
+            list(response.get("hits", {}).get("hits", [])),
             dict(response.get("aggregations") or {}),
         )
 
-    if match is not None:
-        total, hits, found = run("and" if match == "all" else "or")
-        return total, hits, match, found
-    total, hits, found = run("and")
-    if total > 0 or len(text.split()) < 2:
-        return total, hits, "all", found
-    total, hits, found = run("or")
-    return total, hits, "any", found
+    if match is None:
+        total, hits, found = run("all")
+        if total >= WIDEN_BELOW or len(text.split()) < 2:
+            return total, hits, "all", found
+        if filters:
+            unfiltered = {
+                "size": 0, "track_total_hits": True,
+                "query": _filtered(_keyword_query(texts, fields, "all", ()), locale, None),
+            }
+            if _total(client.search(index, unfiltered)) >= WIDEN_BELOW:
+                return total, hits, "all", found
+        match = "any"
+    total, hits, found = run(match)
+    return total, hits, match, found
+
+
+def _understand(
+    client: OpenSearchClient,
+    text: str,
+    *,
+    locale: str | None,
+    index: str,
+    variants: Sequence[str],
+    searchable: Sequence[str],
+) -> tuple[str | None, list[dict[str, object]], Understanding | None]:
+    """One request for the top products' types, without the shopper's filters. Returns the word rule it settled (None
+    if nothing was asked, so the search decides), the boost clauses and what was understood."""
+    key = type_attribute(searchable)
+    if key is None:
+        return None, [], None
+    _, hits, match, _ = _lexical(
+        client, text, offset=0, size=VOTE_DEPTH, locale=locale, index=index, variants=variants,
+        searchable=searchable, source=[f"attributes.{key}"],
+    )
+    understood = understand(text, key, [hit.get("_source", {}).get("attributes", {}).get(key) for hit in hits])
+    boosts: list[dict[str, object]] = [] if understood is None else [
+        {"constant_score": {"filter": {"term": {f"attributes.{key}": t.value}}, "boost": TYPE_BOOST * t.share}}
+        for t in understood.types
+    ]
+    return match, boosts, understood
 
 
 def search_page(
@@ -1104,36 +1183,45 @@ def search_page(
     offset = (page - 1) * page_size
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=())
+    match, boosts, understood = _understand(
+        client, text, locale=locale, index=index, variants=variants, searchable=searchable
+    )
     if rerank is None:
         disjunctive = disjunctive_keys(facets, filters) if facets else ()
         aggs = facet_aggregations(facets, facet_size, filters) if facets else {}
         specs = numeric_bucket_specs(facets, buckets) if facets else {}
         if specs:
-            bounds = interval_bounds(lambda stats: _lexical(
-                client, text, offset=0, size=0, locale=locale, index=index, variants=variants, filters=filters,
-                aggs=stats, post_filter_keys=disjunctive, searchable=searchable,
-            )[3], specs, facets, filters)
+            def run_stats(stats: dict[str, object]) -> dict[str, Any]:
+                nonlocal match  # the first request settles the word rule for the ones after it
+                _, _, match, found = _lexical(
+                    client, text, offset=0, size=0, locale=locale, index=index, variants=variants, filters=filters,
+                    aggs=stats, post_filter_keys=disjunctive, match=match, searchable=searchable,
+                )
+                return found
+
+            bounds = interval_bounds(run_stats, specs, facets, filters)
             aggs.update(bucket_aggregations(specs, bounds, facets, filters))
         total, hits, match, aggregations = _lexical(
             client, text, offset=offset, size=page_size, locale=locale, index=index, variants=variants,
-            filters=filters, aggs=aggs or None, post_filter_keys=disjunctive, searchable=searchable,
+            filters=filters, aggs=aggs or None, post_filter_keys=disjunctive, match=match, searchable=searchable,
+            boosts=boosts,
         )
         found = facets_from_aggregations(aggregations, facets, facet_size) if facets else {}
         return ProductPage(
             total=total, hits=tuple(_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits), match=match,
-            facets=with_buckets_from_aggregations(found, specs, aggregations) if specs else found,
+            understood=understood, facets=with_buckets_from_aggregations(found, specs, aggregations) if specs else found,
         )
 
     def ranked_list(only: Mapping[str, object] | None, word_rule: str | None) -> tuple[list[ProductHit], str]:
         _, hits, match, _ = _lexical(
             client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=only,
-            match=word_rule, searchable=searchable,
+            match=word_rule, searchable=searchable, boosts=boosts,
         )
         return rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits]), match
 
-    ranked, match = ranked_list(filters, None)
+    ranked, match = ranked_list(filters, match)
     return ProductPage(
-        total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match,
+        total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match, understood=understood,
         facets=_ranked_facets(ranked, match, ranked_list, filters, facets, facet_size, buckets),
     )
 
@@ -1327,10 +1415,14 @@ def hybrid_search_page(
     if not text or page < 1 or page_size < 1 or offset + page_size > MAX_WINDOW:
         return ProductPage(total=0, hits=(), retrieval="hybrid")
 
+    rule, boosts, understood = _understand(
+        client, text, locale=locale, index=index, variants=variants, searchable=searchable
+    )
+
     def ranked_list(only: Mapping[str, object] | None, word_rule: str | None) -> tuple[list[ProductHit], str]:
         _, lexical, match, _ = _lexical(
             client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=only,
-            match=word_rule, searchable=searchable,
+            match=word_rule, searchable=searchable, boosts=boosts,
         )
         body = {
             "size": HYBRID_DEPTH,
@@ -1352,9 +1444,10 @@ def hybrid_search_page(
         ranked = [_hit(sources[pid], round(scores[pid], 8)) for pid in fused]
         return (rerank(ranked) if rerank is not None else ranked), match
 
-    ranked, match = ranked_list(filters, None)
+    ranked, match = ranked_list(filters, rule)
     return ProductPage(
         total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match, retrieval="hybrid",
+        understood=understood,
         facets=_ranked_facets(ranked, match, ranked_list, filters, facets, facet_size, buckets),
     )
 

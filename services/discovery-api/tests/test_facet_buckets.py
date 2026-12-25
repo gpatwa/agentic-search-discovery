@@ -150,8 +150,9 @@ def test_the_request_sends_a_range_or_histogram_beside_the_stats(cluster, api, m
     }
     bodies.clear()
     _search(api, key, facets=["price"], facet_buckets={"price": {"interval": 500}})
-    assert bodies[0]["size"] == 0 and set(bodies[0]["aggs"]) == {"facet_price"}  # the bounds pass: stats only
-    assert bodies[1]["aggs"]["facet_price__buckets"]["aggs"]["facet_buckets"] == {"histogram": {
+    _, bounds, results = bodies  # the product-type vote comes first
+    assert bounds["size"] == 0 and set(bounds["aggs"]) == {"facet_price"}  # the bounds pass: stats only
+    assert results["aggs"]["facet_price__buckets"]["aggs"]["facet_buckets"] == {"histogram": {
         "field": "attributes.price", "interval": 500, "min_doc_count": 0,
         "extended_bounds": {"min": 10.0, "max": 2000.0},
     }}
@@ -192,12 +193,12 @@ def test_buckets_only_for_numeric_keys_others_are_answered_as_without(cluster, a
 def test_a_numeric_key_nobody_has_a_value_for_gets_empty_buckets_for_edges_none_for_interval(cluster, api) -> None:  # noqa: F811
     key = _shop(api)
     found = _search(
-        api, key, query="sofa g", facets=["price"], facet_buckets={"price": {"edges": [0, 100]}},
-    )  # "sofa g" matches the product without a price first; "all words" leaves P7 only
+        api, key, query="g", facets=["price"], facet_buckets={"price": {"edges": [0, 100]}},
+    )  # "g" is only in the title of the product without a price, and one word never widens
     assert found["total_matches"] == 1
     assert _spans(found["facets"]["price"]) == [(0, 100, 0), (100, None, 0)]  # the x-axis stays
     interval = _search(
-        api, key, query="sofa g", facets=["price"], facet_buckets={"price": {"interval": 50}},
+        api, key, query="g", facets=["price"], facet_buckets={"price": {"interval": 50}},
     )["facets"]["price"]
     assert interval["buckets"] == [] and interval["count"] == 0
 
@@ -362,7 +363,7 @@ def test_the_interval_bounds_follow_the_same_rule(cluster, api, monkeypatch) -> 
     })
     assert response.status_code == 200, response.text
     assert _spans(response.json()["facets"]["price"]) == [(2000, 2100, 1)]
-    stats_pass = bodies[0]
+    stats_pass = bodies[1]  # after the product-type vote
     assert stats_pass["size"] == 0 and "post_filter" in stats_pass  # the price filter is a post filter here
     assert "price" not in json.dumps(stats_pass["aggs"]["facet_price"]["filter"])  # not in this key's own aggregation
     assert "Tables" in json.dumps(stats_pass["aggs"]["facet_price"]["filter"])  # the category filter is
@@ -397,7 +398,7 @@ def test_rules_mode_falls_back_to_the_results_when_the_recount_fails(cluster, ap
     def flaky(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/_search"):
             seen["searches"] += 1
-            if seen["searches"] > 1:  # the main search worked; the recount does not
+            if seen["searches"] > 2:  # the vote and the main search worked; the recount does not
                 return httpx.Response(500, json={"error": "boom"})
         return real(request)
 

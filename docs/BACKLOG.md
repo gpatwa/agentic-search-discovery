@@ -73,6 +73,10 @@ remove it when the pull request that delivers it merges.
   free-plan limits on products and searches per month, off by default (see CATALOG_API.md, Plans and usage). Request
   rate per key already exists. Left: index size and storage quotas, and a scoped usage export or billing.
 
+- **Query understanding, follow-ups:** plural matching and product-type ranking exist (see CATALOG_API.md, Keyword
+  matching). Left: offline model labels for popular queries (reviewed by a person, served from a snapshot); typo
+  tolerance; and a hybrid benchmark for this change.
+
 ## Agentic roadmap (spike 2026-12-11, see [research/agentic-search-spike.md](research/agentic-search-spike.md))
 
 - **MCP tools (recommended first):** built: `POST /v1/mcp`, off by default (`DISCOVERY_MCP_ENABLED`), with read tools

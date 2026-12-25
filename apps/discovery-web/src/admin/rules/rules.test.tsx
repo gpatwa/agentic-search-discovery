@@ -269,6 +269,18 @@ describe('preview', () => {
     expect(screen.getByText(/Hidden or pushed out: Beta \(B\)/)).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText(/Rules applied: Winter boots/)).toBeInTheDocument());
     expect(screen.getByText(/Synonyms used: sneakers/)).toBeInTheDocument();
+    expect(screen.queryByText(/Understood as/)).not.toBeInTheDocument();
+  });
+
+  it('says which product types the query was understood as', async () => {
+    const understood = { attribute: 'category', types: [{ value: 'Sofas', share: 0.82 }, { value: 'Chairs', share: 0.1 }] };
+    renderConsole('/admin/rules/preview?query=sofa', {
+      ...routes,
+      'POST /v1/merchandising/preview': {
+        body: { without_merchandising: response([]), with_merchandising: response([], { understood }) },
+      },
+    });
+    expect(await screen.findByText('Understood as: Sofas, Chairs')).toBeInTheDocument();
   });
 
   it('does not run without a query and runs on submit', async () => {

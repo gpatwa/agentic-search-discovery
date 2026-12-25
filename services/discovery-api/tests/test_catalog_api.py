@@ -49,8 +49,8 @@ class FakeEmbedder:
 
 
 class FakeCluster:
-    """Per-index documents behind optional aliases. Keyword search matches any query word in the title, ranked by how
-    many match; ``knn`` and the ``exact`` profile's ``knn_score`` script rank by cosine similarity, reported as
+    """Per-index documents behind optional aliases. Keyword search matches query words in the title and searched
+    attributes, ranked by how many match (``_score``); ``knn`` and the ``exact`` profile's ``knn_score`` script rank by cosine similarity, reported as
     OpenSearch does: (1 + cosine) / 2. Supports the alias, reindex and paging calls a rebuild makes."""
 
     def __init__(self) -> None:
@@ -289,6 +289,37 @@ class FakeCluster:
         return {pid: d for pid, d in docs.items() if all(cls._matches(d, c) for c in clauses)}
 
     @classmethod
+    def _score(cls, doc: dict, node: dict) -> float | None:
+        """A keyword query's score for ``doc``, or None when it does not match. ``multi_match`` sees the title and the
+        attribute sub-fields it names: ``cross_fields`` needs all words (``and``) or ``2<75%`` of them across those."""
+        (kind, args), = node.items()
+        if kind == "dis_max":
+            return max((s for s in (cls._score(doc, q) for q in args["queries"]) if s is not None), default=None)
+        if kind == "constant_score":
+            return None if cls._score(doc, args["filter"]) is None else args["boost"]
+        if kind == "bool":
+            if any(cls._score(doc, f) is None for f in args.get("filter", [])):
+                return None
+            required = [cls._score(doc, m) for m in args["must"]]
+            if None in required:
+                return None
+            return sum(required) + sum(cls._score(doc, s) or 0.0 for s in args.get("should", []))
+        if kind == "term":
+            return 1.0 if cls._matches(doc, node) else None
+        assert kind == "multi_match", node
+        words = set(args["query"].lower().split())
+        keys = [f.split("^")[0].split(".")[1] for f in args["fields"] if f.startswith("attributes.")]
+        values = [doc["title"]] + [doc.get("attributes", {}).get(key, "") for key in keys]
+        found = words & set(" ".join(" ".join(v) if isinstance(v, list) else str(v) for v in values).lower().split())
+        needed = 1
+        if args.get("operator") == "and":
+            needed = len(words)
+        elif "minimum_should_match" in args:
+            assert args["minimum_should_match"] == "2<75%", args
+            needed = len(words) if len(words) <= 2 else len(words) * 3 // 4
+        return float(len(found)) if words and len(found) >= needed else None
+
+    @classmethod
     def _search(cls, docs: dict[str, dict], body: dict) -> httpx.Response:
         query = body.get("query", {})
         if "knn" in query or "script_score" in query:
@@ -313,29 +344,18 @@ class FakeCluster:
             ids = sorted(pid for pid in docs if pid > after)[: body["size"]]
             hits = [{"_id": pid, "_source": docs[pid], "sort": [pid]} for pid in ids]
             return httpx.Response(200, json={"hits": {"hits": hits}})
-        if "must" in query.get("bool", {}):
-            docs = cls._filtered(docs, {"bool": {"filter": query["bool"].get("filter", [])}})
-        inner = query["bool"]["must"][0] if "must" in query.get("bool", {}) else query
+        must = query.get("bool", {}).get("must", [])
+        inner = query
+        if must and "multi_match" not in must[0]:  # the locale and filter wrapper around the keyword query
+            docs = cls._filtered(docs, {"bool": {"filter": query["bool"]["filter"]}})
+            inner = must[0]
         if "ids" in inner:  # pinned products fetched by ID
             hits = [{"_id": pid, "_score": 1.0, "_source": docs[pid]} for pid in inner["ids"]["values"] if pid in docs]
             return httpx.Response(200, json={"hits": {"total": {"value": len(hits)}, "hits": hits}})
-        clauses = [c["multi_match"] for c in inner["bool"]["should"]] if "bool" in inner else [inner["multi_match"]]
-        alternatives = [(set(c["query"].lower().split()), c.get("operator")) for c in clauses]  # query plus rewrites
-        # The title, and any attribute sub-field the query names; all words must be in one field for ``and``.
-        keys = [f.split(".")[1] for f in clauses[0].get("fields", []) if f.startswith("attributes.")]
-
-        def texts(d: dict) -> list[set[str]]:
-            values = [d["title"]] + [d.get("attributes", {}).get(key, "") for key in keys]
-            return [set(" ".join(v if isinstance(v, list) else [v]).lower().split()) for v in values]
-
         scored = sorted(
-            ((max(
-                len(words & field) if operator != "and" or words <= field else 0
-                for words, operator in alternatives for field in texts(d)
-            ), pid) for pid, d in docs.items()),
-            key=lambda item: (-item[0], item[1]),
+            ((cls._score(d, inner), pid) for pid, d in docs.items()), key=lambda item: (-(item[0] or 0), item[1])
         )
-        matched = [{"_id": pid, "_score": float(s), "_source": docs[pid]} for s, pid in scored if s > 0]
+        matched = [{"_id": pid, "_score": float(s), "_source": docs[pid]} for s, pid in scored if s is not None]
         # ``post_filter`` bounds the hits and the total but not the aggregations, as in OpenSearch.
         kept = cls._filtered({hit["_id"]: hit["_source"] for hit in matched}, body.get("post_filter"))
         hits = [hit for hit in matched if hit["_id"] in kept]

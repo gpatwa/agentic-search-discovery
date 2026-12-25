@@ -419,7 +419,8 @@ def test_an_index_from_before_attributes_gets_the_mapping_on_the_next_load(clust
     assert _load(api, key, _p("P2", "red sofa", category="x"))["failed"] == []
     assert len(cluster.put_mappings) == 1
     assert _ids(_search(api, key, filters={"category": "X"})) == ["P2"]
-    assert api.get("/v1/account", headers=key).json()["reindex_needed"] is False  # no model: nothing to rebuild
+    # No model, but the index predates plural folding, so a rebuild is still wanted.
+    assert api.get("/v1/account", headers=key).json()["reindex_needed"] is True
 
 
 def test_a_new_index_needs_no_mapping_update(cluster, api) -> None:  # noqa: F811
