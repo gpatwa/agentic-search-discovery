@@ -44,7 +44,7 @@ describe('Import products', () => {
     expect(screen.getByLabelText('Type for price')).toHaveValue('number');
     expect(screen.getByLabelText(/Also add as a filter attribute \(brand_name\)/)).toBeChecked();
     expect(screen.getByLabelText('Locale for all products')).toHaveValue('us');
-    expect(screen.getByText(/cannot be changed later/)).toBeInTheDocument();
+    expect(screen.getByText(/changing it later takes a full catalogue sync/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Check rows' }));
     await screen.findByRole('heading', { name: 'Check the rows' });
     expect(counts('Total rows')).toHaveTextContent('3');
