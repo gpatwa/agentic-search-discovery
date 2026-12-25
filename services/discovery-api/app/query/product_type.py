@@ -25,7 +25,7 @@ def type_attribute(searchable: Sequence[str]) -> str | None:
     return next((key for key in TYPE_ATTRIBUTES if key in searchable), None)
 
 
-def _words(text: str) -> list[str]:
+def fold_words(text: str) -> list[str]:
     """Lower-cased words with a simple plural fold, only to compare a query with type names."""
     return [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
             for w in re.findall(r"\w+", text.lower())]
@@ -42,11 +42,11 @@ def understand(query: str, attribute: str, found: Iterable[object]) -> Understan
             votes[value] = votes.get(value, 0.0) + 1 / (rank + RANK_OFFSET)
     if not votes:
         return None
-    words = _words(query)
+    words = fold_words(query)
     total = sum(votes.values())
     shares = {value: vote / total for value, vote in votes.items()}
     for value in shares:
-        named_words = set(_words(value))
+        named_words = set(fold_words(value))
         overlap = len(named_words & set(words))
         if overlap:
             last = LAST_WORD_BONUS if words[-1] in named_words else 0.0
