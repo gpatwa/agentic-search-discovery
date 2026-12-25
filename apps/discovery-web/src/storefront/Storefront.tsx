@@ -102,7 +102,7 @@ function Shop({ apiKey }: { apiKey: string }) {
       {loading ? <p className="eyebrow">Searching…</p> : shown && <>
         <p className="eyebrow">{total.toLocaleString()} {total === 1 ? 'product' : 'products'}</p>
         {response.rewritten_query && <p className="product-meta">Showing results for {response.rewritten_query}.</p>}
-        {response.match === 'any' && total > 0 && <p className="product-meta">No product matched every word, so these match some of them.</p>}
+        {response.match === 'any' && total > 0 && <p className="product-meta">Few products matched closely, so these match some of the words.</p>}
       </>}
     </div>
     {!attempt && <section className="store-start" aria-label="Start searching"><p>Try one of these searches.</p><SuggestedQueries onPick={pick} /></section>}

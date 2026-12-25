@@ -166,8 +166,9 @@ class SearchEngine(Protocol):
         buckets: Mapping[str, BucketSpec] | None = None,
         searchable: Sequence[str] = (),
     ) -> ProductPage:
-        """Keyword search. Every word must match, widening to any word when nothing does (``ProductPage.match``).
-        ``searchable`` names text attribute keys matched besides the product's own fields.
+        """Keyword search. Most words must match; any word counts when that finds too few (``ProductPage.match``),
+        decided without ``filters``. ``searchable`` names text attribute keys matched besides the product's own fields;
+        a product-type key among them lets the query be read as a type, which reorders (``ProductPage.understood``).
         ``variants`` are synonym expansions searched alongside the query; ``rerank`` reorders a fixed window
         (merchandising rules); ``facets`` maps each requested key to its kind (``app.engine.types.facet_kinds``).
 

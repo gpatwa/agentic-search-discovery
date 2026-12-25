@@ -2,9 +2,9 @@
 
 Products are catalog items, not user-generated experiences, so this route applies no age or safety eligibility
 gate and carries no user profile: the owner can overrule that in the scope doc. This route is lexical (BM25); the
-catalogue API runs the same service hybrid when an account's index holds vectors. A multi-word query must match every
-word, and widens to any word only when nothing does. It is available only with ``DISCOVERY_SEARCH_BACKEND=opensearch``; there is no in-memory fallback, so a cluster failure
-returns a typed error with no results rather than silently serving something else. When auth is on, a valid bearer
+catalogue API runs the same service hybrid when an account's index holds vectors. Most words of a query must match,
+and any word counts when that finds too few products (``app.opensearch.products``). It is available only with
+``DISCOVERY_SEARCH_BACKEND=opensearch``; there is no in-memory fallback, so a cluster failure returns a typed error with no results rather than silently serving something else. When auth is on, a valid bearer
 token is required like every other route; the request body carries no identity.
 """
 
@@ -243,6 +243,20 @@ class ProductSearchError(BaseModel):
     message: str
 
 
+class UnderstoodType(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    value: str
+    share: float = Field(description="This type's part of the weighted votes, 0 to 1.")
+
+
+class Understood(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    attribute: str
+    types: list[UnderstoodType]
+
+
 class ProductSearchResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -265,6 +279,10 @@ class ProductSearchResponse(BaseModel):
         default_factory=dict,
         description="Counts per requested key, over the products total_matches counts; a key that also has a "
         "filter is counted with every filter but its own (disjunctive). Empty unless requested.",
+    )
+    understood: Understood | None = Field(
+        default=None,
+        description="The product types the query was read as; their products are ranked higher, none added or hidden.",
     )
     error: ProductSearchError | None = None
 
@@ -382,6 +400,10 @@ class ProductSearchService:
             match=found.match,
             retrieval="hybrid" if found.retrieval == "hybrid" else "lexical",
             facets={key: _facet_result(facet) for key, facet in found.facets.items()},
+            understood=None if found.understood is None else Understood(
+                attribute=found.understood.attribute,
+                types=[UnderstoodType(value=t.value, share=round(t.share, 2)) for t in found.understood.types],
+            ),
         )
 
 

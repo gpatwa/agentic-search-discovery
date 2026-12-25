@@ -44,6 +44,7 @@ class AttributeMapping:
 
     types: Mapping[str, str] = field(default_factory=dict)  # key -> keyword, boolean or double
     text_keys: frozenset[str] = frozenset()  # text keys a keyword search can match (the rest are filter-only)
+    current_text: bool = True  # False: the index analyzes text the old way until it is rebuilt
 
 
 @dataclass(frozen=True)
@@ -190,12 +191,27 @@ class Facet:
 
 
 @dataclass(frozen=True)
+class TypeShare:
+    value: str
+    share: float  # of the weighted votes, 0 to 1
+
+
+@dataclass(frozen=True)
+class Understanding:
+    """The product types a query is read as, likeliest first (``app.query.product_type``)."""
+
+    attribute: str
+    types: tuple[TypeShare, ...]
+
+
+@dataclass(frozen=True)
 class ProductPage:
     total: int
     hits: tuple[ProductHit, ...]
-    match: str = "all"  # "all": every word matched; "any": nothing matched them all, so any single word counts
+    match: str = "all"  # "all": the strict word rule; "any": it found too few, so any single word counts
     retrieval: str = "lexical"  # "hybrid": keyword and vector results fused
     facets: Mapping[str, Facet] = field(default_factory=dict)
+    understood: Understanding | None = None  # the types whose products were ranked higher
 
 
 MAX_WINDOW = 1000  # deepest result position a caller can page to; keeps from+size far below OpenSearch's limit

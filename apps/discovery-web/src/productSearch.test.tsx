@@ -44,7 +44,7 @@ describe('ProductSearch', () => {
     render(<ProductSearch client={client} />);
     fireEvent.change(search(), { target: { value: 'red shoes' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-    expect(await screen.findByText(/No product matched every word/)).toBeInTheDocument();
+    expect(await screen.findByText(/Few products matched closely/)).toBeInTheDocument();
   });
 
   it('shows an empty state', async () => {

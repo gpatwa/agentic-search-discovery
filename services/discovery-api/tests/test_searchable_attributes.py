@@ -89,12 +89,12 @@ def _put(api: TestClient, key: dict, keys: list[str] | None) -> dict:
 
 
 def _keyword_fields(requests: list) -> list[list[str]]:
-    """The fields of every multi_match sent, in order."""
+    """The fields of every ranking (``most_fields``) multi_match sent, in order."""
     found: list[list[str]] = []
 
     def walk(node: object) -> None:
         if isinstance(node, dict):
-            if "multi_match" in node:
+            if node.get("multi_match", {}).get("type") == "most_fields":
                 found.append(node["multi_match"]["fields"])
             for value in node.values():
                 walk(value)
@@ -136,7 +136,7 @@ def test_a_category_is_found_by_keyword_search_by_default(cluster, requests, api
     assert _keyword_fields(requests)[-1] == _with("category")
 
 
-def test_without_searchable_attributes_the_query_is_as_before(cluster, requests, api) -> None:  # noqa: F811
+def test_without_searchable_attributes_only_the_product_fields_are_queried(cluster, requests, api) -> None:  # noqa: F811
     plain, _ = _account(api, _p("P1", "grey sofa", supplier="Acme", price=3), name="Plain")
     none, _ = _account(api, _p("P1", "grey sofa", category="Sofas"), name="None")
     _put(api, none, [])
@@ -144,8 +144,14 @@ def test_without_searchable_attributes_the_query_is_as_before(cluster, requests,
         del requests[:]
         assert _ids(api, key, "sofa") == ["P1"]
         (body,) = [b for _, path, b in requests if path.endswith("/_search")]
-        assert body["query"] == {"multi_match": {
-            "query": "sofa", "fields": list(SEARCH_FIELDS), "type": "best_fields", "operator": "and",
+        plain_fields = ["title", "brand", "color", "bullets", "description"]
+        across = {"query": "sofa", "fields": plain_fields, "type": "cross_fields"}
+        assert body["query"] == {"bool": {
+            "must": [{"multi_match": {
+                "query": "sofa", "fields": list(SEARCH_FIELDS), "type": "most_fields", "operator": "or",
+            }}],
+            "should": [{"constant_score": {"filter": {"multi_match": {**across, "operator": "and"}}, "boost": 5.0}}],
+            "filter": [{"multi_match": {**across, "minimum_should_match": "2<75%"}}],
         }}
 
 

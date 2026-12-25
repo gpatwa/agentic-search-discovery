@@ -137,7 +137,7 @@ export function ProductSearch({ client }: { client: Pick<DiscoveryClient, 'searc
     <div className="product-status" role="status" aria-live="polite">
       {loading ? <p className="eyebrow">Searching products…</p> : showResults && <>
         <p className="eyebrow">{total.toLocaleString()} {total === 1 ? 'product' : 'products'}</p>
-        {response.match === 'any' && total > 0 && <p className="product-meta">No product matched every word, so these match some of them.</p>}
+        {response.match === 'any' && total > 0 && <p className="product-meta">Few products matched closely, so these match some of the words.</p>}
       </>}
     </div>
     {showResults && <div ref={resultsRef} role="region" aria-label="Product results" aria-busy={loading} tabIndex={-1}>

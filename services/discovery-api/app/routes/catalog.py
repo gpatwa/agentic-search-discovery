@@ -132,7 +132,7 @@ _cached_swap: dict[str, float] = {}
 # match, with when they were read. A load can add keys, so every load and rebuild drops both entries; a load in another
 # process is seen by search once the entry is ATTRIBUTE_CACHE_SECONDS old.
 _attribute_types: dict[str, dict[str, str]] = {}
-_text_keys: dict[str, tuple[float, frozenset[str]]] = {}
+_text_keys: dict[str, tuple[float, frozenset[str], bool]] = {}  # the bool: AttributeMapping.current_text
 ATTRIBUTE_CACHE_SECONDS = 60.0
 _account_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
@@ -183,7 +183,7 @@ class AccountResponse(_Model):
     index_vector_profile: VectorProfile | None = Field(description="The profile the index was built with, if any.")
     reindex_needed: bool = Field(
         description="True when the index does not match the account's profile or the configured model, or a chosen "
-        "text attribute cannot be searched until a rebuild."
+        "text attribute cannot be searched until a rebuild, or its text analysis is older (no plural matching)."
     )
     rebuild_in_progress: bool = Field(default=False, description="True while a rebuild job is queued or running.")
     plan: Plan = Field(default="free", description="The account's plan; changed only by the operator.")
@@ -430,8 +430,8 @@ def _attribute_mapping(engine: SearchEngine, index: str, keys: Sequence[str] = (
     ):
         read = engine.attribute_mapping(index)
         types = _attribute_types[index] = dict(read.types)
-        text = _text_keys[index] = (time.monotonic(), read.text_keys)
-    return AttributeMapping(types=types, text_keys=text[1])
+        text = _text_keys[index] = (time.monotonic(), read.text_keys, read.current_text)
+    return AttributeMapping(types=types, text_keys=text[1], current_text=text[2])
 
 
 def _chosen_attributes(account: Account) -> tuple[str, ...]:
@@ -497,7 +497,7 @@ def get_account(account: Account = Depends(require_account)) -> AccountResponse:
         exists = engine.index_exists(account.product_index)
         count = engine.count(account.product_index) if exists else 0
         spec = _index_spec(engine, account.product_index) if exists else None
-        unsearched = bool(exists and _needs_reindex(account, _attribute_mapping(engine, account.product_index)))
+        mapping = _attribute_mapping(engine, account.product_index) if exists else AttributeMapping()
     except EngineError as exc:
         raise _unavailable(exc) from None
     wanted = _spec(account.vector_profile)
@@ -509,7 +509,11 @@ def get_account(account: Account = Depends(require_account)) -> AccountResponse:
         vector_profile=account.vector_profile,
         search="hybrid" if _usable(spec) else "lexical",
         index_vector_profile=spec.profile if spec else None,
-        reindex_needed=unsearched or (exists and wanted is not None and spec != wanted),
+        reindex_needed=exists and (
+            not mapping.current_text
+            or bool(_needs_reindex(account, mapping))
+            or (wanted is not None and spec != wanted)
+        ),
         rebuild_in_progress=rebuilds is not None and rebuilds.active(account.account_id) is not None,
         plan=account.plan,
     )

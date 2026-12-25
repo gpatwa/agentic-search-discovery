@@ -31,7 +31,7 @@ DOCS = {
 class FakeCluster:
     def __init__(self, status: int = 200) -> None:
         self.bodies: list[dict] = []
-        self.operators: list[str] = []
+        self.rules: list[str] = []
         self.status = status
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -41,16 +41,17 @@ class FakeCluster:
         self.bodies.append(body)
         query = body["query"]
         locale = None
-        if "bool" in query:
+        if "filter" in query["bool"] and "multi_match" not in query["bool"]["must"][0]:  # the locale wrapper
             locale = query["bool"]["filter"][0]["term"]["locale"]
             query = query["bool"]["must"][0]
-        words = set(query["multi_match"]["query"].lower().split())
-        every = query["multi_match"]["operator"] == "and"
-        self.operators.append(query["multi_match"]["operator"])
+        words = set(query["bool"]["must"][0]["multi_match"]["query"].lower().split())
+        every = "filter" in query["bool"]  # the strict rule; with these two-field titles: all of one or two words
+        needed = len(words) if len(words) <= 2 else len(words) * 3 // 4
+        self.rules.append("all" if every else "any")
         matched = [
             (pid, doc)
             for pid, doc in sorted(DOCS.items())
-            if (words <= set(doc["title"].split()) if every else words & set(doc["title"].split()))
+            if len(words & set(doc["title"].split())) >= (needed if every else 1)
             and (locale is None or doc["locale"] == locale)
         ]
         page = matched[body["from"] : body["from"] + body["size"]]
@@ -165,18 +166,15 @@ def test_route_requires_a_token_when_auth_is_on() -> None:
     assert TestClient(application).post(URL, json={"query": "shoe"}).status_code == 401
 
 
-def test_every_word_must_match_and_widening_happens_only_when_nothing_does(
-    client: TestClient, cluster: FakeCluster
-) -> None:
-    strict = _post(client, query="running shoe 3").json()
-    assert strict["match"] == "all" and [r["product_id"] for r in strict["results"]] == ["P03"]
-    assert cluster.operators == ["and"]
+def test_few_strict_matches_widen_to_any_word(client: TestClient, cluster: FakeCluster) -> None:
+    strict = _post(client, query="running shoe").json()  # twelve products have both words
+    assert strict["match"] == "all" and strict["total_matches"] == 12 and cluster.rules == ["all"]
 
-    cluster.operators.clear()
+    cluster.rules.clear()
     wide = _post(client, query="shoe purple").json()
-    assert wide["match"] == "any" and wide["total_matches"] == 12 and cluster.operators == ["and", "or"]
+    assert wide["match"] == "any" and wide["total_matches"] == 12 and cluster.rules == ["all", "any"]
 
 
 def test_a_single_word_never_widens(client: TestClient, cluster: FakeCluster) -> None:
     assert _post(client, query="purple").json()["total_matches"] == 0
-    assert cluster.operators == ["and"]
+    assert cluster.rules == ["all"]

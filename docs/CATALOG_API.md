@@ -228,12 +228,45 @@ rebuilt once, with `POST /v1/catalog/reindex` (no model needed) or a full catalo
 
 **Limits.**
 
-- Keyword matching has no stemming: "sofa" does not match "Sofas".
-- On the first, every-word pass all the words must be in one field, as before: "red sofa" is not matched by colour
-  "red" plus category "sofa" until the search widens to any word.
 - Numbers and booleans are not searched. Send codes such as barcodes as text to have them searched.
 - A key that another API process first saw in a load is searched by this one within 60 seconds.
 - An index holds at most 2000 mapped fields. A text attribute key counts as two, a number or boolean as one.
+
+## Keyword matching
+
+This is the keyword search, and the keyword side of hybrid search. It is deterministic; no model is involved.
+
+- **Which products match.** A query of one or two words needs all of them; a longer one about three quarters
+  (`2<75%`). The words may be spread over the title, brand, colour, bullets, description and searched attributes, so
+  "red sofa" finds colour "red" with category "Sofas". The response says `match: "all"`.
+- **Widening.** When that finds fewer than 10 products and the query has more than one word, any word counts and the
+  response says `match: "any"`. The count is taken without the request's `filters` (`locale` applies), so adding a
+  filter never switches the rule and never raises the count; a narrow filter can leave no results. Words are separated
+  by spaces: Japanese or Chinese text written without them is one word and does not widen (the rule already lets a
+  quarter of its character pairs be missing).
+- **Ranking.** Matches in several fields add up, with the title and brand counting more, and products with every word
+  rank higher.
+- **Synonyms.** The query and each rewrite are matched and scored by the same rule; a product scores as its best one.
+- **Plurals.** A plural and its singular match each other ("sofa", "Sofas"). Only plural endings are folded, by
+  OpenSearch's `minimal_english` stemmer, so irregular forms such as "shelves" and "shelf" do not necessarily match,
+  and there is no other stemming. Misspellings are not corrected.
+- **An index made before plural matching** keeps working as it did, and `GET /v1/account` reports
+  `reindex_needed: true`. Rebuild it once with `POST /v1/catalog/reindex` (or a full catalogue sync).
+
+### Product type
+
+If one of `product_type`, `category`, `product_category`, `subcategory`, `type` or `categories` is searched (the first
+that is, in that order), the query is read as a product type: the top 30 matches, ignoring `filters`, vote for their
+values, higher ranks counting more, and a value named in the query counts more still. Products of the up to three
+likeliest values are ranked higher. This only reorders: it never adds, removes or hides a product. It costs one extra
+request per search (two when the search widens). The search response and the merchandising preview report it, or
+`null`:
+
+```json
+"understood": {"attribute": "category", "types": [{"value": "Sofas", "share": 0.82}, {"value": "Chairs", "share": 0.11}]}
+```
+
+The shared demo index searches no attributes, so it has no product type. `understood` is not recorded in the query log.
 
 ## Full catalogue sync
 
@@ -312,7 +345,7 @@ default 10) caps the values returned per text facet.
   returns `{"type": "values", "values": []}`. `facets` is `{}` unless requested.
 - **Facets count exactly the set `total_matches` counts** (a key that also has a filter is disjunctive; see below).
   For a plain keyword search that is every match: the counts come from OpenSearch aggregations on the same query
-  (same filters, locale, synonyms, and the same all-words or any-word match that produced the results). When hybrid search or merchandising rules rank the results here,
+  (same filters, locale, synonyms, and the same `match` rule that produced the results). When hybrid search or merchandising rules rank the results here,
   `total_matches` is the ranked list (at most 100), and the facets are counted over that list after hide, boost and
   pin, before paging. So a hybrid facet can count fewer products than the catalogue holds, and a hidden product is not
   counted. When a zero-result rewrite answers, the facets are the rewrite's. The merchandising preview counts each
@@ -321,7 +354,7 @@ default 10) caps the values returned per text facet.
   case). A list-valued attribute counts each distinct value once per product. Products without a brand are not counted
   under `brand`.
 - **Facets are disjunctive.** A facet key that also has a filter is counted with every filter except its own; the
-  other filters, `locale`, the query, synonyms, the all-words or any-word match the results used, and merchandising
+  other filters, `locale`, the query, synonyms, the `match` rule the results used, and merchandising
   (hidden products stay out, pins and boosts apply) still apply. Keys with no filter count the results, as above.
   So with `filters: {"category": "Sofas", "color": "grey"}` and `facets: ["category", "color", "brand"]`:
   `category` counts grey products of every category ("Sofas (3), Tables (1)"), so the shopper can switch or add one;

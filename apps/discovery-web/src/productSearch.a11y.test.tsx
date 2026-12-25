@@ -130,7 +130,7 @@ describe('Search products: states and live regions', () => {
     render(<ProductSearch client={client} />);
     searchFor('red shoes');
     await screen.findByText('Running shoe 1');
-    expect(screen.getByRole('status')).toHaveTextContent('No product matched every word, so these match some of them.');
+    expect(screen.getByRole('status')).toHaveTextContent('Few products matched closely, so these match some of the words.');
   });
 
   it('shows no partial-match notice when nothing matched at all', async () => {
@@ -138,7 +138,7 @@ describe('Search products: states and live regions', () => {
     render(<ProductSearch client={client} />);
     searchFor('zzz qqq');
     await screen.findByText('No products matched that search.');
-    expect(screen.queryByText(/No product matched every word/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Few products matched closely/)).not.toBeInTheDocument();
   });
 
   it('shows an assertive alert for a failed request, hides the stale results, and never leaks the cause', async () => {
@@ -311,7 +311,7 @@ describe('Search products: journey through App', () => {
     fireEvent.keyDown(find.getByRole('combobox', { name: 'Search products' }), { key: 'Enter' });
     expect(await find.findByText('Blue boot')).toBeInTheDocument();
     expect(calls[3].body).toEqual({ query: 'blue boots', page: 1, page_size: 10, locale: 'es' });
-    expect(find.getByRole('status')).toHaveTextContent('No product matched every word');
+    expect(find.getByRole('status')).toHaveTextContent('Few products matched closely');
 
     fireEvent.click(find.getByRole('button', { name: 'Search' }));
     expect(await find.findByRole('alert')).toHaveTextContent('Product search is unavailable right now');
