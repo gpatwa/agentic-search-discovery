@@ -188,6 +188,6 @@ export function mappingProblems(file: ParsedFile, choices: ColumnChoice[], local
     }
   });
   const total = choices.filter((choice) => choice.target === 'attribute').length + filterCopies(choices).length;
-  if (total > MAX_ATTRIBUTES) problems.push(`A product can have at most ${MAX_ATTRIBUTES} filter attributes; ${total} are chosen. Set some columns to Skip.`);
+  if (total > MAX_ATTRIBUTES) problems.push(`A product can have at most ${MAX_ATTRIBUTES} attributes; ${total} are chosen. Set some columns to Skip.`);
   return problems;
 }

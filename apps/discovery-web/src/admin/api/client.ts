@@ -1,7 +1,7 @@
 import { AdminApiError, messageFor, NETWORK_STATUS, parseRetryAfter } from './errors';
 import type {
   Account, CreatedKey, CreateKeyRequest, EngagementList, KeyInfo, LoadResponse, PreviewResponse, ProductSearchRequest, QueryList,
-  QueryRewrite, RewriteBody, RewriteStatus, RewriteSuggestionStatus, Rule, RuleBody, SuggestionBlock, SuggestionStatus, Summary, SynonymBody, SynonymSet, Usage,
+  QueryRewrite, RebuildJob, Reindex, RewriteBody, RewriteStatus, RewriteSuggestionStatus, Rule, RuleBody, SearchableAttributes, SuggestionBlock, SuggestionStatus, Summary, SynonymBody, SynonymSet, Usage,
 } from './types';
 
 export type AdminClientOptions = {
@@ -22,6 +22,12 @@ export type AdminClient = {
   listKeys(): Promise<KeyInfo[]>;
   createKey(request: CreateKeyRequest): Promise<CreatedKey>;
   revokeKey(keyHint: string): Promise<void>;
+  searchableAttributes(): Promise<SearchableAttributes>;
+  /** ``null`` goes back to the default list. */
+  setSearchableAttributes(keys: string[] | null): Promise<SearchableAttributes>;
+  /** Starts a rebuild of the search index. */
+  reindex(): Promise<Reindex>;
+  rebuildJob(jobId: string): Promise<RebuildJob>;
   /** Adds or replaces products by ``product_id``. */
   loadProducts(products: unknown[]): Promise<LoadResponse>;
   listRules(): Promise<Rule[]>;
@@ -110,6 +116,10 @@ export function createAdminClient(options: AdminClientOptions): AdminClient {
     listKeys: async () => (await get<{ keys: KeyInfo[] }>('/v1/account/keys')).keys,
     createKey: (body) => post<CreatedKey>('/v1/account/keys', body),
     revokeKey: (hint) => request<void>('DELETE', `/v1/account/keys/${seg(hint)}`),
+    searchableAttributes: () => get<SearchableAttributes>('/v1/account/searchable-attributes'),
+    setSearchableAttributes: (keys) => request<SearchableAttributes>('PUT', '/v1/account/searchable-attributes', { keys }),
+    reindex: () => post<Reindex>('/v1/catalog/reindex'),
+    rebuildJob: (id) => get<RebuildJob>(`/v1/catalog/rebuilds/${seg(id)}`),
     loadProducts: (products) => request<LoadResponse>('PUT', '/v1/catalog/products', { products }),
     listRules: async () => (await get<{ rules: Rule[] }>('/v1/merchandising/rules')).rules,
     getRule: (id) => get<Rule>(`/v1/merchandising/rules/${seg(id)}`),

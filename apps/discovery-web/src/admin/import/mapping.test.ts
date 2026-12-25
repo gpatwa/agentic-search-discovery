@@ -101,7 +101,7 @@ describe('mapping problems', () => {
   it('counts brand_name towards the 50 attributes', () => {
     const header = ['id', 'title', 'brand', ...Array.from({ length: 50 }, (_, i) => `a${i}`)];
     const wide = file(`${header.join()}\n${header.map(() => 'x').join()}`);
-    expect(mappingProblems(wide, guessChoices(wide), 'us').join()).toMatch('at most 50 filter attributes; 51');
+    expect(mappingProblems(wide, guessChoices(wide), 'us').join()).toMatch('at most 50 attributes; 51');
     const fewer = guessChoices(wide).map((choice, i) => (i === 2 ? { ...choice, alsoFilter: false } : choice));
     expect(mappingProblems(wide, fewer, 'us')).toEqual([]);
   });

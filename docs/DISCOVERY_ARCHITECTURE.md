@@ -190,8 +190,9 @@ OpenSearch (`app/engine/opensearch.py`, `OpenSearchEngine`) is the only implemen
 `app/opensearch`, with no change in behaviour.
 
 - **What the protocol covers (17 methods):**
-  - Indexes: create (with or without a vector field), exists, count, read the embedding spec and the attribute
-    types, add the attributes field to old indexes, rebuild and swap, list and delete an account's indexes.
+  - Indexes: create (with or without a vector field), exists, count, read the embedding spec, the attribute
+    types and attribute statistics, add the attributes field to old indexes, rebuild and swap, list and delete an
+    account's indexes.
   - Products: load, delete one, check which IDs exist (for the free-plan quota), fetch by ID (rule pins).
   - Queries: keyword search, hybrid search and suggest. Each takes filters, facet kinds, synonym variants and a
     rerank function.

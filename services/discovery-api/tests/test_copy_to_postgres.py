@@ -45,6 +45,7 @@ def source(tmp_path: Path) -> Source:
     second = accounts.create_account("Shop Two", owner_subject="user-2")
     public = accounts.create_public_key(first.account.account_id, ["https://a.example", "https://b.example"])
     aid, other = first.account.account_id, second.account.account_id
+    accounts.set_searchable_attributes(aid, ["supplier", "category"])
 
     log = storage.query_log()
     events = [
@@ -206,6 +207,8 @@ def test_keys_authenticate_with_unchanged_hashes(source, postgres, monkeypatch):
     assert secret is not None and secret.kind == "secret" and secret.account.account_id == source.account_id
     assert public is not None and public.kind == "public"
     assert set(public.allowed_origins) == {"https://a.example", "https://b.example"}
+    assert secret.account.searchable_attributes == ("supplier", "category")
+    assert store.get(source.other_account_id).searchable_attributes is None
     copied = {
         row[0]: row[1] for row in postgres.query("SELECT key_hint, key_hash || '|' || created_at FROM api_keys")
     }

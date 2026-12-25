@@ -13,6 +13,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from app.engine.types import (
     DEFAULT_VECTOR_PROFILE,
+    AttributeMapping,
+    AttributeStats,
     AttributeUpdate,
     BucketSpec,
     DocumentEmbedder,
@@ -78,6 +80,12 @@ class OpenSearchEngine:
 
     def attribute_types(self, index: str) -> dict[str, str]:
         return products.attribute_types(self.client, index)
+
+    def attribute_mapping(self, index: str) -> AttributeMapping:
+        return products.attribute_mapping(self.client, index)
+
+    def attribute_stats(self, index: str, keys: Sequence[str]) -> tuple[int, dict[str, AttributeStats]]:
+        return products.attribute_stats(self.client, index, keys)
 
     def rebuild(
         self,
@@ -185,11 +193,12 @@ class OpenSearchEngine:
         facets: Mapping[str, str | None] | None = None,
         facet_size: int = 10,
         buckets: Mapping[str, BucketSpec] | None = None,
+        searchable: Sequence[str] = (),
     ) -> ProductPage:
         return products.search_page(
             self.client, query, page=page, page_size=page_size, locale=locale, index=index, variants=variants,
             rerank=rerank, filters=filters, facets=facets, facet_size=facet_size,
-            buckets=buckets,
+            buckets=buckets, searchable=searchable,
         )
 
     def hybrid_search(
@@ -209,11 +218,12 @@ class OpenSearchEngine:
         facets: Mapping[str, str | None] | None = None,
         facet_size: int = 10,
         buckets: Mapping[str, BucketSpec] | None = None,
+        searchable: Sequence[str] = (),
     ) -> ProductPage:
         return products.hybrid_search_page(
             self.client, query, vector, vector_weight=vector_weight, profile=profile, page=page, page_size=page_size,
             locale=locale, index=index, variants=variants, rerank=rerank, filters=filters, facets=facets,
-            facet_size=facet_size, buckets=buckets,
+            facet_size=facet_size, buckets=buckets, searchable=searchable,
         )
 
     def suggest(

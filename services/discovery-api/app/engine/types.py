@@ -25,6 +25,36 @@ VECTOR_PROFILES: tuple[str, ...] = get_args(VectorProfile)
 DEFAULT_VECTOR_PROFILE: VectorProfile = "accurate"
 
 
+# The attribute keys keyword search looks in when an account has not chosen its own list, matched by exact key name:
+# what a product is, what it is like, and the codes shoppers paste. Everything else (supplier, warehouse, prices kept
+# as text, sizes) is left out because it causes odd matches.
+DEFAULT_SEARCHABLE_ATTRIBUTES: tuple[str, ...] = (
+    "category", "categories", "product_category", "subcategory", "product_type", "type", "department", "collection",
+    "color", "colour", "material", "fabric", "style", "pattern", "finish", "shape", "theme", "occasion", "room",
+    "season", "gender", "age_group", "features", "tags", "keywords",
+    "sku", "model", "model_number", "mpn", "gtin", "upc", "ean", "barcode",
+)
+MAX_SEARCHABLE_ATTRIBUTES = 20  # keys in an account's own list
+MAX_DESCRIBED_ATTRIBUTES = 100  # text keys described to the merchant at once
+
+
+@dataclass(frozen=True)
+class AttributeMapping:
+    """What an index knows about its attribute keys."""
+
+    types: Mapping[str, str] = field(default_factory=dict)  # key -> keyword, boolean or double
+    text_keys: frozenset[str] = frozenset()  # text keys a keyword search can match (the rest are filter-only)
+
+
+@dataclass(frozen=True)
+class AttributeStats:
+    """How one text attribute is used across an index."""
+
+    products: int  # products that have it
+    values: int  # distinct values, approximate
+    examples: tuple[str, ...]  # the most common values
+
+
 @dataclass(frozen=True)
 class EmbeddingSpec:
     """The model whose vectors an index holds, and how they are indexed. Vectors from different models are not

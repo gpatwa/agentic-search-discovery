@@ -1,0 +1,11 @@
+/* Searchable attributes screen. */
+.admin-panel .attributes-group { border: 0; margin: 0 0 18px; padding: 0; min-width: 0; }
+.attributes-group legend { color: #c5d2ca; font-size: 13px; font-weight: 600; padding: 0; margin-bottom: 8px; }
+.attributes-group ul { list-style: none; margin: 0; padding: 0; }
+.attributes-group li { border-top: 1px solid #2b3a37; padding: 10px 0; overflow-wrap: anywhere; }
+.admin-panel .attributes-row { display: flex; align-items: center; gap: 8px; }
+.attributes-row code { min-width: 0; }
+.admin-panel .attributes-row input { width: auto; }
+.attributes-group li p { margin-top: 4px; }
+.attributes-keys { overflow-wrap: anywhere; }
+.attributes-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }

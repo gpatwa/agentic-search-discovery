@@ -486,12 +486,12 @@ def test_the_type_cache_is_dropped_by_a_load_that_adds_a_key(cluster, api) -> No
 def test_the_types_are_read_once_per_index_until_a_load(cluster, api, monkeypatch) -> None:  # noqa: F811
     key = _catalogue(api)
     reads: list[str] = []
-    real = catalog.engine.attribute_types
-    monkeypatch.setattr(catalog.engine, "attribute_types", lambda i: reads.append(i) or real(i))
+    real = catalog.engine.attribute_mapping
+    monkeypatch.setattr(catalog.engine, "attribute_mapping", lambda i: reads.append(i) or real(i))
     for _ in range(3):
         _search(api, key, facets=["category"])
     assert len(reads) == 1
-    _search(api, key)  # no facets: the mapping is not read at all
+    _search(api, key)  # no facets: the searchable attributes come from the same cached read
     _load(api, key, _p("P8", "sofa", extra=1))
     _search(api, key, facets=["category"])
     assert len(reads) == 2

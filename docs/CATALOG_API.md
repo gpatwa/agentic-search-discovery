@@ -79,6 +79,8 @@ and reports only the rejections it can decide at once. Bounds, readiness and the
 |---|---|
 | `POST /v1/accounts` `{"name", "vector_profile"?}` | Creates an account and returns its first API key. The key is shown once. `vector_profile` defaults to `accurate` |
 | `GET /v1/account` | Account name, ID, plan and product count, the index state, and `rebuild_in_progress` |
+| `GET /v1/account/searchable-attributes` | The attribute keys keyword search looks in, and the text attributes the catalogue has (see Searchable attributes) |
+| `PUT /v1/account/searchable-attributes` `{"keys": [...] \| null}` | Chooses those keys (at most 20; an empty list means none); `null` goes back to the defaults. Same answer as the `GET` |
 | `GET /v1/usage` | The month's search and event counts, the product count, the plan and its limits (see Plans and usage) |
 | `DELETE /v1/account` `{"confirm": "<account_id>"}` | Permanently deletes the account and its data (see Deleting an account) |
 | `POST /v1/account/keys` `{"kind"?, "allowed_origins"?}` | Adds a key (for rotation). With no body, a secret key; `{"kind": "public", "allowed_origins": [...]}` makes a browser key (see Public keys and browsers) |
@@ -94,7 +96,7 @@ and reports only the rejections it can decide at once. Bounds, readiness and the
 | `POST /v1/catalog/syncs/{sync_id}/cancel` | Drops an open sync: 200. 409 while it is committing, or once it has succeeded or expired |
 | `GET /v1/catalog/syncs?limit=10`, `GET /v1/catalog/syncs/{sync_id}` | The account's syncs, latest first (the last 50 are kept), or one; 404 for an ID that is not this account's |
 | `PUT /v1/account/vector-profile` `{"vector_profile"}` | Changes the profile and starts a background rebuild to match: 202 with the job (below). 200 with `"job": null` when the index already matches or there is no index or model. 409, changing nothing, while a rebuild is active or a sync is open |
-| `POST /v1/catalog/reindex` | Starts a background rebuild for the account's profile and the configured model: 202 with the job, 200 with `"job": null` when there is no index, 409 without a model, while a rebuild is active or while a sync is open |
+| `POST /v1/catalog/reindex` | Starts a background rebuild for the account's profile and the configured model: 202 with the job, 200 with `"job": null` when there is no index, 409 while a rebuild is active or while a sync is open. Works without a model |
 | `GET /v1/catalog/rebuilds?limit=10` | The account's rebuild jobs, latest first (the last 50 are kept; `limit` 1 to 50) |
 | `GET /v1/catalog/rebuilds/{job_id}` | One job; 404 for an ID that is not this account's |
 | `POST /v1/catalog/rebuilds/{job_id}/cancel` | Cancels a queued or running job (below): 200 when it is `cancelled`, 202 while a running job stops, 409 once it has started the swap or has ended |
@@ -121,7 +123,8 @@ and `description`, `bullets`, `brand`, `color` and `attributes` (optional; see b
 
 A product can carry customer-defined `attributes` (category, price, stock, size, margin, whatever the catalogue needs).
 They are returned with each search result, can narrow a search with `filters`, and can be matched by merchandising
-boosts. They are not searched as text and are not part of what is embedded.
+boosts. Keyword search also looks in some text attributes (see Searchable attributes). They are not part of what is
+embedded.
 
 ```json
 {"product_id": "SKU-42", "locale": "us", "title": "Grey three-seat sofa", "brand": "Acme",
@@ -182,6 +185,55 @@ case-insensitive at query time (the index has no normalizer, which an existing i
 `"Sofas"`. `total_matches` counts only products that pass.
 
 **Boosting.** A merchandising boost can use `attributes.<key>` as its `field`; see Merchandising below.
+
+## Searchable attributes
+
+Besides `title`, `brand`, `color`, `bullets` and `description`, keyword search looks in chosen text attributes (and
+lists of text), so a product whose `category` is "Sofas" is found by "sofas". They count below the title and the brand.
+
+**Defaults.** Until the account chooses, these keys are searched, matched by exact name:
+
+- what a product is: `category`, `categories`, `product_category`, `subcategory`, `product_type`, `type`,
+  `department`, `collection`
+- what it is like: `color`, `colour`, `material`, `fabric`, `style`, `pattern`, `finish`, `shape`, `theme`, `occasion`,
+  `room`, `season`, `gender`, `age_group`, `features`, `tags`, `keywords`
+- codes shoppers paste: `sku`, `model`, `model_number`, `mpn`, `gtin`, `upc`, `ean`, `barcode`
+
+Everything else (supplier, warehouse, prices kept as text, sizes) is left out because it causes odd matches.
+
+**Choosing your own.** `PUT /v1/account/searchable-attributes` with `{"keys": ["category", "supplier"]}` replaces the
+defaults with exactly those keys; `[]` searches no attribute; `{"keys": null}` goes back to the defaults. Keys follow
+the attribute key format, at most 20, duplicates dropped. A key the catalogue does not have yet is accepted and searched
+once it does. The change applies to the next search, with no rebuild. Merchandising preview, rewrite checks, facet
+counts and the keyword side of hybrid search all use the same fields. Autocomplete does not: it matches titles and brands.
+
+**What the answer holds** (both routes):
+
+```json
+{"mode": "default", "keys": ["category"], "active": ["category"], "needs_reindex": [],
+ "available": [{"key": "category", "default": true, "active": true, "products": 1204, "values": 12,
+                "examples": ["Sofas", "Chairs", "Tables"]}],
+ "default_keys": ["category", "..."], "products": 1250}
+```
+
+- `keys`: the chosen keys; in `default` mode, the default keys the catalogue has. `active`: the ones searched now.
+- `available`: the catalogue's text attributes, default keys first, then by number of products, then by name. For each:
+  the products that have it, its distinct values (approximate) and up to three of the commonest. Nothing is guessed
+  about which fields are worth searching. At most 100 keys are described; with more, defaults and chosen keys come first.
+- `needs_reindex`: chosen text keys that cannot be searched yet (below). `GET /v1/account` then reports
+  `reindex_needed: true`.
+
+**Catalogues loaded before this existed** keep their ranking: their attributes are not searched until the index is
+rebuilt once, with `POST /v1/catalog/reindex` (no model needed) or a full catalogue sync. New indexes need nothing.
+
+**Limits.**
+
+- Keyword matching has no stemming: "sofa" does not match "Sofas".
+- On the first, every-word pass all the words must be in one field, as before: "red sofa" is not matched by colour
+  "red" plus category "sofa" until the search widens to any word.
+- Numbers and booleans are not searched. Send codes such as barcodes as text to have them searched.
+- A key that another API process first saw in a load is searched by this one within 60 seconds.
+- An index holds at most 2000 mapped fields. A text attribute key counts as two, a number or boolean as one.
 
 ## Full catalogue sync
 
@@ -356,7 +408,7 @@ It falls back to keyword search, saying `"retrieval": "lexical"`:
 
 - when the query cannot be embedded (for example the model server is down); the search still answers;
 - for an index created before a model was configured, or for a different model. Vectors from different models are not
-  comparable, and there is no re-index route yet.
+  comparable; `POST /v1/catalog/reindex` rebuilds the index for the configured model.
 
 If products cannot be embedded during a load, nothing from that batch is written and the route answers 503.
 
@@ -395,7 +447,9 @@ queries embedded by Arctic Embed 2.0 (768 dimensions), each index force-merged t
 and `POST /v1/catalog/reindex` start a background job that builds a new index next to the old one, copies the products,
 checks the count, then swaps the alias atomically and deletes the old index. When the model is unchanged the vectors are
 copied inside the cluster (an OpenSearch task, polled for progress); otherwise every product is embedded again (this
-costs money with Azure OpenAI). Search keeps using the old index until the swap; if the rebuild fails, the new index is
+costs money with Azure OpenAI). With no model configured, `POST /v1/catalog/reindex` still rebuilds: an index with
+vectors keeps them, copied as they are with their model and profile, and one without stays keyword-only
+(`reused_vectors` is then false). Search keeps using the old index until the swap; if the rebuild fails, the new index is
 removed and the old one keeps serving. An index from before aliases (a plain index under the account's name) is
 replaced in the same atomic step. `GET /v1/account` reports `index_vector_profile`, `reindex_needed` and
 `rebuild_in_progress`. A full catalogue sync uses the same job and swap; while one is open these two routes answer 409.
@@ -1120,7 +1174,10 @@ The web app serves a merchandiser console at `/admin`, next to the sample storef
 - **Keys and usage:** the plan's usage and limits; list and revoke keys; create secret keys and public keys with their
   allowed origins. A new key is shown once, with a copy button, and never again. Revoking a key and deleting a rule
   or synonym set ask for confirmation.
-- **Not in the console:** account deletion (use `DELETE /v1/account` above), vector profiles and rebuilds, removing
+- **Searchable attributes** (`/admin/attributes`): the text attributes found in the catalogue, each with its coverage
+  and example values, a tick for each one searched, Save and Use defaults. When a ticked attribute needs a rebuild, a
+  button starts it and follows it. The import screen notes beside each text attribute whether it will be searched.
+- **Not in the console:** account deletion (use `DELETE /v1/account` above), vector profiles, other rebuilds, removing
   products, and Keycloak sign-in (a later item).
 
 The console uses only plain CSS files and the native `<dialog>`, so the web app's Content-Security-Policy
