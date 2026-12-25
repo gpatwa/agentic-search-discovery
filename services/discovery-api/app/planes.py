@@ -38,6 +38,8 @@ ROUTE_PLANES: dict[tuple[str, str], Plane] = {
     ("DELETE", "/v1/account/keys/{key_hint}"): CONTROL,
     # Product loads and rebuilds.
     ("PUT", "/v1/account/vector-profile"): CONTROL,
+    ("GET", "/v1/account/searchable-attributes"): CONTROL,
+    ("PUT", "/v1/account/searchable-attributes"): CONTROL,
     ("POST", "/v1/catalog/reindex"): CONTROL,
     ("GET", "/v1/catalog/rebuilds"): CONTROL,
     ("GET", "/v1/catalog/rebuilds/{job_id}"): CONTROL,

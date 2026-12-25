@@ -126,6 +126,7 @@ def test_caches_are_dropped(cluster, api) -> None:  # noqa: F811
     catalog._cached_swap[alias] = 1.0
     assert _remove(api, key, account["account_id"]).status_code == 200
     assert alias not in catalog._index_specs and alias not in catalog._attribute_types
+    assert alias not in catalog._text_keys
     assert alias not in catalog._cached_swap and account["account_id"] not in catalog._account_locks
 
 

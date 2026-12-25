@@ -72,7 +72,11 @@ from app.embedding.azure_openai import EmbeddingError
 from app.engine import EngineError, SearchEngine
 from app.engine.errors import IndexMissing
 from app.engine.types import (
+    DEFAULT_SEARCHABLE_ATTRIBUTES,
     DEFAULT_VECTOR_PROFILE,
+    MAX_DESCRIBED_ATTRIBUTES,
+    MAX_SEARCHABLE_ATTRIBUTES,
+    AttributeMapping,
     AttributeUpdate,
     DocumentEmbedder,
     EmbeddingSpec,
@@ -124,9 +128,12 @@ cjk_vector_weight: float = 2.0
 _index_specs: dict[str, EmbeddingSpec | None] = {}
 # When each index's cached entries were taken, as the rebuild store's ``last_swap`` value at the time.
 _cached_swap: dict[str, float] = {}
-# The mapped type of each attribute key in an account's index, for facets. A load can add keys, so every load and
-# rebuild drops the entry.
+# From one read of an index's mapping: the type of each attribute key, for facets; and the text keys a keyword search can
+# match, with when they were read. A load can add keys, so every load and rebuild drops both entries; a load in another
+# process is seen by search once the entry is ATTRIBUTE_CACHE_SECONDS old.
 _attribute_types: dict[str, dict[str, str]] = {}
+_text_keys: dict[str, tuple[float, frozenset[str]]] = {}
+ATTRIBUTE_CACHE_SECONDS = 60.0
 _account_locks: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
 router = APIRouter(tags=["catalog"])
@@ -175,7 +182,8 @@ class AccountResponse(_Model):
     search: Literal["hybrid", "lexical"] = Field(description="How search runs over the index as it is now.")
     index_vector_profile: VectorProfile | None = Field(description="The profile the index was built with, if any.")
     reindex_needed: bool = Field(
-        description="True when the index does not match the account's profile or the configured model."
+        description="True when the index does not match the account's profile or the configured model, or a chosen "
+        "text attribute cannot be searched until a rebuild."
     )
     rebuild_in_progress: bool = Field(default=False, description="True while a rebuild job is queued or running.")
     plan: Plan = Field(default="free", description="The account's plan; changed only by the operator.")
@@ -263,6 +271,41 @@ class VectorProfileRequest(_Model):
     vector_profile: VectorProfile
 
 
+class SearchableAttributesRequest(_Model):
+    keys: list[StrictStr] | None = Field(description="The keys to search; null goes back to the defaults.")
+
+    @field_validator("keys")
+    @classmethod
+    def keys_valid(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        distinct = list(dict.fromkeys(value))
+        for key in distinct:
+            check_attribute_key(key)
+        if len(distinct) > MAX_SEARCHABLE_ATTRIBUTES:
+            raise ValueError(f"at most {MAX_SEARCHABLE_ATTRIBUTES} keys")
+        return distinct
+
+
+class AvailableAttribute(_Model):
+    key: str
+    default: bool = Field(description="Whether the key is in the default list.")
+    active: bool = Field(description="Whether keyword search looks in it now.")
+    products: int = Field(description="Products that have it.")
+    values: int = Field(description="Distinct values, approximate.")
+    examples: tuple[str, ...] = Field(description="The most common values.")
+
+
+class SearchableAttributesResponse(_Model):
+    mode: Literal["default", "custom"]
+    keys: tuple[str, ...] = Field(description="The chosen keys; for default, the default keys the catalogue has.")
+    active: tuple[str, ...] = Field(description="The keys keyword search looks in now.")
+    needs_reindex: tuple[str, ...] = Field(description="Chosen text keys that are searched only after a rebuild.")
+    available: tuple[AvailableAttribute, ...] = Field(description="The text attributes in the catalogue.")
+    default_keys: tuple[str, ...]
+    products: int = Field(description="Products in the catalogue.")
+
+
 class RebuildJobResponse(_Model):
     job_id: str
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"]
@@ -270,7 +313,8 @@ class RebuildJobResponse(_Model):
     documents_total: int | None = Field(description="Products to copy; null until the job has counted them.")
     documents_done: int
     reused_vectors: bool | None = Field(
-        description="Once done: True if vectors were copied; False if products were embedded again."
+        description="Once done: True if vectors were copied; False if products were embedded again, or the index has "
+        "no vectors."
     )
     error: str | None
     created_at: datetime
@@ -347,6 +391,11 @@ def _spec(profile: VectorProfile) -> EmbeddingSpec | None:
     return None if embedder is None else EmbeddingSpec(embedder.model_version, embedder.dimensions, profile)
 
 
+def _forget_attributes(index: str) -> None:
+    _attribute_types.pop(index, None)
+    _text_keys.pop(index, None)
+
+
 def _fresh(index: str) -> None:
     """Drop this process's cached facts about ``index`` if a rebuild finished since they were read, possibly in
     another API process. One read of the accounts database; no OpenSearch call."""
@@ -355,7 +404,7 @@ def _fresh(index: str) -> None:
     swapped = rebuilds.last_swap(index.removeprefix(product_index_for("")))
     if _cached_swap.get(index) != swapped:
         _index_specs.pop(index, None)
-        _attribute_types.pop(index, None)
+        _forget_attributes(index)
         _cached_swap[index] = swapped
 
 
@@ -367,14 +416,35 @@ def _index_spec(engine: SearchEngine, index: str) -> EmbeddingSpec | None:
     return _index_specs[index]
 
 
-def _facet_types(engine: SearchEngine, index: str, keys: Sequence[str]) -> dict[str, str]:
-    """The attribute types of ``index``, kept until the next load or rebuild. A requested key the cache lacks triggers
-    one re-read, since another worker process may have loaded products that added it."""
+def _attribute_mapping(engine: SearchEngine, index: str, keys: Sequence[str] = ()) -> AttributeMapping:
+    """The attribute mapping of ``index``, kept until the next load or rebuild, at most ``ATTRIBUTE_CACHE_SECONDS``. A
+    requested facet key the cache lacks triggers one re-read, since another worker process may have loaded products that
+    added it. A chosen search key does not: most of the defaults are absent from most catalogues."""
     _fresh(index)
-    cached = _attribute_types.get(index)
-    if cached is None or any(key != "brand" and key not in cached for key in keys):
-        cached = _attribute_types[index] = engine.attribute_types(index)
-    return cached
+    types, text = _attribute_types.get(index), _text_keys.get(index)
+    if (
+        types is None
+        or text is None
+        or time.monotonic() - text[0] >= ATTRIBUTE_CACHE_SECONDS
+        or any(key != "brand" and key not in types for key in keys)
+    ):
+        read = engine.attribute_mapping(index)
+        types = _attribute_types[index] = dict(read.types)
+        text = _text_keys[index] = (time.monotonic(), read.text_keys)
+    return AttributeMapping(types=types, text_keys=text[1])
+
+
+def _chosen_attributes(account: Account) -> tuple[str, ...]:
+    """The keys the account wants searched, whether or not its catalogue has them."""
+    chosen = account.searchable_attributes
+    return DEFAULT_SEARCHABLE_ATTRIBUTES if chosen is None else chosen
+
+
+def _needs_reindex(account: Account, mapping: AttributeMapping) -> list[str]:
+    """Chosen text keys the index maps without the ``.text`` sub-field, so they are not searched yet."""
+    return sorted(
+        key for key in set(_chosen_attributes(account)) - mapping.text_keys if mapping.types.get(key) == "keyword"
+    )
 
 
 def _usable(spec: EmbeddingSpec | None) -> bool:
@@ -427,6 +497,7 @@ def get_account(account: Account = Depends(require_account)) -> AccountResponse:
         exists = engine.index_exists(account.product_index)
         count = engine.count(account.product_index) if exists else 0
         spec = _index_spec(engine, account.product_index) if exists else None
+        unsearched = bool(exists and _needs_reindex(account, _attribute_mapping(engine, account.product_index)))
     except EngineError as exc:
         raise _unavailable(exc) from None
     wanted = _spec(account.vector_profile)
@@ -438,7 +509,7 @@ def get_account(account: Account = Depends(require_account)) -> AccountResponse:
         vector_profile=account.vector_profile,
         search="hybrid" if _usable(spec) else "lexical",
         index_vector_profile=spec.profile if spec else None,
-        reindex_needed=exists and wanted is not None and spec != wanted,
+        reindex_needed=unsearched or (exists and wanted is not None and spec != wanted),
         rebuild_in_progress=rebuilds is not None and rebuilds.active(account.account_id) is not None,
         plan=account.plan,
     )
@@ -523,7 +594,7 @@ def delete_account_route(
         raise _unavailable(exc) from None
     index = account.product_index
     _index_specs.pop(index, None)
-    _attribute_types.pop(index, None)
+    _forget_attributes(index)
     _cached_swap.pop(index, None)
     _account_locks.pop(account.account_id, None)
     return DeleteAccountResponse(
@@ -548,18 +619,20 @@ def run_rebuild(job: RebuildJob, progress: Progress, before_swap: BeforeSwap) ->
         ended = current is None or settle(current, syncs=syncs, rebuilds=rebuilds, engine=_engine())  # type: ignore[arg-type]
         if not ended:
             raise SyncRefused("a catalogue sync is open; commit or cancel it first")
-    wanted = _spec(job.vector_profile)  # type: ignore[arg-type]
-    if wanted is None or _store().get(job.account_id) is None:  # no model, or the account was deleted meanwhile
+    if _store().get(job.account_id) is None:  # the account was deleted meanwhile
         return None
     index = product_index_for(job.account_id)
+    wanted = _spec(job.vector_profile)  # type: ignore[arg-type]
+    if wanted is None and _engine().index_exists(index):
+        wanted = _engine().index_embedding(index)  # no model: keep the index's own vectors, copied as they are
     try:
         return _engine().rebuild(
-            index, wanted, embed=embedder.embed_documents, progress=progress,  # type: ignore[union-attr]
+            index, wanted, embed=None if embedder is None else embedder.embed_documents, progress=progress,
             poll_seconds=REBUILD_POLL_SECONDS, before_swap=before_swap,
         )
     finally:
         _index_specs.pop(index, None)
-        _attribute_types.pop(index, None)
+        _forget_attributes(index)
 
 
 def _run_sync_commit(job: RebuildJob, progress: Progress, before_swap: BeforeSwap) -> RebuildResult | None:
@@ -576,7 +649,7 @@ def _run_sync_commit(job: RebuildJob, progress: Progress, before_swap: BeforeSwa
         )
     finally:
         _index_specs.pop(index, None)
-        _attribute_types.pop(index, None)
+        _forget_attributes(index)
 
 
 def clean_rebuild(job: RebuildJob) -> None:
@@ -654,16 +727,70 @@ def set_vector_profile(
     return _start_rebuild(updated, response)
 
 
+def _searchable_attributes(account: Account) -> SearchableAttributesResponse:
+    """What the account chose, and what its catalogue holds. One aggregation request; only these two routes ask."""
+    engine = _engine()
+    index = account.product_index
+    chosen = _chosen_attributes(account)
+    mapping = AttributeMapping()
+    products, stats = 0, {}
+    try:
+        if engine.index_exists(index):
+            _forget_attributes(index)  # the merchant should see what was just loaded
+            mapping = _attribute_mapping(engine, index)
+            found = [key for key, kind in mapping.types.items() if kind == "keyword"]
+            # Past the cap, defaults and chosen keys are described first, then by name.
+            found.sort(key=lambda k: (k not in DEFAULT_SEARCHABLE_ATTRIBUTES, k not in chosen, k))
+            products, stats = engine.attribute_stats(index, found[:MAX_DESCRIBED_ATTRIBUTES])
+    except EngineError as exc:
+        raise _unavailable(exc) from None
+    active = sorted(mapping.text_keys.intersection(chosen))
+    custom = account.searchable_attributes is not None
+    return SearchableAttributesResponse(
+        mode="custom" if custom else "default",
+        keys=chosen if custom else tuple(sorted(k for k in chosen if mapping.types.get(k) == "keyword")),
+        active=tuple(active),
+        needs_reindex=tuple(_needs_reindex(account, mapping)),
+        available=tuple(
+            AvailableAttribute(
+                key=key, default=key in DEFAULT_SEARCHABLE_ATTRIBUTES, active=key in active,
+                products=used.products, values=used.values, examples=used.examples,
+            )
+            for key, used in sorted(
+                stats.items(),
+                key=lambda item: (item[0] not in DEFAULT_SEARCHABLE_ATTRIBUTES, -item[1].products, item[0]),
+            )
+        ),
+        default_keys=DEFAULT_SEARCHABLE_ATTRIBUTES,
+        products=products,
+    )
+
+
+@router.get("/v1/account/searchable-attributes", response_model=SearchableAttributesResponse)
+def get_searchable_attributes(account: Account = Depends(require_account)) -> SearchableAttributesResponse:
+    """The text attributes keyword search looks in, and those the catalogue has to choose from."""
+    return _searchable_attributes(account)
+
+
+@router.put("/v1/account/searchable-attributes", response_model=SearchableAttributesResponse)
+def set_searchable_attributes(
+    request: SearchableAttributesRequest, account: Account = Depends(require_account)
+) -> SearchableAttributesResponse:
+    """Choose the keys, or go back to the defaults with null. The next search uses them; a key the catalogue does not
+    have yet is searched once it does."""
+    updated = _store().set_searchable_attributes(account.account_id, request.keys)
+    assert updated is not None
+    return _searchable_attributes(updated)
+
+
 @router.post(
     "/v1/catalog/reindex", response_model=ReindexResponse, status_code=202,
-    responses={200: {"model": ReindexResponse}, 409: {"description": "No model, or a rebuild is in progress."}},
+    responses={200: {"model": ReindexResponse}, 409: {"description": "A rebuild is in progress or a sync is open."}},
 )
 def reindex_catalog(response: Response, account: Account = Depends(require_account)) -> ReindexResponse | JSONResponse:
     """Start a background rebuild of the account's index for its profile and the configured model, for example after
-    the model changed or for an index created before a model was configured. 202 with the job; 200 with no job when
-    there is no index."""
-    if embedder is None:
-        raise HTTPException(status_code=409, detail="No embedding model is configured, so there is nothing to build.")
+    the model changed, or to search attributes of an older index. Without a model the index keeps the vectors it has,
+    or stays keyword-only. 202 with the job; 200 with no job when there is no index."""
     _runner()
     _refuse_during_sync(account)
     try:
@@ -830,7 +957,7 @@ def load_catalog_products(
         except (EngineError, EmbeddingError) as exc:
             raise _unavailable(exc) from None
         finally:
-            _attribute_types.pop(account.product_index, None)  # the load may have added attribute keys
+            _forget_attributes(account.product_index)  # the load may have added attribute keys
         taken = Counter(product.product_id for product in batch.products) - Counter(evidence.failed)
         _record_writes(account.account_id, [Change(product_id, "full") for product_id in taken])
     return LoadResponse(
@@ -866,7 +993,7 @@ def update_catalog_products(
         except EngineError as exc:
             raise _unavailable(exc) from None
         finally:
-            _attribute_types.pop(account.product_index, None)  # the update may have added attribute keys
+            _forget_attributes(account.product_index)  # the update may have added attribute keys
         unchanged = {*evidence.not_found, *(product_id for product_id, _ in evidence.failed)}
         _record_writes(account.account_id, [
             Change(update.product_id, "keys", tuple(sorted(update.attributes)))
@@ -1311,7 +1438,8 @@ def suggest_catalog(
         engine = _engine()
         try:
             if engine.index_exists(account.product_index):
-                category = _facet_types(engine, account.product_index, ["category"]).get("category") == "keyword"
+                types = _attribute_mapping(engine, account.product_index, ["category"]).types
+                category = types.get("category") == "keyword"
                 page = engine.suggest(
                     account.product_index, typed, size=body.limit, locale=body.locale, hidden=hidden,
                     category=category,
@@ -1395,7 +1523,11 @@ def _search_once(
         if not engine.index_exists(account.product_index):
             return ProductSearchResponse(page=request.page, page_size=request.page_size)
         spec = _index_spec(engine, account.product_index)
-        types = _facet_types(engine, account.product_index, request.facets) if request.facets else {}
+        chosen = _chosen_attributes(account)
+        mapping = (
+            _attribute_mapping(engine, account.product_index, request.facets)
+            if request.facets or chosen else AttributeMapping()
+        )
     except EngineError as exc:
         raise _unavailable(exc) from None
     variants: tuple[str, ...] = ()
@@ -1420,7 +1552,8 @@ def _search_once(
         cjk_vector_weight=cjk_vector_weight,
         vector_profile=spec.profile if usable and spec else DEFAULT_VECTOR_PROFILE,
         variants=variants,
-        attribute_types=types,
+        attribute_types=mapping.types,
+        searchable=tuple(sorted(mapping.text_keys.intersection(chosen))),
         rerank=(lambda hits: apply_rules(hits, rules, fetch)) if rules else None,
     ).search(request)
     if response.error is not None:

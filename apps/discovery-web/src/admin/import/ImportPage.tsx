@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Link } from 'react-router';
 import { ErrorNotice, Loading, PageHeader } from '../components';
-import { useAdmin } from '../context';
+import type { SearchableAttributes } from '../api/types';
+import { useAdmin, useLoad } from '../context';
 import { runChunked } from './chunk';
 import {
   FILTER_COPIES, PRODUCT_FIELDS, copyClash, guessChoices, mappingProblems, mostlyNumbers, sampleValue,
@@ -33,6 +34,8 @@ function StepHeading({ children }: { children: string }) {
 
 export function ImportPage() {
   const { client } = useAdmin();
+  // Only for a note beside each attribute column; if it cannot be read, there is no note and the import goes on.
+  const searchable = useLoad((c) => c.searchableAttributes()).data;
   const [step, setStep] = useState<Step>('file');
   const [busy, setBusy] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -152,7 +155,7 @@ export function ImportPage() {
       {fileError && <ErrorNotice message={fileError} />}
     </section>}
 
-    {step === 'map' && loaded && <MapStep loaded={loaded} choices={choices} locale={locale} busy={busy}
+    {step === 'map' && loaded && <MapStep loaded={loaded} choices={choices} locale={locale} busy={busy} searchable={searchable}
       problems={tried ? mappingProblems(loaded.file, choices, locale) : []}
       onChoices={setChoices} onLocale={setLocale} onCheck={check} onBack={restart} />}
 
@@ -207,10 +210,18 @@ export function ImportPage() {
 
 type MapProps = {
   loaded: Loaded; choices: ColumnChoice[]; locale: string; busy: string | null; problems: string[];
+  searchable: SearchableAttributes | null;
   onChoices(next: ColumnChoice[]): void; onLocale(next: string): void; onCheck(): void; onBack(): void;
 };
 
-function MapStep({ loaded, choices, locale, busy, problems, onChoices, onLocale, onCheck, onBack }: MapProps) {
+/** Whether keyword search will look in a text attribute with this key. */
+function searchNote(searchable: SearchableAttributes, key: string): string {
+  const custom = searchable.mode === 'custom';
+  if (!(custom ? searchable.keys : searchable.default_keys).includes(key)) return 'Filter only';
+  return custom ? 'Searched' : 'Searched by default';
+}
+
+function MapStep({ loaded, choices, locale, busy, searchable, problems, onChoices, onLocale, onCheck, onBack }: MapProps) {
   const { file, name, samples, mostly } = loaded;
   const change = (index: number, next: Partial<ColumnChoice>) =>
     onChoices(choices.map((choice, i) => (i === index ? { ...choice, ...next } : choice)));
@@ -220,8 +231,8 @@ function MapStep({ loaded, choices, locale, busy, problems, onChoices, onLocale,
     <p>{name}: {count(file.rows.length)} {file.rows.length === 1 ? 'row' : 'rows'}.</p>
     {file.notes.map((note) => <p key={note} className="import-note">{note}</p>)}
     <p id="import-type-warning" className="import-note">
-      Check the types of filter attributes. The first load of a key fixes its type for this account, and it cannot be changed later
-      without starting a new account. A product whose value has another type is refused.
+      Check the types of attributes. The first load of a key fixes its type; changing it later takes a full catalogue sync
+      through the API. A product whose value has another type is refused.
     </p>
     <p className="admin-help">Lists of texts are split on <code>|</code>, for example <code>S|M|L</code>. Empty cells are left out.</p>
     <table className="admin-table import-map">
@@ -237,7 +248,7 @@ function MapStep({ loaded, choices, locale, busy, problems, onChoices, onLocale,
           <td>
             <select aria-label={`Use column ${column.name} as`} value={choice.target} onChange={(event) => change(i, { target: event.target.value as Target })}>
               {PRODUCT_FIELDS.map((field) => <option key={field} value={field}>{field}</option>)}
-              <option value="attribute">Filter attribute</option>
+              <option value="attribute">Attribute</option>
               <option value="skip">Skip</option>
             </select>
           </td>
@@ -249,6 +260,7 @@ function MapStep({ loaded, choices, locale, busy, problems, onChoices, onLocale,
                 onChange={(event) => change(i, { type: event.target.value as AttributeType })}>
                 {TYPE_LABELS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
+              {searchable && (choice.type === 'text' || choice.type === 'list') && <p className="admin-help">{searchNote(searchable, choice.key)}</p>}
               {choice.type === 'number' && choice.currency && <p className="admin-help">The {choice.currency} symbol is removed.</p>}
               {choice.type === 'text' && mostly[i] && <p className="admin-help">
                 {count(mostly[i].numbers)} of {count(mostly[i].total)} values are numbers. Choose Number to filter by range; rows with other values will be listed as problems.

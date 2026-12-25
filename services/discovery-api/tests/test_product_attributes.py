@@ -168,7 +168,10 @@ def test_mapping_holds_attributes_and_the_dynamic_templates() -> None:
     assert all(spec["path_match"] == "attributes.*" for spec in templates.values())
     by_type = {spec["match_mapping_type"]: spec["mapping"] for spec in templates.values()}
     assert by_type == {
-        "string": {"type": "keyword", "ignore_above": 255},
+        "string": {
+            "type": "keyword", "ignore_above": 255,
+            "fields": {"text": {"type": "text", "analyzer": "product_text"}},
+        },
         "long": {"type": "double"},
         "double": {"type": "double"},
         "boolean": {"type": "boolean"},

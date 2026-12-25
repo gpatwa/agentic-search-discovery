@@ -155,3 +155,20 @@ export type RewriteSuggestionStatus = {
   counts: RewriteRunCounts | null;
 };
 export type SuggestionBlock = { block_id: string; term: string; created_at: string };
+
+/** One text attribute found in the catalogue. */
+export type AvailableAttribute = { key: string; default: boolean; active: boolean; products: number; values: number; examples: string[] };
+export type SearchableAttributes = {
+  mode: 'default' | 'custom';
+  /** The chosen keys; for ``default``, the default keys the catalogue has. */
+  keys: string[];
+  active: string[];
+  /** Chosen keys that are searched only after a rebuild. */
+  needs_reindex: string[];
+  available: AvailableAttribute[];
+  default_keys: string[];
+  products: number;
+};
+export type RebuildJob = { job_id: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'; error: string | null };
+/** ``job`` is null when there was nothing to rebuild. */
+export type Reindex = { job: RebuildJob | null };

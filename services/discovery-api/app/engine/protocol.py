@@ -16,6 +16,8 @@ from typing import Protocol
 
 from app.engine.types import (
     DEFAULT_VECTOR_PROFILE,
+    AttributeMapping,
+    AttributeStats,
     AttributeUpdate,
     BucketSpec,
     DocumentEmbedder,
@@ -59,6 +61,13 @@ class SearchEngine(Protocol):
 
     def attribute_types(self, index: str) -> dict[str, str]:
         """The type of each attribute key the index has seen: ``keyword``, ``boolean`` or ``double``."""
+
+    def attribute_mapping(self, index: str) -> AttributeMapping:
+        """The type of each attribute key the index has seen (``keyword``, ``boolean`` or ``double``), and which text
+        keys keyword search can match."""
+
+    def attribute_stats(self, index: str, keys: Sequence[str]) -> tuple[int, dict[str, AttributeStats]]:
+        """The number of products in the index, and how each of the text ``keys`` is used, in one request."""
 
     def rebuild(
         self,
@@ -155,8 +164,10 @@ class SearchEngine(Protocol):
         facets: Mapping[str, str | None] | None = None,
         facet_size: int = 10,
         buckets: Mapping[str, BucketSpec] | None = None,
+        searchable: Sequence[str] = (),
     ) -> ProductPage:
         """Keyword search. Every word must match, widening to any word when nothing does (``ProductPage.match``).
+        ``searchable`` names text attribute keys matched besides the product's own fields.
         ``variants`` are synonym expansions searched alongside the query; ``rerank`` reorders a fixed window
         (merchandising rules); ``facets`` maps each requested key to its kind (``app.engine.types.facet_kinds``).
 
@@ -192,6 +203,7 @@ class SearchEngine(Protocol):
         facets: Mapping[str, str | None] | None = None,
         facet_size: int = 10,
         buckets: Mapping[str, BucketSpec] | None = None,
+        searchable: Sequence[str] = (),
     ) -> ProductPage:
         """Keyword and vector results fused into one ranking, ``vector_weight`` times the keyword side's weight.
         Same arguments and answer as ``search``, with ``retrieval`` set to ``hybrid``. Facets count the fused list

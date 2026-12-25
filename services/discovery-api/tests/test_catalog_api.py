@@ -71,6 +71,7 @@ class FakeCluster:
         self.put_mappings: list[tuple[str, dict]] = []  # PUT /{index}/_mapping calls, as (index, body)
         self.busy_products: set[str] = set()  # updates to these lose every version race
         self.attribute_types: dict[str, dict[str, str]] = {}  # per index: the type each attribute key was fixed to
+        self.text_keys: dict[str, set[str]] = {}  # per index: keys the dynamic template gave a ``.text`` sub-field
 
     def resolve(self, name: str) -> str:
         return self.aliases.get(name, name)
@@ -159,9 +160,11 @@ class FakeCluster:
             fixed = self.attribute_types.get(concrete)
             if fixed and "attributes" in mappings.get("properties", {}):  # dynamic mapping adds a property per key
                 properties = dict(mappings["properties"])
-                properties["attributes"] = {
-                    **properties["attributes"], "properties": {key: {"type": kind} for key, kind in fixed.items()}
-                }
+                text = {"fields": {"text": {"type": "text"}}}
+                subfields = self.text_keys.get(concrete, set())
+                properties["attributes"] = {**properties["attributes"], "properties": {
+                    key: {"type": kind, **(text if key in subfields else {})} for key, kind in fixed.items()
+                }}
                 mappings["properties"] = properties
             return httpx.Response(200, json={concrete: {"mappings": mappings}})
         if request.method == "DELETE":
@@ -241,8 +244,13 @@ class FakeCluster:
 
     def _fix_types(self, index: str, document: dict) -> None:
         fixed = self.attribute_types.setdefault(self.resolve(index), {})
+        templates = self.mappings[self.resolve(index)].get("dynamic_templates", [])
+        multi = any("fields" in t.get("attribute_strings", {}).get("mapping", {}) for t in templates)
         for key, value in document.get("attributes", {}).items():
-            fixed.setdefault(key, self._attribute_type(value))
+            if key not in fixed:  # a key keeps the mapping it first got
+                fixed[key] = self._attribute_type(value)
+                if multi and fixed[key] == "keyword":
+                    self.text_keys.setdefault(self.resolve(index), set()).add(key)
 
     @staticmethod
     def _filter_clauses(node: dict | None) -> list[dict]:
@@ -256,6 +264,8 @@ class FakeCluster:
         (kind, args), = clause.items()
         if kind == "bool":
             return any(cls._matches(doc, c) for c in args["should"])  # only should-of-terms is used for filters
+        if kind == "exists":
+            return args["field"].removeprefix("attributes.") in doc.get("attributes", {})
         (path, spec), = args.items()
         value = doc.get("attributes", {}).get(path.removeprefix("attributes.")) if path.startswith("attributes.") else doc.get(path)
         values = value if isinstance(value, list) else [value]
@@ -294,6 +304,10 @@ class FakeCluster:
             )
             hits = [{"_id": pid, "_score": (1 + c) / 2, "_source": docs[pid]} for c, pid in scored]
             return httpx.Response(200, json={"hits": {"hits": hits[: body["size"]]}})
+        if body.get("size") == 0 and not query:  # attribute statistics over every product
+            return httpx.Response(200, json={"hits": {"total": {"value": len(docs)}, "hits": []}, "aggregations": {
+                name: cls._aggregate(spec, list(docs.values())) for name, spec in body.get("aggs", {}).items()
+            }})
         if "search_after" in body or not query:  # a rebuild paging through every product
             after = body.get("search_after", [""])[0]
             ids = sorted(pid for pid in docs if pid > after)[: body["size"]]
@@ -307,11 +321,17 @@ class FakeCluster:
             return httpx.Response(200, json={"hits": {"total": {"value": len(hits)}, "hits": hits}})
         clauses = [c["multi_match"] for c in inner["bool"]["should"]] if "bool" in inner else [inner["multi_match"]]
         alternatives = [(set(c["query"].lower().split()), c.get("operator")) for c in clauses]  # query plus rewrites
+        # The title, and any attribute sub-field the query names; all words must be in one field for ``and``.
+        keys = [f.split(".")[1] for f in clauses[0].get("fields", []) if f.startswith("attributes.")]
+
+        def texts(d: dict) -> list[set[str]]:
+            values = [d["title"]] + [d.get("attributes", {}).get(key, "") for key in keys]
+            return [set(" ".join(v if isinstance(v, list) else [v]).lower().split()) for v in values]
+
         scored = sorted(
             ((max(
-                len(words & set(d["title"].lower().split()))
-                if operator != "and" or words <= set(d["title"].lower().split()) else 0
-                for words, operator in alternatives
+                len(words & field) if operator != "and" or words <= field else 0
+                for words, operator in alternatives for field in texts(d)
             ), pid) for pid, d in docs.items()),
             key=lambda item: (-item[0], item[1]),
         )
@@ -345,6 +365,8 @@ class FakeCluster:
                 raw = doc.get("attributes", {}).get(path.removeprefix("attributes."))
             if raw is not None:
                 values.append(raw if isinstance(raw, list) else [raw])
+        if kind == "cardinality":
+            return {"value": len({v for vs in values for v in vs})}
         if kind == "stats":
             numbers = [v for vs in values for v in vs if isinstance(v, (int, float)) and not isinstance(v, bool)]
             return {
@@ -717,12 +739,13 @@ def test_a_failed_rebuild_leaves_the_old_index_serving(cluster, model, api) -> N
     assert (state["vector_profile"], state["index_vector_profile"], state["reindex_needed"]) == ("compact", "accurate", True)
 
 
-def test_without_a_model_profiles_are_stored_and_reindex_is_refused(cluster, api) -> None:
+def test_without_a_model_profiles_are_stored_and_reindex_rebuilds_by_keyword(cluster, api) -> None:
     key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
     _sofa_catalogue(api, key)
     changed = api.put("/v1/account/vector-profile", headers=key, json={"vector_profile": "compact"})
     assert changed.status_code == 200 and changed.json() == {"vector_profile": "compact", "job": None}
-    assert api.post("/v1/catalog/reindex", headers=key).status_code == 409
+    job = _job(api, key, api.post("/v1/catalog/reindex", headers=key))
+    assert (job["status"], job["reused_vectors"]) == ("succeeded", False)
     state = api.get("/v1/account", headers=key).json()
     assert (state["search"], state["reindex_needed"]) == ("lexical", False)
 

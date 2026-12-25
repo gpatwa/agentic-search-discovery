@@ -28,8 +28,8 @@ remove it when the pull request that delivers it merges.
   so a rebuild); facets over all matches for hybrid search, not just the top 100; and batching the disjunctive
   recounts into one `_msearch` (hybrid search now sends up to 2 + 2N sequential requests for N filtered facet keys,
   at most 10; keyword search with merchandising rules, 1 + N).
-- **Keyword search over attribute values:** attributes are filter-only; they are not in the searched fields or the
-  embedded text, so "Sofas" in a category does not help a query find a product.
+- **Searchable attributes, follow-ups:** keyword search over chosen text attributes exists (see CATALOG_API.md).
+  Left: a weight per attribute; attributes in the embedded text; a relevance benchmark, such as WANDS `product_class`.
 - **Changing an attribute's type:** a full catalogue sync does it, since its index starts empty (see CATALOG_API.md).
   Left: there is no way to change one key's type without sending the whole catalogue again.
 - **Zero-result rewrites, follow-ups:** the offline suggestion job, review routes and the once-only fallback exist (see

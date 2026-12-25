@@ -7,7 +7,7 @@ Hybrid (lexical and vector) search and personalised discovery over OpenSearch. M
 A customer signs up, gets an API key, loads its own products and searches them. It covers:
 
 - **Accounts and API keys:** sign-up (open for local use, or verified with a sign-in token), key rotation and revocation, and account deletion.
-- **Product load:** up to 1000 products per call by `product_id`, with custom attributes for filters and facets.
+- **Product load:** up to 1000 products per call by `product_id`, with custom attributes for filters, facets and chosen keyword search.
 - **Search:** keyword search by default, hybrid (keyword and vector) once an embeddings model is configured, with filters and facets.
 - **Merchandising:** pin, boost, bury and hide rules, synonym sets, and a preview of their effect.
 - **Zero-result rewrites:** approved rewrites for queries that find nothing. Suggestions come from an optional offline job and a person approves each one; no model runs at query time.

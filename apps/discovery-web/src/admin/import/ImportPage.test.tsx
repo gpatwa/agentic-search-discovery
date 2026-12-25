@@ -169,3 +169,43 @@ describe('Import products', () => {
     expect(container.querySelector('main [style]')).toBeNull();
   });
 });
+
+describe('Import products: searched or filter only', () => {
+  const file = 'sku,title,category,supplier,price\nA1,Sofa,Sofas,Nordic,10\n';
+  const openWith = (settings: Handler) => renderConsole('/admin/import', {
+    [`PUT ${PUT}`]: accept(), 'GET /v1/account/searchable-attributes': settings,
+  });
+  const cell = (column: string) => screen.getByLabelText(`Attribute key for ${column}`).closest('td') as HTMLElement;
+  const settings = (mode: string, keys: string[]) => ({ body: { mode, keys, default_keys: ['category'] } });
+
+  it('notes each text column by the default list, following the key as it is edited', async () => {
+    openWith(settings('default', []));
+    await choose(file);
+    expect(await within(await screen.findByRole('table')).findByText('Searched by default')).toBeInTheDocument();
+    expect(cell('category')).toHaveTextContent('Searched by default');
+    expect(cell('supplier')).toHaveTextContent('Filter only');
+    expect(cell('price')).not.toHaveTextContent(/Searched|Filter only/);
+    fireEvent.change(screen.getByLabelText('Attribute key for supplier'), { target: { value: 'category_2' } });
+    fireEvent.change(screen.getByLabelText('Attribute key for category'), { target: { value: 'kind' } });
+    expect(cell('category')).toHaveTextContent('Filter only');
+  });
+
+  it('uses the account’s own list when there is one', async () => {
+    openWith(settings('custom', ['supplier']));
+    await choose(file);
+    await screen.findByText('Searched');
+    expect(cell('supplier')).toHaveTextContent('Searched');
+    expect(cell('category')).toHaveTextContent('Filter only');
+  });
+
+  it('shows no note and still imports when the list cannot be read', async () => {
+    const { fetchFn } = openWith({ status: 503, body: { detail: 'down' } });
+    await toCheck(file);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to columns' }));
+    expect(screen.queryByText(/Searched|Filter only/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check rows' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Import 1 product' }));
+    await screen.findByRole('heading', { name: 'Import finished' });
+    expect(sentBodies(fetchFn, 'PUT', PUT)).toHaveLength(1);
+  });
+});

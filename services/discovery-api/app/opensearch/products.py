@@ -48,6 +48,8 @@ from app.engine.types import (  # noqa: F401
     PRODUCT_INDEX_PREFIX,
     PRODUCT_MAPPING_VERSION,
     VECTOR_PROFILES,
+    AttributeMapping,
+    AttributeStats,
     AttributeUpdate,
     BucketSpec,
     DocumentEmbedder,
@@ -81,6 +83,8 @@ BATCH_SIZE = 500
 TASK_POLL_BACKOFF_SECONDS = (0.5, 1.0, 2.0)  # waits before polling a task again when the cluster does not answer
 TASK_CANCEL_WAIT_SECONDS = 30.0  # how long a stopped rebuild waits for its cancelled copy task to end
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
+ATTRIBUTE_SEARCH_WEIGHT = 1  # a searchable attribute counts below the title and the brand
+ATTRIBUTE_EXAMPLES = 3
 PRODUCT_FIELDS = ("product_id", "locale", "title", "description", "bullets", "brand", "color", "attributes")
 
 def _vector_field(embedding: EmbeddingSpec) -> dict[str, object]:
@@ -110,7 +114,12 @@ ATTRIBUTES_PROPERTY: dict[str, object] = {"type": "object", "dynamic": True}
 ATTRIBUTE_DYNAMIC_TEMPLATES: list[dict[str, object]] = [
     {"attribute_strings": {
         "path_match": "attributes.*", "match_mapping_type": "string",
-        "mapping": {"type": "keyword", "ignore_above": 255},
+        # Filters, facets and boosts use the keyword; keyword search uses ``.text``. ``product_text`` is in the
+        # settings of every v2 index, so this template can also be added to one made before attributes existed.
+        "mapping": {
+            "type": "keyword", "ignore_above": 255,
+            "fields": {"text": {"type": "text", "analyzer": "product_text"}},
+        },
     }},
     {"attribute_longs": {"path_match": "attributes.*", "match_mapping_type": "long", "mapping": {"type": "double"}}},
     {"attribute_doubles": {"path_match": "attributes.*", "match_mapping_type": "double", "mapping": {"type": "double"}}},
@@ -123,7 +132,11 @@ ATTRIBUTE_DYNAMIC_TEMPLATES: list[dict[str, object]] = [
 def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]:
     """Strict mapping: an unexpected field is rejected rather than silently indexed."""
     text = {"type": "text", "analyzer": "product_text"}
-    index_settings: dict[str, object] = {"number_of_shards": 1, "number_of_replicas": 0}
+    index_settings: dict[str, object] = {
+        "number_of_shards": 1, "number_of_replicas": 0,
+        # Twice the default: a text attribute is two fields, and a catalogue that fitted before must still fit.
+        "mapping": {"total_fields": {"limit": 2000}},
+    }
     meta: dict[str, object] = {"mapping_version": PRODUCT_MAPPING_VERSION}
     properties: dict[str, object] = {
         "product_id": {"type": "keyword"},
@@ -653,14 +666,60 @@ FacetKind = Literal["keyword", "boolean", "double", "brand"]
 _FACET_TYPES = ("keyword", "boolean", "double")
 
 
-def attribute_types(client: OpenSearchClient, index: str) -> dict[str, str]:
-    """The mapped type of each attribute key the index has seen (``keyword``, ``boolean`` or ``double``)."""
+def attribute_mapping(client: OpenSearchClient, index: str) -> AttributeMapping:
+    """The mapped type of each attribute key the index has seen (``keyword``, ``boolean`` or ``double``), and the
+    keyword keys that have the ``.text`` sub-field (keys mapped before searchable attributes do not)."""
     mappings = next(iter(client.get_mapping(index).values()), {}).get("mappings", {})
     properties = mappings.get("properties", {}).get("attributes", {}).get("properties", {})
-    return {
-        key: spec["type"] for key, spec in properties.items()
+    specs = {
+        key: spec for key, spec in properties.items()
         if isinstance(spec, dict) and spec.get("type") in _FACET_TYPES
     }
+    return AttributeMapping(
+        types={key: spec["type"] for key, spec in specs.items()},
+        text_keys=frozenset(
+            key for key, spec in specs.items()
+            if spec["type"] == "keyword" and spec.get("fields", {}).get("text", {}).get("type") == "text"
+        ),
+    )
+
+
+def attribute_types(client: OpenSearchClient, index: str) -> dict[str, str]:
+    """The mapped type of each attribute key the index has seen."""
+    return dict(attribute_mapping(client, index).types)
+
+
+def attribute_stats(
+    client: OpenSearchClient, index: str, keys: Sequence[str]
+) -> tuple[int, dict[str, AttributeStats]]:
+    """The products in ``index``, and per text key how many have it, its distinct values and the commonest ones."""
+    body: dict[str, object] = {"size": 0, "track_total_hits": True}
+    if keys:
+        body["aggs"] = {
+            _agg_name(key): {
+                "filter": {"exists": {"field": f"attributes.{key}"}},  # counts products, not list values
+                "aggs": {
+                    "values": {"cardinality": {"field": f"attributes.{key}"}},
+                    "examples": {"terms": {
+                        "field": f"attributes.{key}", "size": ATTRIBUTE_EXAMPLES,
+                        "order": [{"_count": "desc"}, {"_key": "asc"}],
+                    }},
+                },
+            }
+            for key in keys
+        }
+    response = client.search(index, body)
+    total = response.get("hits", {}).get("total", 0)
+    found = response.get("aggregations") or {}
+    stats = {}
+    for key in keys:
+        agg = found.get(_agg_name(key), {})
+        stats[key] = AttributeStats(
+            products=int(agg.get("doc_count", 0)),
+            values=int(agg.get("values", {}).get("value", 0)),
+            examples=tuple(str(bucket["key"]) for bucket in agg.get("examples", {}).get("buckets", [])),
+        )
+    return int(total.get("value", 0) if isinstance(total, dict) else total), stats
 
 
 def _facet_field(key: str) -> str:
@@ -957,6 +1016,7 @@ def _lexical(
     aggs: Mapping[str, object] | None = None,
     post_filter_keys: Sequence[str] = (),
     match: str | None = None,
+    searchable: Sequence[str] = (),
 ) -> tuple[int, list[dict[str, Any]], str, dict[str, Any]]:
     """Every word must match; widen to any word only when no product has them all. Returns total, hits, match.
 
@@ -972,10 +1032,10 @@ def _lexical(
     query_filters = {k: v for k, v in filters.items() if k not in post_filter_keys}
     post_clauses = [_attribute_clause(k, filters[k]) for k in post_filter_keys if k in filters]
 
+    fields = [*SEARCH_FIELDS, *(f"attributes.{key}.text^{ATTRIBUTE_SEARCH_WEIGHT}" for key in searchable)]
+
     def clause(query: str, operator: str) -> dict[str, object]:
-        return {
-            "multi_match": {"query": query, "fields": list(SEARCH_FIELDS), "type": "best_fields", "operator": operator}
-        }
+        return {"multi_match": {"query": query, "fields": fields, "type": "best_fields", "operator": operator}}
 
     def run(operator: str) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
         alternatives = [clause(q, operator) for q in (text, *variants[:MAX_VARIANTS])]
@@ -1027,6 +1087,7 @@ def search_page(
     facets: Mapping[str, str | None] | None = None,
     facet_size: int = 10,
     buckets: Mapping[str, BucketSpec] | None = None,
+    searchable: Sequence[str] = (),
 ) -> ProductPage:
     """One page of ranked products with display fields. Raises ``OpenSearchError`` if the cluster fails.
 
@@ -1050,12 +1111,12 @@ def search_page(
         if specs:
             bounds = interval_bounds(lambda stats: _lexical(
                 client, text, offset=0, size=0, locale=locale, index=index, variants=variants, filters=filters,
-                aggs=stats, post_filter_keys=disjunctive,
+                aggs=stats, post_filter_keys=disjunctive, searchable=searchable,
             )[3], specs, facets, filters)
             aggs.update(bucket_aggregations(specs, bounds, facets, filters))
         total, hits, match, aggregations = _lexical(
             client, text, offset=offset, size=page_size, locale=locale, index=index, variants=variants,
-            filters=filters, aggs=aggs or None, post_filter_keys=disjunctive,
+            filters=filters, aggs=aggs or None, post_filter_keys=disjunctive, searchable=searchable,
         )
         found = facets_from_aggregations(aggregations, facets, facet_size) if facets else {}
         return ProductPage(
@@ -1066,7 +1127,7 @@ def search_page(
     def ranked_list(only: Mapping[str, object] | None, word_rule: str | None) -> tuple[list[ProductHit], str]:
         _, hits, match, _ = _lexical(
             client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=only,
-            match=word_rule,
+            match=word_rule, searchable=searchable,
         )
         return rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits]), match
 
@@ -1247,6 +1308,7 @@ def hybrid_search_page(
     facets: Mapping[str, str | None] | None = None,
     facet_size: int = 10,
     buckets: Mapping[str, BucketSpec] | None = None,
+    searchable: Sequence[str] = (),
 ) -> ProductPage:
     """Keyword and vector results fused by weighted reciprocal rank fusion, optionally reranked, then paged.
 
@@ -1268,7 +1330,7 @@ def hybrid_search_page(
     def ranked_list(only: Mapping[str, object] | None, word_rule: str | None) -> tuple[list[ProductHit], str]:
         _, lexical, match, _ = _lexical(
             client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=only,
-            match=word_rule,
+            match=word_rule, searchable=searchable,
         )
         body = {
             "size": HYBRID_DEPTH,

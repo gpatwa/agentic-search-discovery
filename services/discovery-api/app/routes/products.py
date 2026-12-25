@@ -292,7 +292,9 @@ class ProductSearchService:
         variants: tuple[str, ...] = (),
         rerank: Rerank | None = None,
         attribute_types: Mapping[str, str] | None = None,
+        searchable: tuple[str, ...] = (),
     ) -> None:
+        self._searchable = searchable  # text attribute keys the keyword side also matches
         self._attribute_types = attribute_types or {}
         self._variants = variants
         self._rerank = rerank
@@ -333,6 +335,7 @@ class ProductSearchService:
                     facets=kinds,
                     facet_size=request.facet_size,
                     buckets=bucket_specs,
+                    searchable=self._searchable,
                 )
             else:
                 found = self._engine.hybrid_search(
@@ -350,6 +353,7 @@ class ProductSearchService:
                     facets=kinds,
                     facet_size=request.facet_size,
                     buckets=bucket_specs,
+                    searchable=self._searchable,
                 )
         except BucketLimitExceeded as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None  # the request is wrong, not the engine

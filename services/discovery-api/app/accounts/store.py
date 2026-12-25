@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -41,7 +42,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     created_at TEXT NOT NULL,
     vector_profile TEXT NOT NULL DEFAULT 'accurate',
     owner_subject TEXT,
-    plan TEXT NOT NULL DEFAULT 'free'
+    plan TEXT NOT NULL DEFAULT 'free',
+    searchable_attributes TEXT
 );
 CREATE TABLE IF NOT EXISTS api_keys (
     key_hash TEXT PRIMARY KEY,
@@ -73,6 +75,7 @@ class Account:
     created_at: datetime
     vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE
     plan: Plan = DEFAULT_PLAN
+    searchable_attributes: tuple[str, ...] | None = None  # None: the defaults; empty: none
 
     @property
     def product_index(self) -> str:
@@ -138,6 +141,8 @@ class AccountStore(Protocol):
     def set_vector_profile(self, account_id: str, vector_profile: VectorProfile) -> Account | None: ...
 
     def set_plan(self, account_id: str, plan: Plan) -> Account | None: ...
+
+    def set_searchable_attributes(self, account_id: str, keys: Sequence[str] | None) -> Account | None: ...
 
 
 class SqlAccountStore(SqlStore):
@@ -210,7 +215,8 @@ class SqlAccountStore(SqlStore):
         digest = hash_key(api_key)
         with self._db.session() as db:
             row = db.execute(
-                "SELECT k.key_hash, k.kind, a.account_id, a.name, a.created_at, a.vector_profile, a.plan FROM api_keys k "
+                "SELECT k.key_hash, k.kind, a.account_id, a.name, a.created_at, a.vector_profile, a.plan, "
+                "a.searchable_attributes FROM api_keys k "
                 "JOIN accounts a ON a.account_id = k.account_id WHERE k.key_hash = ? AND k.revoked_at IS NULL",
                 (digest,),
             ).first
@@ -257,7 +263,9 @@ class SqlAccountStore(SqlStore):
 
     def get(self, account_id: str) -> Account | None:
         row = self._db.execute(
-            "SELECT account_id, name, created_at, vector_profile, plan FROM accounts WHERE account_id = ?", (account_id,)
+            "SELECT account_id, name, created_at, vector_profile, plan, searchable_attributes FROM accounts "
+            "WHERE account_id = ?",
+            (account_id,),
         ).first
         return None if row is None else _account(row)
 
@@ -282,6 +290,11 @@ class SqlAccountStore(SqlStore):
         self._db.execute("UPDATE accounts SET plan = ? WHERE account_id = ?", (plan, account_id))
         return self.get(account_id)
 
+    def set_searchable_attributes(self, account_id: str, keys: Sequence[str] | None) -> Account | None:
+        stored = None if keys is None else json.dumps(list(keys))
+        self._db.execute("UPDATE accounts SET searchable_attributes = ? WHERE account_id = ?", (stored, account_id))
+        return self.get(account_id)
+
 
 class SqliteAccountStore(SqlAccountStore):
     def __init__(self, path: str | Path) -> None:
@@ -294,6 +307,8 @@ class SqliteAccountStore(SqlAccountStore):
             db.execute("ALTER TABLE accounts ADD COLUMN owner_subject TEXT")
         if "plan" not in columns:  # a database created before plans existed
             db.execute("ALTER TABLE accounts ADD COLUMN plan TEXT NOT NULL DEFAULT 'free'")
+        if "searchable_attributes" not in columns:  # a database created before searchable attributes existed
+            db.execute("ALTER TABLE accounts ADD COLUMN searchable_attributes TEXT")
         if "kind" not in db.columns("api_keys"):  # a database created before public keys existed
             db.execute("ALTER TABLE api_keys ADD COLUMN kind TEXT NOT NULL DEFAULT 'secret'")
         db.execute(
@@ -310,8 +325,10 @@ def _check_profile(vector_profile: str) -> None:
 def _account(row: tuple) -> Account:  # type: ignore[type-arg]
     profile = row[3] if row[3] in VECTOR_PROFILES else DEFAULT_VECTOR_PROFILE
     plan: Plan = row[4] if row[4] in PLANS else DEFAULT_PLAN
+    searchable = None if row[5] is None else tuple(json.loads(row[5]))
     return Account(
-        account_id=row[0], name=row[1], created_at=datetime.fromisoformat(row[2]), vector_profile=profile, plan=plan
+        account_id=row[0], name=row[1], created_at=datetime.fromisoformat(row[2]), vector_profile=profile, plan=plan,
+        searchable_attributes=searchable,
     )
 
 
