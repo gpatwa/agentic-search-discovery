@@ -75,7 +75,8 @@ remove it when the pull request that delivers it merges.
 
 - **Query understanding, follow-ups:** plural matching and product-type ranking exist (see CATALOG_API.md, Keyword
   matching). Left: offline model labels for popular queries (reviewed by a person, served from a snapshot); typo
-  tolerance; and a hybrid benchmark for this change.
+  tolerance; and a hybrid benchmark for this change, the first to do: most of the score still lost on WANDS is
+  products described in other words (see [research/retrieval-benchmarks.md](research/retrieval-benchmarks.md)).
 
 ## Agentic roadmap (spike 2026-12-11, see [research/agentic-search-spike.md](research/agentic-search-spike.md))
 

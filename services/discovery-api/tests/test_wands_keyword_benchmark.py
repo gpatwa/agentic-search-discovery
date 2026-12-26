@@ -28,3 +28,26 @@ def test_summary_and_baseline_comparison() -> None:
     assert (report["queries_under_10_results"], report["zero_result_queries"]) == (2, 1)
     against = bench.compare({"a": 1.0, "b": 0.5}, {"a": 0.5, "b": 0.0, "gone": 1.0})
     assert (against["queries"], against["ndcg_at_10_difference"], against["ci95"]) == (2, 0.5, [0.5, 0.5])
+
+
+@pytest.mark.parametrize(("query", "ranked", "read_as", "cause"), [
+    ("oak desks", ["x", "y", "a"], "Desks", "not graded"),
+    ("oka desk", [], None, "unknown word"),
+    ("oka desk", ["b", "a"], "Desks", "unknown word"),
+    ("oak desk", ["b", "a"], "Chairs", "wrong type"),
+    ("oak desks", ["b", "a"], "Teen|Desks", "order"),
+    ("tall desk", ["b", "a"], "Desks", "other words"),
+    ("tall desk", ["b", "a"], None, "other words"),
+])
+def test_diagnosis_names_the_first_cause_that_applies(query: str, ranked: list[str], read_as: str | None, cause: str) -> None:
+    grades = {"a": "Exact", "b": "Irrelevant"}
+    words = {"a": {"oak", "desk"}, "b": {"tall", "chair"}}
+    types = {"a": {"Desks"}, "b": {"Chairs"}}
+    assert bench.diagnose(query, ranked, grades, read_as, words, types, {"oak", "desk", "tall", "chair"}) == cause
+
+
+def test_causes_count_imperfect_queries_and_the_score_they_lose() -> None:
+    causes = bench.summarize_causes({"a": 1.0, "b": 0.0, "c": 0.5, "d": 1.0}, {"a": "order", "b": "order", "c": "wrong type", "d": "order"})
+    assert causes["order"] == {"queries": 1, "lost": 0.25}
+    assert causes["wrong type"] == {"queries": 1, "lost": 0.125}
+    assert causes["unknown word"] == {"queries": 0, "lost": 0}

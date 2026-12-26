@@ -125,6 +125,21 @@ or style values that the query names changed the score by less than 0.001, so it
 a search now makes two requests or more. The two timings used indexes with different sample attributes, so they are
 approximate.
 
+### What keeps the score from being perfect
+
+The script gives each of the 295 imperfect queries one main cause, by simple rules over the grades. "Lost" is the most
+nDCG@10 could rise if every query of that cause became perfect, so it is an upper bound for a fix.
+
+| Main cause | Queries | Lost |
+|---|---|---|
+| Other words: most of the best products lack a word of the query ("huge bookcase") | 139 | 0.082 |
+| Not graded: at least half of the results shown have no grade ("rug for teen room") | 43 | 0.071 |
+| Wrong type: read as a type none of the best products has ("bed side table") | 41 | 0.041 |
+| Order: words and type fit, weaker products rank first | 61 | 0.019 |
+| Unknown word: misspelled, or not in the catalogue ("foutains") | 11 | 0.010 |
+
+WANDS says little about misspellings: it has few, and some of those queries count as not graded.
+
 ## Not covered
 
 - Full-catalogue scale on TREC (1.1 million products): only pools were scored.
