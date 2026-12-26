@@ -74,9 +74,9 @@ remove it when the pull request that delivers it merges.
   rate per key already exists. Left: index size and storage quotas, and a scoped usage export or billing.
 
 - **Query understanding, follow-ups:** plural matching and product-type ranking exist (see CATALOG_API.md, Keyword
-  matching). Left: offline model labels for popular queries (reviewed by a person, served from a snapshot); typo
-  tolerance; and a hybrid benchmark for this change, the first to do: most of the score still lost on WANDS is
-  products described in other words (see [research/retrieval-benchmarks.md](research/retrieval-benchmarks.md)).
+  matching). Left: typo tolerance; and offline model labels for popular queries (reviewed by a person, served from a
+  snapshot). On WANDS perfect labels would add at most 0.026 to keyword search and 0.007 to hybrid search (see
+  [research/retrieval-benchmarks.md](research/retrieval-benchmarks.md)), so real search logs should decide first.
 
 ## Agentic roadmap (spike 2026-12-11, see [research/agentic-search-spike.md](research/agentic-search-spike.md))
 
