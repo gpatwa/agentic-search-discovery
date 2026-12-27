@@ -170,6 +170,24 @@ products count as irrelevant (9 to 10% of the hybrid top 10).
   no clear loss for half the text.
 - **Perfect product types** (the WANDS query class) add only 0.007 to hybrid search, an upper bound for offline labels.
 
+## Spelling correction (WANDS, 2026-12-27)
+
+WANDS has few misspellings, so one word of each query was given a typing error (a letter missing, doubled, swapped with
+the next or hit beside its key; never the first letter): `wands_keyword_benchmark.py --typos SEED`. nDCG@10, 480 queries,
+keyword search. These are made-up errors, not those of real shoppers.
+
+| | Queries as written | Misspelled, seed 5 | Misspelled, seed 99 |
+|---|---|---|---|
+| Not corrected | 0.778 | 0.556 | 0.555 |
+| Corrected | 0.778 | 0.734 | 0.734 |
+
+- **Correct queries.** Correction changes 10 of the 480 as written, and the average stays the same.
+- **Fuzzy matching instead** (earlier run, other typing errors) did worse on both: 0.769 on queries as written against
+  0.777, and 0.644 on misspelled ones.
+- **Allowing two wrong letters** scored about the same on misspelled queries, but turned brands the catalogue does not
+  have into other words ("filaret" into "flared").
+- **Cost.** The check takes 4 ms (median) on 43,000 products and one shard, 7 ms with a misspelled word.
+
 ## Not covered
 
 - Full-catalogue scale on TREC (1.1 million products): only pools were scored.

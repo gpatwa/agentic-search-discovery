@@ -7,6 +7,7 @@
 .store-start .store-suggested { justify-content: flex-start; }
 .store-suggested button, .store-clear { border: 1px solid #40504a; background: #16201e; color: #e7eee8; padding: 8px 12px; cursor: pointer; }
 .store-clear { color: #d1e35d; }
+.store-as-typed { border: 0; background: none; color: #d1e35d; padding: 4px 0; font: inherit; text-decoration: underline; cursor: pointer; }
 .store-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; align-items: start; margin-top: 12px; }
 .store-facets { display: grid; gap: 14px; }
 .store-facets fieldset { min-width: 0; margin: 0; border: 1px solid #2b3a37; padding: 6px 12px 10px; }

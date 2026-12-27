@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import random
 from pathlib import Path
 
 import pytest
@@ -51,3 +52,10 @@ def test_causes_count_imperfect_queries_and_the_score_they_lose() -> None:
     assert causes["order"] == {"queries": 1, "lost": 0.25}
     assert causes["wrong type"] == {"queries": 1, "lost": 0.125}
     assert causes["unknown word"] == {"queries": 0, "lost": 0}
+
+
+def test_a_typing_error_changes_one_long_word_and_never_its_first_letter() -> None:
+    for seed in range(200):
+        wrong = bench.misspell("Big velvet 3/4 bed", random.Random(seed))
+        assert wrong != "Big velvet 3/4 bed" and wrong.startswith("Big v") and wrong.endswith(" 3/4 bed")
+    assert bench.misspell("bed 90x200", random.Random(1)) == "bed 90x200"

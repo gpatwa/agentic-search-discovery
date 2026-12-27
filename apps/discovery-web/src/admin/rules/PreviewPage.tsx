@@ -122,6 +122,7 @@ export function PreviewPage() {
       {loading && <Loading label="Running preview…" />}
       {result && !loading && <>
         <p className="rules-summary-line">Results for “{ranQuery}”</p>
+        {result.with_merchandising.corrected_query && <p className="rules-meta">Spelling corrected to “{result.with_merchandising.corrected_query}”.</p>}
         {understood && <p className="rules-meta">Understood as: {understood.types.map((type) => type.value).join(', ')}</p>}
         <div className="rules-columns">
           <div>

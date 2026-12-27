@@ -11,7 +11,7 @@ indexes, finds and counts.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Protocol
 
 from app.engine.types import (
@@ -211,6 +211,13 @@ class SearchEngine(Protocol):
         (after ``rerank``); a filtered key's own facet counts the list fused (and reranked) again without that
         filter, on both the keyword and the vector side.
         Buckets are counted over the same list as the facet they belong to."""
+
+    def correct(
+        self, index: str, query: str, *, locale: str | None = None, searchable: Sequence[str] = (),
+        keep: Collection[str] = (),
+    ) -> str | None:
+        """The query with words that no product contains replaced by a close catalogue word that fits the rest, or
+        None when there is nothing to correct. Words in ``keep`` are left alone."""
 
     def suggest(
         self,

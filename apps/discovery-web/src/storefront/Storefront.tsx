@@ -14,7 +14,7 @@ const SELF_RUN_DOCS = 'https://github.com/gpatwa/agentic-search-discovery/blob/m
 
 const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 
-type Attempt = { text: string; page: number; selection: Selection };
+type Attempt = { text: string; page: number; selection: Selection; asTyped?: boolean };
 
 function failureMessage(error: unknown): string {
   const status = error instanceof DiscoveryApiError ? error.status : 0;
@@ -61,7 +61,7 @@ function Shop({ apiKey }: { apiKey: string }) {
     setAttempt(next); setLoading(true); setFailure(null); setOpenId(null);
     try {
       const body = await client.search({
-        query: next.text, page: next.page, page_size: PAGE_SIZE, filters: filtersOf(next.selection),
+        query: next.text, ...(next.asTyped ? { correct_spelling: false } : {}), page: next.page, page_size: PAGE_SIZE, filters: filtersOf(next.selection),
         facets: [...FACETS.map(([key]) => key), 'price'], facet_size: 30, facet_buckets: { price: { edges: PRICE_EDGES } },
       });
       if (id !== latest.current) return;
@@ -101,6 +101,7 @@ function Shop({ apiKey }: { apiKey: string }) {
     <div className="product-status store-status" role="status" aria-live="polite">
       {loading ? <p className="eyebrow">Searching…</p> : shown && <>
         <p className="eyebrow">{total.toLocaleString()} {total === 1 ? 'product' : 'products'}</p>
+        {response.corrected_query && <p className="product-meta">Showing results for {response.corrected_query}. <button type="button" className="store-as-typed" onClick={() => attempt && void run({ ...attempt, page: 1, asTyped: true })}>Search for “{attempt?.text}” instead</button></p>}
         {response.rewritten_query && <p className="product-meta">Showing results for {response.rewritten_query}.</p>}
         {response.match === 'any' && total > 0 && <p className="product-meta">Few products matched closely, so these match some of the words.</p>}
       </>}

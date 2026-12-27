@@ -249,9 +249,26 @@ This is the keyword search, and the keyword side of hybrid search. It is determi
 - **Synonyms.** The query and each rewrite are matched and scored by the same rule; a product scores as its best one.
 - **Plurals.** A plural and its singular match each other ("sofa", "Sofas"). Only plural endings are folded, by
   OpenSearch's `minimal_english` stemmer, so irregular forms such as "shelves" and "shelf" do not necessarily match,
-  and there is no other stemming. Misspellings are not corrected.
+  and there is no other stemming. Misspellings are corrected first (below).
 - **An index made before plural matching** keeps working as it did, and `GET /v1/account` reports
   `reindex_needed: true`. Rebuild it once with `POST /v1/catalog/reindex` (or a full catalogue sync).
+
+### Spelling
+
+`POST /v1/catalog/search` and the merchandising preview first replace misspelled words by words of the catalogue. No
+model or dictionary is involved.
+
+- Only a word that **no product contains** is replaced, by a word one edit away (one letter missing, extra, wrong, or
+  two swapped) with the same first letter. The replacement must occur in products that also match the rest of the query
+  (and the `locale`); the one found in the most products wins.
+- Words under 4 letters, words with digits, Japanese and Chinese are not checked, nor are words used in the account's
+  synonyms or rules. A query with an approved rewrite is not corrected.
+- The response's `corrected_query` holds the text that was searched, or `null`. Synonyms, rules, facets and hybrid
+  search all use that text. The query log keeps the text as typed.
+- Send `correct_spelling: false` to search for the text exactly as typed, for example from a "search for ... instead"
+  link.
+- **Limits.** A misspelling that some product text also contains counts as a real word. A brand the catalogue does not
+  have can be changed to a similar word. It costs one more small request per search, two when a word is unknown.
 
 ### Product type
 

@@ -66,6 +66,20 @@ describe('storefront configuration', () => {
 });
 
 describe('storefront search', () => {
+  it('says when the spelling was corrected and can search for the text as typed', async () => {
+    const search = vi.fn().mockReturnValueOnce(json(found({ corrected_query: 'velvet sofa' }))).mockReturnValueOnce(json(found({ corrected_query: 'velvet sofa', page: 2 }))).mockImplementation(() => json(found({ results: [], total_matches: 0 })));
+    const { sent } = setup({ search });
+    await searchFor('velvt sofa');
+    expect(await screen.findByText(/Showing results for velvet sofa\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /next/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Search for “velvt sofa” instead' }));
+    expect(await screen.findByText('No products matched.')).toBeInTheDocument();
+    expect(screen.queryByText(/Showing results for/)).not.toBeInTheDocument();
+    const bodies = sent('/catalog/search');
+    expect(bodies[0]).not.toHaveProperty('correct_spelling');
+    expect(bodies.at(-1)).toMatchObject({ query: 'velvt sofa', correct_spelling: false, page: 1 });
+  });
+
   it('starts with suggested searches, sends the public key and shows results, facets and counts', async () => {
     const { calls, sent } = setup();
     fireEvent.click(await screen.findByRole('button', { name: 'sofa' }));
