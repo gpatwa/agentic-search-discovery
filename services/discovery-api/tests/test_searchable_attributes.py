@@ -9,7 +9,15 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from tests.test_catalog_api import FakeCluster, FakeEmbedder, _job, _sign_up, cluster, model  # noqa: F401 - fixtures
+from tests.test_catalog_api import (  # noqa: F401 - fixtures
+    FakeCluster,
+    FakeEmbedder,
+    _job,
+    _sign_up,
+    cluster,
+    is_spelling,
+    model,
+)
 
 from app.accounts.store import SqliteAccountStore, product_index_for
 from app.engine.opensearch import OpenSearchEngine
@@ -143,7 +151,7 @@ def test_without_searchable_attributes_only_the_product_fields_are_queried(clust
     for key in (plain, none):
         del requests[:]
         assert _ids(api, key, "sofa") == ["P1"]
-        (body,) = [b for _, path, b in requests if path.endswith("/_search")]
+        (body,) = [b for _, path, b in requests if path.endswith("/_search") and not is_spelling(b)]
         plain_fields = ["title", "brand", "color", "bullets", "description"]
         across = {"query": "sofa", "fields": plain_fields, "type": "cross_fields"}
         assert body["query"] == {"bool": {
@@ -284,7 +292,7 @@ def test_searching_never_aggregates_the_attributes_or_rereads_the_mapping(cluste
     for _ in range(3):
         _ids(api, key, "sofas")
     assert not [1 for _, path, _ in requests if path.endswith("/_mapping")]
-    assert all("aggs" not in body for _, path, body in requests if path.endswith("/_search"))
+    assert all("aggs" not in body or is_spelling(body) for _, path, body in requests if path.endswith("/_search"))
 
 
 def test_a_key_loaded_by_another_process_is_searched_once_the_cache_is_old(cluster, api, monkeypatch) -> None:  # noqa: F811

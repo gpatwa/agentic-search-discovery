@@ -277,10 +277,11 @@ describe('preview', () => {
     renderConsole('/admin/rules/preview?query=sofa', {
       ...routes,
       'POST /v1/merchandising/preview': {
-        body: { without_merchandising: response([]), with_merchandising: response([], { understood }) },
+        body: { without_merchandising: response([]), with_merchandising: response([], { understood, corrected_query: 'sofa' }) },
       },
     });
     expect(await screen.findByText('Understood as: Sofas, Chairs')).toBeInTheDocument();
+    expect(screen.getByText('Spelling corrected to “sofa”.')).toBeInTheDocument();
   });
 
   it('does not run without a query and runs on submit', async () => {

@@ -135,6 +135,11 @@ class ProductSearchRequest(BaseModel):
         description="Attribute keys (or 'brand') to count over the matching products. Unique.",
     )
     facet_size: int = Field(default=10, ge=1, le=MAX_FACET_SIZE, description="Most values returned per text facet.")
+    correct_spelling: bool = Field(
+        default=True,
+        description="Catalogue search only: replace a word no product contains by a close one from the catalogue. "
+        "Send false to search for the text exactly as typed.",
+    )
 
     facet_buckets: dict[FacetKey, BucketsRequest] = Field(
         default_factory=dict,
@@ -274,6 +279,10 @@ class ProductSearchResponse(BaseModel):
         default=None,
         description="Set when the query found nothing and a person-approved rewrite was searched instead; "
         "the results are for this text.",
+    )
+    corrected_query: str | None = Field(
+        default=None,
+        description="Set when misspelled words were replaced; the results are for this text.",
     )
     facets: dict[str, FacetResult] = Field(
         default_factory=dict,

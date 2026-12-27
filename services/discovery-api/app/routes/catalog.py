@@ -86,6 +86,7 @@ from app.engine.types import (
 from app.ingest import ProductRecord
 from app.ingest.models import MAX_ATTRIBUTES, AttributeValue, check_attribute_key, clean_attributes
 from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
+from app.query.spelling import words
 from app.routes.products import ProductSearchRequest, ProductSearchResponse, ProductSearchService
 from app.routes.rebuild_runner import BeforeSwap, Progress, RebuildResult, RebuildRunner
 from app.routes.sync_commit import SyncRefused, commit_sync, reusing_embedder
@@ -1491,21 +1492,22 @@ def search_catalog(
     if refused is not None:
         return refused
     started = time.perf_counter()
-    return _logged(account, request, run_search(account, request), started)
+    return _logged(account, request, run_search(account, request, correct=True), started)
 
 
 def run_search(
     account: Account, request: ProductSearchRequest, *, merchandise: bool = True, rewrite: bool = True,
-    engine: SearchEngine | None = None,
+    engine: SearchEngine | None = None, correct: bool = False,
 ) -> ProductSearchResponse:
     """Search the account's catalogue, with its synonyms and rules unless ``merchandise`` is False, and without
     approved rewrites when ``rewrite`` is False (query completions are checked that way). ``engine`` replaces the
-    shared engine (the background jobs use their own, with a shorter timeout).
+    shared engine (the background jobs use their own, with a shorter timeout). ``correct`` fixes misspelled words
+    first, for a shopper's search; the jobs must see what the text itself finds.
 
     When the query finds nothing and the account has an approved rewrite for it, the rewrite is searched instead
     (same filters, locale and paging), once. No model runs here: rewrites are proposed offline and approved by a person.
     """
-    response = _search_once(account, request, merchandise=merchandise, engine=engine)
+    response = _search_once(account, request, merchandise=merchandise, engine=engine, correct=correct)
     if not (merchandise and rewrite) or merchandising is None or response.error is not None or response.total_matches != 0:
         return response
     approved = merchandising.approved_rewrite(account.account_id, request.query)
@@ -1519,10 +1521,27 @@ def run_search(
     return rescued.model_copy(update={"rewritten_query": approved.rewrite})
 
 
+def _has_rewrite(account: Account, query: str) -> bool:
+    """A person already decided what this exact query should search for."""
+    return merchandising is not None and merchandising.approved_rewrite(account.account_id, query) is not None
+
+
+def _merchant_words(account: Account) -> frozenset[str]:
+    """Words the merchant's synonyms and rules name: known to them even if no product holds them."""
+    if merchandising is None:
+        return frozenset()
+    phrases = [rule.condition.query or "" for rule in merchandising.list_rules(account.account_id)]
+    for entry in merchandising.list_synonyms(account.account_id):
+        phrases += [*entry.terms, entry.input or ""]
+    return frozenset(words(" ".join(phrases)))
+
+
 def _search_once(
-    account: Account, request: ProductSearchRequest, *, merchandise: bool, engine: SearchEngine | None = None
+    account: Account, request: ProductSearchRequest, *, merchandise: bool, engine: SearchEngine | None = None,
+    correct: bool = False,
 ) -> ProductSearchResponse:
     engine = engine or _engine()
+    corrected: str | None = None
     try:
         if not engine.index_exists(account.product_index):
             return ProductSearchResponse(page=request.page, page_size=request.page_size)
@@ -1532,6 +1551,17 @@ def _search_once(
             _attribute_mapping(engine, account.product_index, request.facets)
             if request.facets or chosen else AttributeMapping()
         )
+        searchable = tuple(sorted(mapping.text_keys.intersection(chosen)))
+        if correct and request.correct_spelling and not _has_rewrite(account, request.query):
+            try:
+                corrected = engine.correct(
+                    account.product_index, request.query, locale=request.locale, searchable=searchable,
+                    keep=_merchant_words(account),
+                )
+            except EngineError as exc:  # the search itself may still work
+                logger.warning("spelling check failed, searching as typed: %s", type(exc).__name__)
+            if corrected is not None:  # synonyms, rules and the embedding all see the corrected text
+                request = request.model_copy(update={"query": corrected})
     except EngineError as exc:
         raise _unavailable(exc) from None
     variants: tuple[str, ...] = ()
@@ -1557,13 +1587,16 @@ def _search_once(
         vector_profile=spec.profile if usable and spec else DEFAULT_VECTOR_PROFILE,
         variants=variants,
         attribute_types=mapping.types,
-        searchable=tuple(sorted(mapping.text_keys.intersection(chosen))),
+        searchable=searchable,
         rerank=(lambda hits: apply_rules(hits, rules, fetch)) if rules else None,
     ).search(request)
     if response.error is not None:
         return response
     return response.model_copy(
-        update={"applied_rules": tuple(rule.rule_id for rule in rules), "expanded_queries": variants}
+        update={
+            "applied_rules": tuple(rule.rule_id for rule in rules), "expanded_queries": variants,
+            "corrected_query": corrected,
+        }
     )
 
 

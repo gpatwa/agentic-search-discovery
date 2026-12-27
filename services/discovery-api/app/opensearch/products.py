@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Literal, Mapping, Sequence
 
 from app.analytics import normalize_query
 from app.config import settings_from_env
@@ -75,6 +75,7 @@ from app.engine.types import (  # noqa: F401
 )
 from app.ingest import IngestError, ProductRecord, verify_subset
 from app.opensearch.client import OpenSearchClient, OpenSearchError, OpenSearchUnavailable
+from app.query import spelling
 from app.query.product_type import type_attribute, understand
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,7 @@ TEXT_VERSION = 2  # how product_text analyzes; an index with an older one needs 
 MIN_SHOULD_MATCH = "2<75%"  # one or two words are all needed; longer queries about three quarters, across fields
 WIDEN_BELOW = 10  # fewer products than a first page: any word counts instead
 ALL_WORDS_BOOST = 5.0  # a product with every word ranks above one with only some
+MAX_CANDIDATES = 8  # replacements weighed per misspelled word
 VOTE_DEPTH = 30  # top products that vote on the product type
 TYPE_BOOST = 10.0  # times a type's vote share: enough to reorder close scores, not to bury a strong text match
 PRODUCT_FIELDS = ("product_id", "locale", "title", "description", "bullets", "brand", "color", "attributes")
@@ -1044,6 +1046,68 @@ def _keyword_query(
 
     alternatives = [alternative(text) for text in texts]
     return alternatives[0] if len(alternatives) == 1 else {"dis_max": {"queries": alternatives}}
+
+
+def correct_query(
+    client: OpenSearchClient, index: str, query: str, *, locale: str | None = None, searchable: Sequence[str] = (),
+    keep: Collection[str] = (),
+) -> str | None:
+    """``query`` with its misspelled words replaced, or None when there is nothing to correct.
+
+    One small request counts the products holding each word and lists the catalogue's words one edit away (the first
+    letter must be right). Only for a word in no product, a second one counts how often each candidate occurs together
+    with the words that are known. ``keep`` holds words never to replace.
+    """
+    checked = spelling.checkable(query, keep)
+    if not checked:
+        return None
+    fields = [f.split("^")[0] for f in SEARCH_FIELDS] + [f"attributes.{key}.text" for key in searchable]
+
+    def holds(text: str, **rule: str) -> dict[str, object]:
+        return {"multi_match": {"query": text, "fields": fields, "type": "cross_fields", **rule}}
+
+    def counts(clauses: Mapping[str, object], **more: object) -> tuple[dict[str, int], dict[str, Any]]:
+        response = client.search(index, {
+            "size": 0, "track_total_hits": False, "aggs": {"words": {"filters": {"filters": dict(clauses)}}}, **more,
+        })
+        buckets = response.get("aggregations", {}).get("words", {}).get("buckets", {})
+        return {word: int(bucket["doc_count"]) for word, bucket in buckets.items()}, response.get("suggest", {})
+
+    # The standard analyzer looks up the words as typed; product_text would also look up their stems.
+    suggest = {
+        field: {"term": {"field": field, "analyzer": "standard", "suggest_mode": "always", "sort": "frequency",
+                         "size": 10, "max_edits": 1, "prefix_length": 1, "min_word_length": spelling.MIN_LENGTH}}
+        for field in fields
+    }
+    known, found = counts({word: holds(word) for word in checked}, suggest={"text": " ".join(checked), **suggest})
+    unknown = [word for word in checked if known.get(word) == 0]
+    candidates: dict[str, dict[str, int]] = {word: {} for word in unknown}
+    for entries in found.values():
+        for entry in entries:
+            seen = candidates.get(entry["text"])
+            if seen is None:
+                continue
+            freqs = {option["text"]: int(option["freq"]) for option in entry["options"] if option["text"].isalpha()}
+            for option, freq in freqs.items():
+                # A field also indexes stems: "shelve", never seen there without "shelves", is not a word it holds.
+                if freqs.get(f"{option}s") != freq:
+                    seen[option] = max(seen.get(option, 0), freq)
+    top = {word: sorted(seen, key=lambda w: (-seen[w], w))[:MAX_CANDIDATES] for word, seen in candidates.items() if seen}
+    if not top:
+        return None
+    rest = " ".join(word for word in spelling.words(query) if word not in unknown)
+    beside: list[dict[str, object]] = [holds(rest, minimum_should_match=MIN_SHOULD_MATCH)] if rest else []
+    if locale:
+        beside.append({"term": {"locale": locale}})
+    together, _ = counts({
+        f"{word} {option}": {"bool": {"filter": [holds(option), *beside]}} for word in top for option in top[word]
+    })
+    chosen = {
+        word: spelling.choose({option: together.get(f"{word} {option}", 0) for option in options})
+        for word, options in top.items()
+    }
+    corrections = {word: option for word, option in chosen.items() if option is not None}
+    return spelling.replace(query, corrections) if corrections else None
 
 
 def _total(response: Mapping[str, Any]) -> int:

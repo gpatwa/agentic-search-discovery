@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
 from app.engine.types import (
     DEFAULT_VECTOR_PROFILE,
@@ -225,6 +225,12 @@ class OpenSearchEngine:
             locale=locale, index=index, variants=variants, rerank=rerank, filters=filters, facets=facets,
             facet_size=facet_size, buckets=buckets, searchable=searchable,
         )
+
+    def correct(
+        self, index: str, query: str, *, locale: str | None = None, searchable: Sequence[str] = (),
+        keep: Collection[str] = (),
+    ) -> str | None:
+        return products.correct_query(self.client, index, query, locale=locale, searchable=searchable, keep=keep)
 
     def suggest(
         self,

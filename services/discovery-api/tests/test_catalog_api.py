@@ -7,6 +7,7 @@ import json
 import math
 import threading
 import time
+from collections import Counter
 from concurrent.futures import Executor, Future
 
 import httpx
@@ -46,6 +47,59 @@ class FakeEmbedder:
     def embed_documents(self, texts: list[str]) -> list[tuple[float, ...]]:
         self.documents_embedded += len(texts)
         return [self.embed(text) for text in texts]
+
+
+def is_spelling(body: dict) -> bool:
+    """One of the requests that check a query's spelling, not a search."""
+    return "filters" in body.get("aggs", {}).get("words", {})
+
+
+def is_search(request: httpx.Request) -> bool:
+    """A search request other than a spelling check, for tests that count or read what a search sends."""
+    return request.url.path.endswith("/_search") and not is_spelling(json.loads(request.content))
+
+
+def _spelling(docs: dict[str, dict], body: dict) -> dict:
+    """Products per word or candidate, and the catalogue's words one edit from a checked one."""
+    def held(doc: dict, fields: list[str]) -> set[str]:
+        values = [doc.get("attributes", {}).get(f.split(".")[1], "") if "." in f else doc.get(f, "") for f in fields]
+        return {w for v in values for text in (v if isinstance(v, list) else [v]) for w in str(text).lower().split()}
+
+    def fold(words: set[str]) -> set[str]:
+        return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words}
+
+    def holds(doc: dict, clause: dict) -> bool:
+        if "bool" in clause:
+            return all(holds(doc, c) for c in clause["bool"]["filter"])
+        if "term" in clause:
+            return doc.get("locale") == clause["term"]["locale"]
+        args = clause["multi_match"]
+        wanted = fold(set(args["query"].split()))
+        need = len(wanted) if len(wanted) < 3 else int(len(wanted) * 0.75)
+        return len(wanted & fold(held(doc, args["fields"]))) >= need
+
+    def one_edit(a: str, b: str) -> bool:
+        cuts = [(a[:i], a[i:]) for i in range(1, len(a) + 1)]
+        letters = set(b)
+        return a != b and b in (
+            {x + y[1:] for x, y in cuts} | {x + c + y for x, y in cuts for c in letters}
+            | {x + c + y[1:] for x, y in cuts for c in letters} | {x + y[1:2] + y[:1] + y[2:] for x, y in cuts}
+        )
+
+    clauses = body["aggs"]["words"]["filters"]["filters"]
+    found: dict = {"aggregations": {"words": {"buckets": {
+        name: {"doc_count": sum(holds(doc, clause) for doc in docs.values())} for name, clause in clauses.items()
+    }}}}
+    if "suggest" in body:
+        typed = body["suggest"]["text"].split()
+        found["suggest"] = {}
+        for field in (f for f in body["suggest"] if f != "text"):
+            count = Counter(w for doc in docs.values() for w in held(doc, [field]))
+            found["suggest"][field] = [
+                {"text": t, "options": [{"text": w, "freq": n} for w, n in sorted(count.items()) if one_edit(t, w)]}
+                for t in typed
+            ]
+    return found
 
 
 class FakeCluster:
@@ -322,6 +376,8 @@ class FakeCluster:
     @classmethod
     def _search(cls, docs: dict[str, dict], body: dict) -> httpx.Response:
         query = body.get("query", {})
+        if is_spelling(body):
+            return httpx.Response(200, json=_spelling(docs, body))
         if "knn" in query or "script_score" in query:
             base = query["knn"]["embedding"].get("filter") if "knn" in query else query["script_score"]["query"]
             docs = cls._filtered(docs, None if base == {"match_all": {}} else base)

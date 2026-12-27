@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from tests.test_catalog_api import FakeEmbedder, _product, _sign_up, cluster, model  # noqa: F401 - fixtures
+from tests.test_catalog_api import FakeEmbedder, _product, _sign_up, cluster, is_search, model  # noqa: F401 - fixtures
 
 from app.engine.opensearch import OpenSearchEngine
 from app.opensearch.client import OpenSearchClient
@@ -114,7 +114,7 @@ def test_no_facets_requested_means_none_and_no_aggs_are_sent(cluster, api, monke
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/_search"):
+        if is_search(request):
             bodies.append(json.loads(request.content))
         return original(request)
 
@@ -160,7 +160,7 @@ def test_unknown_key_is_empty_and_sends_no_aggregation(cluster, api, monkeypatch
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/_search"):
+        if is_search(request):
             bodies.append(json.loads(request.content))
         return original(request)
 
@@ -189,7 +189,7 @@ def test_aggregations_come_from_the_widened_run(cluster, api, monkeypatch) -> No
 
     def spy(request: httpx.Request) -> httpx.Response:
         response = original(request)
-        if request.url.path.endswith("/_search"):
+        if is_search(request):
             body = json.loads(request.content)
             seen.append((_rule(body), body, response.json()))
         return response
@@ -225,7 +225,7 @@ def _bodies(cluster, monkeypatch) -> list[dict]:  # type: ignore[no-untyped-def]
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/_search"):
+        if is_search(request):
             bodies.append(json.loads(request.content))
         return original(request)
 
@@ -333,7 +333,7 @@ def _failing_on(cluster, monkeypatch, failing: int) -> list[dict]:  # type: igno
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/_search"):
+        if is_search(request):
             bodies.append(json.loads(request.content))
             if len(bodies) == failing:
                 return httpx.Response(503)

@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from tests.test_catalog_api import FakeCluster, _job, _sign_up, cluster  # noqa: F401 - fixtures
+from tests.test_catalog_api import FakeCluster, _job, _sign_up, cluster, is_search  # noqa: F401 - fixtures
 
 from app.engine.opensearch import OpenSearchEngine
 from app.engine.types import TypeShare, Understanding
@@ -54,7 +54,7 @@ def bodies(cluster: FakeCluster, monkeypatch) -> list[dict]:  # noqa: F811
     seen: list[dict] = []
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/_search"):
+        if is_search(request):
             seen.append(json.loads(request.content))
         return cluster(request)
 

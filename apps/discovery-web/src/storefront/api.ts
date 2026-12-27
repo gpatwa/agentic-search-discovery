@@ -13,6 +13,7 @@ export type CatalogSearchRequest = {
   query: string;
   page: number;
   page_size: number;
+  correct_spelling?: boolean;
   filters?: Record<string, FilterValue>;
   facets?: string[];
   facet_size?: number;
@@ -40,6 +41,7 @@ export type CatalogSearchResponse = {
   match: 'all' | 'any';
   query_id?: string | null;
   rewritten_query?: string | null;
+  corrected_query?: string | null;
   facets?: Record<string, Facet>;
   error?: { code: string; message: string } | null;
 };

@@ -14,6 +14,9 @@ searched. Scoring: graded nDCG@10 with gains Exact 1.0, Partial 0.5 (assumed val
 report and adds a paired bootstrap interval for the difference per query. The index is deleted at the end; an index
 that already exists is never touched.
 
+Spelling is corrected first, as in the service. ``--typos SEED`` puts one typing error (a letter missing, doubled,
+swapped with the next or hit beside its key) in one word of each query, to measure that.
+
 The report also groups what keeps each query from a perfect score by one main cause (``CAUSES``, first that applies)
 and lists the worst queries. The causes are simple rules over the grades, a guide for choosing the next fix and not a
 proof: a cause's ``lost`` is the most nDCG@10 could rise if every one of its queries became perfect.
@@ -23,6 +26,8 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import random
+import re
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -33,7 +38,7 @@ from app.evaluation.offline_evaluation import paired_bootstrap
 from app.evaluation.product_search import ndcg_at_k
 from app.ingest import ProductRecord
 from app.opensearch.client import OpenSearchClient
-from app.opensearch.products import load_products, search_page
+from app.opensearch.products import correct_query, load_products, search_page
 from app.query.product_type import fold_words
 
 GAINS = {"Exact": 1.0, "Partial": 0.5, "Irrelevant": 0.0}
@@ -63,6 +68,29 @@ def to_record(row: Mapping[str, str]) -> ProductRecord:
         description=row["product_description"][:20000], bullets=row["product_features"][:20000],
         attributes={"category": category} if category else {},
     )
+
+
+_KEYS = ("qwertyuiop", "asdfghjkl", "zxcvbnm")
+
+
+def misspell(query: str, rng: random.Random) -> str:
+    """One typing error, never in the first letter, in one word of at least 4 letters; the query as is without one."""
+    found = list(re.finditer(r"\b[a-zA-Z]{4,}\b", query))
+    if not found:
+        return query
+    match = rng.choice(found)
+    word = match.group().lower()
+    wrong = word
+    while wrong == word:
+        i = rng.randrange(1, len(word))
+        row = next(keys for keys in _KEYS if word[i] in keys)
+        at = row.index(word[i])
+        beside = rng.choice([row[k] for k in (at - 1, at + 1) if 0 <= k < len(row)])
+        wrong = rng.choice((
+            word[:i] + word[i + 1:], word[:i] + word[i] + word[i:], word[:i] + beside + word[i + 1:],
+            word[:i] + word[i + 1:i + 2] + word[i] + word[i + 2:],
+        ))
+    return query[: match.start()] + wrong + query[match.end():]
 
 
 def diagnose(
@@ -121,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--opensearch", default="http://127.0.0.1:9200")
     parser.add_argument("--index", default="wands-keyword-benchmark", help="temporary; must not exist yet")
     parser.add_argument("--baseline", type=Path, help="an earlier --out report to compare with")
+    parser.add_argument("--typos", type=int, metavar="SEED", help="misspell one word of each query")
     parser.add_argument("--worst", type=int, default=30, help="how many of the worst queries to list")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
@@ -129,6 +158,9 @@ def main(argv: list[str] | None = None) -> int:
     for row in read_rows(args.data / "label.csv"):
         judged[row["query_id"]][row["product_id"]] = row["label"]
     queries = [q for q in read_rows(args.data / "query.csv") if judged.get(q["query_id"])]
+    if args.typos is not None:
+        rng = random.Random(args.typos)
+        queries = [{**q, "query": misspell(q["query"], rng)} for q in queries]
     baseline = json.loads(args.baseline.read_text(encoding="utf-8"))["per_query"] if args.baseline else None
 
     products = read_rows(args.data / "product.csv")
@@ -150,15 +182,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{len(evidence.failed)} products were not indexed", file=sys.stderr)
             return 1
         for q in queries:
-            page = search_page(client, q["query"], page_size=K, index=args.index, searchable=("category",))
+            corrected = correct_query(client, args.index, q["query"], searchable=("category",))
+            page = search_page(client, corrected or q["query"], page_size=K, index=args.index, searchable=("category",))
             ranked = [hit.product_id for hit in page.hits]
             grades = judged[q["query_id"]]
             scores[q["query_id"]] = ndcg_at_k(ranked, grades, GAINS, K)
             totals.append(page.total)
             read_as = page.understood.types[0].value if page.understood else None
             details[q["query_id"]] = {
-                "query": q["query"], "ndcg_at_10": scores[q["query_id"]], "total": page.total, "read_as": read_as,
-                "cause": diagnose(q["query"], ranked, grades, read_as, words, types, vocabulary),
+                "query": q["query"], "corrected": corrected, "ndcg_at_10": scores[q["query_id"]], "total": page.total, "read_as": read_as,
+                "cause": diagnose(corrected or q["query"], ranked, grades, read_as, words, types, vocabulary),
                 "top": [{"title": hit.title, "grade": grades.get(hit.product_id)} for hit in page.hits[:3]],
             }
     finally:
@@ -166,6 +199,7 @@ def main(argv: list[str] | None = None) -> int:
             client.delete_index(args.index)
 
     report = summarize(scores, totals)
+    report["corrected_queries"] = sum(1 for d in details.values() if d["corrected"])
     report["causes"] = summarize_causes(scores, {q: str(d["cause"]) for q, d in details.items()})
     worst = sorted(details.values(), key=lambda d: (d["ndcg_at_10"], d["query"]))
     if baseline is not None:
