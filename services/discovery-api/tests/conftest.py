@@ -10,9 +10,11 @@ import os
 import secrets
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from app.routes.rebuild_runner import RebuildRunner
 from app.security import rate_limit
 from app.storage.stores import PostgresStorage, SqliteStorage
 
@@ -26,6 +28,25 @@ def _fresh_rate_limits():
     rate_limit.configure(signup="5/hour", key_create="20/hour", storage_uri="memory://")
     yield
     rate_limit.configure(signup="5/hour", key_create="20/hour", storage_uri="memory://")
+
+
+@pytest.fixture(autouse=True)
+def _no_heartbeats_left_behind(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Stop the heartbeat thread of every rebuild runner a test makes. Left running, it would write to that test's
+    closed database during a later test, and log its warning there."""
+    made: list[RebuildRunner] = []
+    create = RebuildRunner.__init__
+
+    def recorded(self: RebuildRunner, *args: Any, **kwargs: Any) -> None:
+        create(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(RebuildRunner, "__init__", recorded)
+    yield
+    for runner in made:
+        runner._stop_beating.set()
+    for runner in made:
+        runner._beater.join(timeout=5)
 
 
 class Backend:
