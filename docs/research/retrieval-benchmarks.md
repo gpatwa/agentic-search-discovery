@@ -140,6 +140,36 @@ nDCG@10 could rise if every query of that cause became perfect, so it is an uppe
 
 WANDS says little about misspellings: it has few, and some of those queries count as not graded.
 
+## Hybrid search with the new keyword matching (WANDS, 2026-12-26)
+
+Method: the keyword side is the top 100 of the service's `search_page` on a live OpenSearch 3.10.1, before and after the
+keyword matching change. The vector side is an exact cosine search over all 42,994 products, with the service's document
+text cut at 256 tokens, its noise cut-off and Arctic Embed 2.0 medium. They are fused as the service does (RRF, k=60),
+but offline, not through the service's approximate vector index. The model ran in its published int8 form for speed:
+alone it scores 0.769, against 0.781 for the full model above, so the hybrid figures may be slightly low. Unjudged
+products count as irrelevant (9 to 10% of the hybrid top 10).
+
+| | nDCG@10 | Against new keyword search (95% interval) |
+|---|---|---|
+| Keyword, before / after | 0.571 / 0.778 | |
+| Model alone | 0.769 | -0.009 (-0.025 to +0.007) |
+| Hybrid with the old keyword search, w=3 | 0.778 | |
+| Hybrid with the new keyword search, w=3 (default) | 0.791 | +0.013 (-0.000 to +0.027) |
+| Hybrid with the new keyword search, w=1.5 | 0.797 | +0.019 (+0.007 to +0.032) |
+| Keyword, product type always right | 0.804 | +0.026 (+0.015 to +0.039) |
+| Hybrid w=1.5, product type always right | 0.804 | |
+
+- **Hybrid now adds little over keyword search here.** At w=1.5, 143 queries improve and 114 get worse.
+- **It helps misread product types most** (+0.090, 41 queries). For products described in other words it gains +0.019,
+  with an interval that includes zero (-0.003 to +0.039, 139 queries).
+- **Weight.** A stronger keyword side favours a lower vector weight. Choosing it on one half of the queries and scoring
+  the other gains 0.004 over w=3 on average. The default stays at 3: the gain is small, on one English set, and the
+  other sets above favoured 3 with the older keyword search.
+- **Document text.** 94% of products are cut at 256 tokens, and the features come before the description. Title,
+  category and description first, cut at 128 tokens, scored 0.794 against 0.797 (-0.003, -0.012 to +0.005): no gain, but
+  no clear loss for half the text.
+- **Perfect product types** (the WANDS query class) add only 0.007 to hybrid search, an upper bound for offline labels.
+
 ## Not covered
 
 - Full-catalogue scale on TREC (1.1 million products): only pools were scored.
