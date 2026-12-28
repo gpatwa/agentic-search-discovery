@@ -61,9 +61,9 @@ remove it when the pull request that delivers it merges.
   - Console: chips per query, block a chip, and which chips lead to clicks.
   - Order: after disjunctive facets. Move it first if the target customers browse for inspiration (home decor,
     fashion) more than they search a catalogue.
-- **Filter extraction from natural-language queries:** for example "red sofa under $500" to a query plus filters.
-  The filters themselves exist now (`filters` on search); what is left is the model step that proposes them from the
-  query and the check that keeps its output inside the account's attribute keys and values.
+- **Filter extraction from natural-language queries:** price limits ("red sofa under $500") are read by fixed rules
+  (see CATALOG_API.md, Price limits). Left: other attributes, such as colour or size, and vague prices ("cheap"). If
+  search logs show the need, a model could propose price ranges offline, for a person to approve.
 - **Click and conversion events, follow-ups:** the scoped public key and CORS are built (see CATALOG_API.md, Public
   keys and browsers) and wait for the owner's security review. Remaining: impressions (what was shown, not only what
   was clicked) and attribution beyond the same `query_id` (for example a purchase later in a visit). Follow-ups for

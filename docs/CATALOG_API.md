@@ -270,6 +270,26 @@ model or dictionary is involved.
 - **Limits.** A misspelling that some product text also contains counts as a real word. A brand the catalogue does not
   have can be changed to a similar word. It costs one more small request per search, two when a word is unknown.
 
+### Price limits
+
+"red sofa under $500" is searched as "red sofa" with a filter on `price`, by `POST /v1/catalog/search` and the
+merchandising preview. Fixed rules read it, no model.
+
+- **Phrases** (English): `under`, `below`, `less than`, `over`, `above`, `at least`, `between X and Y` and `X to Y`.
+- **An amount with a currency** (`$ £ € ¥ ₹`, or "dollars", "usd", "euros", "eur", "gbp") is read anywhere in the query.
+  A bare number is read only when it ends the query, so "rug under 8 feet" is not a price; "X to Y" needs a currency
+  ("ages 3 to 5").
+- It needs a numeric `price` attribute; without one, the words are searched as before. Products without a price are
+  left out. A `price` filter in the request wins, and the words are still not searched for.
+- The response's `price_limit` holds the range (`gt`, `gte`, `lt`, `lte`), or `null`. The price facet still covers
+  every price, as for any filtered key. The query log keeps the text as typed.
+- Rules match the query with or without the limit, so a rule for "gifts under $50" still applies. A query with an
+  approved rewrite is not read this way.
+- Send `read_price_limits: false` to search for the words instead.
+- **Limits.** Currencies are not converted: the amount is compared with the catalogue's own prices. A size without a
+  unit at the end of the query ("tv stand under 60") is read as a price. "Cheap", "up to", "$1k" and a query that is
+  only a limit are not read.
+
 ### Product type
 
 If one of `product_type`, `category`, `product_category`, `subcategory`, `type` or `categories` is searched (the first

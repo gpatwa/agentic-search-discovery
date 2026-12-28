@@ -220,8 +220,8 @@ def preview(request: ProductSearchRequest, account: Account = Depends(require_ac
     """Not logged for analytics: a merchandiser checking a rule is not a shopper searching."""
     _store()
     return PreviewResponse(
-        with_merchandising=catalog.run_search(account, request, correct=True),
-        without_merchandising=catalog.run_search(account, request, merchandise=False, correct=True),
+        with_merchandising=catalog.run_search(account, request, interpret=True),
+        without_merchandising=catalog.run_search(account, request, merchandise=False, interpret=True),
     )
 
 

@@ -66,6 +66,18 @@ describe('storefront configuration', () => {
 });
 
 describe('storefront search', () => {
+  it('says which price limit was read and can search for the text as typed', async () => {
+    const search = vi.fn().mockReturnValueOnce(json(found({ price_limit: { gt: null, gte: null, lt: 49.5, lte: null } }))).mockReturnValueOnce(json(found({ corrected_query: 'velvet sofa', price_limit: { lt: 500 } }))).mockImplementation(() => json(found({})));
+    const { sent } = setup({ search });
+    await searchFor('lamp under $49.50');
+    expect(await screen.findByText(/Showing results under \$49\.50\./)).toBeInTheDocument();
+    await searchFor('velvt sofa under $500');
+    expect(await screen.findByText(/Showing results for velvet sofa under \$500\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Search for “velvt sofa under $500” instead' }));
+    await vi.waitFor(() => expect(screen.queryByText(/Showing results/)).not.toBeInTheDocument());
+    expect(sent('/catalog/search').at(-1)).toMatchObject({ query: 'velvt sofa under $500', correct_spelling: false, read_price_limits: false, page: 1 });
+  });
+
   it('says when the spelling was corrected and can search for the text as typed', async () => {
     const search = vi.fn().mockReturnValueOnce(json(found({ corrected_query: 'velvet sofa' }))).mockReturnValueOnce(json(found({ corrected_query: 'velvet sofa', page: 2 }))).mockImplementation(() => json(found({ results: [], total_matches: 0 })));
     const { sent } = setup({ search });
