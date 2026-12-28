@@ -382,15 +382,14 @@ default 10) caps the values returned per text facet.
   returns `{"type": "values", "values": []}`. `facets` is `{}` unless requested.
 - **Facets count exactly the set `total_matches` counts** (a key that also has a filter is disjunctive; see below).
   For a plain keyword search that is every match: the counts come from OpenSearch aggregations on the same query
-  (same filters, locale, synonyms, and the same `match` rule that produced the results). When hybrid search or merchandising rules rank the results here,
-  `total_matches` is the ranked list (at most 100), and the facets are counted over that list after hide, boost and
-  pin, before paging. So a hybrid facet can count fewer products than the catalogue holds, and a hidden product is not
-  counted. When a zero-result rewrite answers, the facets are the rewrite's. The merchandising preview counts each
+  (same filters, locale, synonyms, and the same `match` rule that produced the results). When hybrid search or merchandising
+  rules rank the top results, the other matches are counted too (see Hybrid search and Paging), and a hidden product
+  is not counted. When a zero-result rewrite answers, the facets are the rewrite's. The merchandising preview counts each
   side on its own results.
 - Case is ignored: "Sofas" and "sofas" are one value, as they are for a filter, so a value's count is what choosing it
   finds. It is labelled with its commonest spelling, so the label can differ between searches; compare values ignoring
   case. Only case is folded: "grey" and "gray" are two values. A catalogue loaded before this existed groups values as
-  stored in plain keyword search, and its filters ignore case for A to Z only, until it is rebuilt once
+  stored, and its filters ignore case for A to Z only, until it is rebuilt once
   (`reindex_needed: true`; `POST /v1/catalog/reindex` or a full catalogue sync). A list-valued attribute counts each distinct value once per product. Products without a brand are not counted
   under `brand`.
 - **Facets are disjunctive.** A facet key that also has a filter is counted with every filter except its own; the
@@ -407,14 +406,13 @@ default 10) caps the values returned per text facet.
   attribute), so it is never disjunctive. A filter on a key the index has never seen matches nothing, as before.
 - How it is counted: for a plain keyword search, in the same OpenSearch request (the filters on faceted keys move to
   `post_filter`, and each facet's aggregation applies the other keys' filters). They are filter clauses, which do not
-  score, so the ranking is unchanged. When results are ranked here (hybrid search or merchandising rules), each
-  filtered facet key costs one more retrieval of the top 100 (keyword and, for hybrid, vector) without its filter,
-  fused and reranked the same way, and the key is counted over that list; at most 10 keys can be filtered. All of them
-  go in one `_msearch` request, so an OpenSearch account with limited rights needs `indices:data/read/msearch`. One gap: a
-  pinned product from outside that list is checked against every filter, so it adds to a filtered key's counts only
-  if it passes that key's filter too.
-- If one of those recounts fails, the search still answers: that key is counted over the results instead (its
-  ordinary, non-disjunctive count), and the error type is logged.
+  score, so the ranking is unchanged. When the top results are ranked here (hybrid search or merchandising rules), one
+  more request counts every match, and hybrid search also finds the nearest products without each filter, together in
+  one `_msearch` request (an OpenSearch account with limited rights needs `indices:data/read/msearch`).
+- With hybrid search, choosing a value can find more than its count: with fewer products to choose from, more of them
+  are among the 100 nearest.
+- If the counting request fails, the search still answers with `total_matches` and facets over the ranked results alone,
+  unless the page itself needs that request. The error type is logged.
 - Each key's type comes from the index mapping, read once per account and refreshed after every load or rebuild.
 
 ### Numeric buckets (price sliders and ranges)
@@ -455,10 +453,9 @@ A numeric facet can also return bucket counts, to draw a histogram behind a slid
   without `facet_buckets` is returned exactly as before (no `buckets` field).
 - Buckets count exactly the set the rest of the facet counts, so they are disjunctive too: a filter on the key itself
   does not narrow its buckets (a price filter of 100 and up leaves the price histogram whole, so the slider can be
-  dragged back), while every other filter does (a category filter narrows the price buckets). For a plain keyword
-  search that is every match; for hybrid search and merchandising rules it is the ranked list of at most 100 results,
-  retrieved again without the key's own filter. An interval is checked against the values in that same set, so the
-  50-bucket limit is judged with the key's own filter ignored.
+  dragged back), while every other filter does (a category filter narrows the price buckets).
+  An interval is checked against the values in that same set, so the 50-bucket limit is judged with the key's own
+  filter ignored.
 
 ## Hybrid search
 
@@ -474,8 +471,8 @@ default (`DISCOVERY_FEATURE_HYBRID`), and customer catalogues use it:
   the weights and depth measured in [retrieval-benchmarks.md](research/retrieval-benchmarks.md); the cosine cut-off
   (taken from experience search) and the keyword side's every-word-first rule were not part of that benchmark, so the
   combination has not been scored on a judged set. The response says
-  `"retrieval": "hybrid"`, `score` is the fused score, and `total_matches` counts the fused list, so pages past it
-  are empty.
+  `"retrieval": "hybrid"`, `score` is the fused score, and the keyword matches past the top 100 follow the fused
+  list in keyword order. `total_matches` counts them all.
 - A product with none of the query's words can still be found by meaning (for example "couch" finds a sofa).
 
 It falls back to keyword search, saying `"retrieval": "lexical"`:
@@ -627,7 +624,7 @@ no re-index.
 
 - **Condition:** `is` (the whole query), `contains` (whole words, or characters for Japanese and Chinese) or `always`.
   Optional `starts_at` and `ends_at` (with a time zone) and `enabled`.
-- **Order of actions**, on the top 100 results after keyword and vector fusion: hide, then multiply scores by every
+- **Order of actions**, on the top 100 keyword results (with hybrid search, fused with the top 100 vector results): hide, then multiply scores by every
   matching boost (`factor` below 1 buries) and re-sort, then pin. Boosts can match `product_id`, `brand`, `color`,
   `locale` or `attributes.<key>` (for example `{"field": "attributes.category", "values": ["Sofas"], "factor": 2}`). An
   attribute boost compares text, case-insensitively, and booleans as `"true"` or `"false"`; a list matches if any entry
@@ -635,8 +632,8 @@ no re-index.
 - **Several rules:** up to 10 matching rules apply, highest `priority` first; the higher-priority rule wins a contested
   pin position. A pinned product that search did not find is fetched by ID and placed anyway; one that does not exist,
   or is in another locale than the request, is skipped.
-- **Paging:** when a rule matches, the reranked top 100 are paged, and `total_matches` counts that list, as for hybrid
-  search.
+- **Paging:** the matches past those top results follow in keyword order, without the hidden products, and
+  `total_matches` counts them all. Boosts do not reach them.
 - **Limits:** 500 rules and 2000 synonym sets per account; 20 pins, 10 boosts and 100 hidden products per rule.
 
 ## Autocomplete and query suggestions

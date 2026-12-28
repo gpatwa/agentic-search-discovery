@@ -10,6 +10,7 @@ import '../styles.css';
 import './storefront.css';
 
 const PAGE_SIZE = 12;
+const DEEPEST_RESULT = 1000;  // the API returns nothing past it
 export const SUGGESTED_QUERIES = ['sofa', 'oak table', 'reading lamp', 'wool rug', 'armchair', 'storage basket', 'cast iron pan', 'vase'];
 const SELF_RUN_DOCS = 'https://github.com/gpatwa/agentic-search-discovery/blob/main/docs/SELF_RUN.md#sample-storefront';
 
@@ -95,7 +96,7 @@ function Shop({ apiKey }: { apiKey: string }) {
 
   const total = response?.total_matches ?? 0;
   const page = response?.page ?? 1;
-  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const pageCount = Math.max(1, Math.min(Math.ceil(total / PAGE_SIZE), Math.floor(DEEPEST_RESULT / PAGE_SIZE)));
   const shown = response !== null && !failure;
 
   return <>

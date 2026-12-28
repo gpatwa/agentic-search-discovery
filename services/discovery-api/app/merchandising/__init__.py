@@ -1,6 +1,13 @@
 """Merchandising for the self-serve catalogue API: pinning, boosting, hiding and synonyms. No model involved."""
 
-from app.merchandising.engine import apply_rules, contains_phrase, expand, matching_rules
+from app.merchandising.engine import (
+    apply_rules,
+    contains_phrase,
+    expand,
+    hidden_products,
+    matching_rules,
+    pinned_positions,
+)
 from app.merchandising.models import (
     Boost,
     Condition,
@@ -27,5 +34,6 @@ from app.merchandising.store import (
 __all__ = [
     "Boost", "Condition", "DuplicateBlock", "DuplicateRewrite", "LimitReached", "MerchandisingStore", "Pin", "QueryRewrite", "QuerySuggestion", "RewriteBody",
     "RewriteStatus", "Rule", "RuleBody", "SqliteMerchandisingStore", "SuggestionBlock", "SuggestionBlockBody",
-    "SynonymBody", "SynonymSet", "apply_rules", "contains_phrase", "expand", "matching_rules",
+    "SynonymBody", "SynonymSet", "apply_rules", "contains_phrase", "expand", "hidden_products", "matching_rules",
+    "pinned_positions",
 ]

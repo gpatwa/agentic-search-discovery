@@ -146,6 +146,13 @@ describe('storefront search', () => {
     expect(sent('/catalog/search').at(-1).filters).toEqual({});
   });
 
+  it('offers no page past the deepest result the API returns', async () => {
+    setup({ search: () => json(found({ total_matches: 2240 })) });
+    await searchFor('sofa');
+    expect(await screen.findByText('2,240 products')).toBeInTheDocument();
+    expect(screen.getByText('Page 1 of 83')).toBeInTheDocument();
+  });
+
   it('opens and closes the filters on a phone, and counts the ones that are on', async () => {
     setup();
     await searchFor('sofa');

@@ -165,17 +165,20 @@ class SearchEngine(Protocol):
         facet_size: int = 10,
         buckets: Mapping[str, BucketSpec] | None = None,
         searchable: Sequence[str] = (),
+        hidden: Sequence[str] = (),
+        pinned: Sequence[str] = (),
     ) -> ProductPage:
         """Keyword search. Most words must match; any word counts when that finds too few (``ProductPage.match``),
         decided without ``filters``. ``searchable`` names text attribute keys matched besides the product's own fields;
         a product-type key among them lets the query be read as a type, which reorders (``ProductPage.understood``).
-        ``variants`` are synonym expansions searched alongside the query; ``rerank`` reorders a fixed window
-        (merchandising rules); ``facets`` maps each requested key to its kind (``app.engine.types.facet_kinds``).
+        ``variants`` are synonym expansions searched alongside the query; ``rerank`` reorders the top of the list
+        (merchandising rules), and the other matches follow in keyword order. ``hidden`` and ``pinned`` are the product
+        IDs it takes out and puts in: a hidden product is in no page and no count, a pinned one is counted once. ``facets`` maps each requested key to its kind (``app.engine.types.facet_kinds``).
 
-        Facets count the products ``total`` counts, after ``rerank`` when it is given. Facets are disjunctive: a key
+        ``total`` and the facets count every product a shopper could page to. Facets are disjunctive: a key
         that is also a filter key (an attribute the index has; never ``brand``, which counts the brand field) is
         counted with every filter except its own, and with the same query, variants, locale, word rule (all or any,
-        as the results used) and ``rerank``. Selecting one category still shows the others' counts, while the other
+        as the results used), hidden and pinned products. Selecting one category still shows the others' counts, while the other
         keys narrow to it. An engine can do this with one request per key, a multi-search, or OpenSearch's
         ``post_filter`` with filtered aggregations; ``total`` and the hits always apply every filter.
 
@@ -205,12 +208,13 @@ class SearchEngine(Protocol):
         facet_size: int = 10,
         buckets: Mapping[str, BucketSpec] | None = None,
         searchable: Sequence[str] = (),
+        hidden: Sequence[str] = (),
+        pinned: Sequence[str] = (),
     ) -> ProductPage:
         """Keyword and vector results fused into one ranking, ``vector_weight`` times the keyword side's weight.
-        Same arguments and answer as ``search``, with ``retrieval`` set to ``hybrid``. Facets count the fused list
-        (after ``rerank``); a filtered key's own facet counts the list fused (and reranked) again without that
-        filter, on both the keyword and the vector side.
-        Buckets are counted over the same list as the facet they belong to."""
+        Same arguments and answer as ``search``, with ``retrieval`` set to ``hybrid``. The fused list comes
+        first and the other keyword matches follow it in keyword order; ``total``, facets and buckets count both. A
+        filtered key's own facet is counted without that filter on both the keyword and the vector side."""
 
     def correct(
         self, index: str, query: str, *, locale: str | None = None, searchable: Sequence[str] = (),

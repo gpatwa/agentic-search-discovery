@@ -188,6 +188,20 @@ keyword search. These are made-up errors, not those of real shoppers.
   have into other words ("filaret" into "flared").
 - **Cost.** The check takes 4 ms (median) on 43,000 products and one shard, 7 ms with a misspelled word.
 
+## Colours and materials named in a query (WANDS, 2026-12-28)
+
+49 of the 480 queries name a colour and 32 a material. Products that have it, in a colour, finish or material feature
+or the title, had their score (from their rank) multiplied within the top results. Change in nDCG@10 on those queries:
+
+| | Keyword, x1.1 | Keyword, x1.5 | Hybrid, x1.1 | Hybrid, x1.5 |
+|---|---|---|---|---|
+| Colour | +0.003 (-0.007 to +0.013) | -0.025 (-0.059 to +0.004) | -0.009 (-0.020 to +0.001) | -0.037 (-0.068 to -0.010) |
+| Material | -0.011 (-0.029 to +0.003) | -0.062 (-0.128 to -0.008) | -0.016 (-0.033 to -0.003) | -0.034 (-0.074 to -0.003) |
+
+- **Not built.** The first ten do show the named colour more often (74% to 95% with keyword search, x1.5), but the
+  judges did not prefer them. Counting judged products only gives the same picture.
+- **Limits.** Reordering only, on one furniture catalogue; the words and their matches in the features were simple lists.
+
 ## Not covered
 
 - Full-catalogue scale on TREC (1.1 million products): only pools were scored.
