@@ -1,6 +1,8 @@
 // Types for the catalogue API routes the console calls (services/discovery-api: app/routes/catalog.py and
 // app/routes/merchandising.py; docs/CATALOG_API.md). Only the fields the console reads or sends.
 
+import type { PriceLimit } from '../../priceLimit';
+
 export type Plan = 'free' | 'usage';
 
 export type Account = {
@@ -91,6 +93,7 @@ export type ProductSearchResponse = {
   expanded_queries: string[];
   rewritten_query: string | null;
   corrected_query?: string | null;
+  price_limit?: PriceLimit | null;
   understood?: { attribute: string; types: { value: string; share: number }[] } | null;
   error: { code: string; message: string } | null;
 };

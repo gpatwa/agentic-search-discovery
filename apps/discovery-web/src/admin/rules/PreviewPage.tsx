@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { errorMessage } from '../api/errors';
 import type { PreviewResponse, ProductResult, ProductSearchResponse } from '../api/types';
+import { priceLimitText } from '../../priceLimit';
 import { ErrorNotice, Loading, PageHeader } from '../components';
 import { useAdmin, useLoad } from '../context';
 import './rules.css';
@@ -123,6 +124,7 @@ export function PreviewPage() {
       {result && !loading && <>
         <p className="rules-summary-line">Results for “{ranQuery}”</p>
         {result.with_merchandising.corrected_query && <p className="rules-meta">Spelling corrected to “{result.with_merchandising.corrected_query}”.</p>}
+        {result.with_merchandising.price_limit && <p className="rules-meta">Price limit read from the search: {priceLimitText(result.with_merchandising.price_limit, String)}.</p>}
         {understood && <p className="rules-meta">Understood as: {understood.types.map((type) => type.value).join(', ')}</p>}
         <div className="rules-columns">
           <div>

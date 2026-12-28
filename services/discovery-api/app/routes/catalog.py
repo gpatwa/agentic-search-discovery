@@ -86,8 +86,9 @@ from app.engine.types import (
 from app.ingest import ProductRecord
 from app.ingest.models import MAX_ATTRIBUTES, AttributeValue, check_attribute_key, clean_attributes
 from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
+from app.query.price import price_limit
 from app.query.spelling import words
-from app.routes.products import ProductSearchRequest, ProductSearchResponse, ProductSearchService
+from app.routes.products import ProductSearchRequest, ProductSearchResponse, ProductSearchService, RangeFilter
 from app.routes.rebuild_runner import BeforeSwap, Progress, RebuildResult, RebuildRunner
 from app.routes.sync_commit import SyncRefused, commit_sync, reusing_embedder
 from app.security import public_keys, rate_limit
@@ -100,6 +101,7 @@ from app.suggestions.serve import complete
 logger = logging.getLogger(__name__)
 
 MAX_PRODUCTS_PER_REQUEST = 1000
+PRICE = "price"  # the attribute a price limit in a query filters on
 WRITE_LEASE_SECONDS = 60.0  # one load or delete; longer than a 1000-product embedding batch should take
 WRITE_WAIT_SECONDS = 5.0  # how long a write waits for another process's write before answering 409
 WRITE_POLL_SECONDS = 0.05
@@ -1492,29 +1494,67 @@ def search_catalog(
     if refused is not None:
         return refused
     started = time.perf_counter()
-    return _logged(account, request, run_search(account, request, correct=True), started)
+    return _logged(account, request, run_search(account, request, interpret=True), started)
 
 
 def run_search(
     account: Account, request: ProductSearchRequest, *, merchandise: bool = True, rewrite: bool = True,
-    engine: SearchEngine | None = None, correct: bool = False,
+    engine: SearchEngine | None = None, interpret: bool = False,
 ) -> ProductSearchResponse:
     """Search the account's catalogue, with its synonyms and rules unless ``merchandise`` is False, and without
     approved rewrites when ``rewrite`` is False (query completions are checked that way). ``engine`` replaces the
-    shared engine (the background jobs use their own, with a shorter timeout). ``correct`` fixes misspelled words
-    first, for a shopper's search; the jobs must see what the text itself finds.
+    shared engine (the background jobs use their own, with a shorter timeout). ``interpret`` reads a
+    price limit as a filter and fixes misspelled words first, for a shopper's search; the jobs must see what the text
+    itself finds.
 
     When the query finds nothing and the account has an approved rewrite for it, the rewrite is searched instead
     (same filters, locale and paging), once. No model runs here: rewrites are proposed offline and approved by a person.
     """
-    response = _search_once(account, request, merchandise=merchandise, engine=engine, correct=correct)
+    typed, limit = request.query, None
+    if interpret:
+        request, limit = _read_price_limit(account, request, engine or _engine())
+    response = _search_text(
+        account, request, merchandise=merchandise, rewrite=rewrite, engine=engine, correct=interpret, typed=typed
+    )
+    return response if limit is None or response.error is not None else response.model_copy(update={"price_limit": limit})
+
+
+def _read_price_limit(
+    account: Account, request: ProductSearchRequest, engine: SearchEngine
+) -> tuple[ProductSearchRequest, RangeFilter | None]:
+    """The request with a price limit in its text turned into a filter, and that filter; unchanged when there is no
+    limit or the catalogue has no numeric price. A price filter in the request wins, and the words still go."""
+    found = price_limit(request.query) if request.read_price_limits else None
+    if found is None or _has_rewrite(account, request.query):
+        return request, None
+    try:
+        if not engine.index_exists(account.product_index):
+            return request, None
+        numeric = _attribute_mapping(engine, account.product_index, (PRICE,)).types.get(PRICE) == "double"
+    except EngineError as exc:
+        raise _unavailable(exc) from None
+    if not numeric:
+        return request, None
+    limit = None if PRICE in request.filters else RangeFilter(**found.bounds)
+    filters = request.filters if limit is None else {**request.filters, PRICE: limit}
+    return request.model_copy(update={"query": found.query, "filters": filters}), limit
+
+
+def _search_text(
+    account: Account, request: ProductSearchRequest, *, merchandise: bool, rewrite: bool,
+    engine: SearchEngine | None, correct: bool, typed: str,
+) -> ProductSearchResponse:
+    response = _search_once(
+        account, request, merchandise=merchandise, engine=engine, correct=correct, typed=typed
+    )
     if not (merchandise and rewrite) or merchandising is None or response.error is not None or response.total_matches != 0:
         return response
     approved = merchandising.approved_rewrite(account.account_id, request.query)
     if approved is None:
         return response
     rescued = _search_once(
-        account, request.model_copy(update={"query": approved.rewrite}), merchandise=True, engine=engine
+        account, request.model_copy(update={"query": approved.rewrite}), merchandise=True, engine=engine,
+        typed=approved.rewrite,
     )
     if rescued.error is not None or rescued.total_matches == 0:
         return response
@@ -1538,8 +1578,9 @@ def _merchant_words(account: Account) -> frozenset[str]:
 
 def _search_once(
     account: Account, request: ProductSearchRequest, *, merchandise: bool, engine: SearchEngine | None = None,
-    correct: bool = False,
+    correct: bool = False, typed: str,
 ) -> ProductSearchResponse:
+    """``typed`` is the query before a price limit was taken out: a rule may name those words."""
     engine = engine or _engine()
     corrected: str | None = None
     try:
@@ -1569,7 +1610,8 @@ def _search_once(
     if merchandise and merchandising is not None:
         variants = expand(request.query, merchandising.list_synonyms(account.account_id))
         rules = matching_rules(
-            merchandising.list_rules(account.account_id), request.query, datetime.now(timezone.utc)
+            merchandising.list_rules(account.account_id), request.query, datetime.now(timezone.utc),
+            typed=typed,
         )
 
     def fetch(product_ids: list[str]):  # type: ignore[no-untyped-def]

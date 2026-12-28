@@ -141,6 +141,12 @@ class ProductSearchRequest(BaseModel):
         "Send false to search for the text exactly as typed.",
     )
 
+    read_price_limits: bool = Field(
+        default=True,
+        description="Catalogue search only: read a price limit in the query ('sofa under $500') as a filter on the "
+        "numeric price attribute. Send false to search for those words instead.",
+    )
+
     facet_buckets: dict[FacetKey, BucketsRequest] = Field(
         default_factory=dict,
         description=f"Bucket counts for numeric facets: a key in facets, mapped to edges or an interval. At most "
@@ -283,6 +289,10 @@ class ProductSearchResponse(BaseModel):
     corrected_query: str | None = Field(
         default=None,
         description="Set when misspelled words were replaced; the results are for this text.",
+    )
+    price_limit: RangeFilter | None = Field(
+        default=None,
+        description="Set when a price limit in the query was read as a filter; its words were not searched for.",
     )
     facets: dict[str, FacetResult] = Field(
         default_factory=dict,

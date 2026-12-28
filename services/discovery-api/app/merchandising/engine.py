@@ -77,10 +77,11 @@ def _applies(rule: Rule, query: str, now: datetime) -> bool:
     return contains_phrase(query, condition.query or "")
 
 
-def matching_rules(rules: Iterable[Rule], query: str, now: datetime) -> list[Rule]:
-    """Rules that apply to ``query`` now, highest priority first (then oldest), at most ``MAX_MATCHING_RULES``."""
-    normalized = normalize_query(query)
-    matched = [rule for rule in rules if _applies(rule, normalized, now)]
+def matching_rules(rules: Iterable[Rule], query: str, now: datetime, *, typed: str | None = None) -> list[Rule]:
+    """Rules that apply to ``query`` now, or to the text as ``typed`` when part of it was read as a price limit;
+    highest priority first (then oldest), at most ``MAX_MATCHING_RULES``."""
+    texts = {normalize_query(text) for text in (query, typed) if text is not None}
+    matched = [rule for rule in rules if any(_applies(rule, text, now) for text in texts)]
     matched.sort(key=lambda rule: (-rule.priority, rule.created_at, rule.rule_id))
     return matched[:MAX_MATCHING_RULES]
 

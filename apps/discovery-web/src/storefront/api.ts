@@ -4,6 +4,7 @@
  */
 import type { SuggestRequest, SuggestResponse } from '../api/client';
 import { DiscoveryApiError } from '../api/errors';
+import type { PriceLimit } from '../priceLimit';
 
 export type StorefrontConfig = { apiKey: string; name: string };
 
@@ -14,6 +15,7 @@ export type CatalogSearchRequest = {
   page: number;
   page_size: number;
   correct_spelling?: boolean;
+  read_price_limits?: boolean;
   filters?: Record<string, FilterValue>;
   facets?: string[];
   facet_size?: number;
@@ -42,6 +44,7 @@ export type CatalogSearchResponse = {
   query_id?: string | null;
   rewritten_query?: string | null;
   corrected_query?: string | null;
+  price_limit?: PriceLimit | null;
   facets?: Record<string, Facet>;
   error?: { code: string; message: string } | null;
 };
