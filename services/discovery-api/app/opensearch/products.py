@@ -28,6 +28,7 @@ import logging
 import math
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from itertools import islice, repeat
@@ -43,6 +44,7 @@ from app.engine.types import (  # noqa: F401
     DEFAULT_PRODUCT_INDEX,
     DEFAULT_VECTOR_PROFILE,
     FACET_BRAND,
+    FACET_FOLDED,
     MAX_BUCKETS,
     MAX_VARIANTS,
     MAX_WINDOW,
@@ -75,6 +77,7 @@ from app.engine.types import (  # noqa: F401
     product_document_text,
 )
 from app.ingest import IngestError, ProductRecord, verify_subset
+from app.ingest.models import MAX_ATTRIBUTE_LIST
 from app.opensearch.client import OpenSearchClient, OpenSearchError, OpenSearchUnavailable
 from app.query import spelling
 from app.query.product_type import type_attribute, understand
@@ -89,7 +92,8 @@ TASK_CANCEL_WAIT_SECONDS = 30.0  # how long a stopped rebuild waits for its canc
 SEARCH_FIELDS = ("title^3", "brand^2", "color", "bullets", "description")
 ATTRIBUTE_SEARCH_WEIGHT = 1  # a searchable attribute counts below the title and the brand
 ATTRIBUTE_EXAMPLES = 3
-TEXT_VERSION = 2  # how product_text analyzes; an index with an older one needs a rebuild (2: plural folding)
+# How text is indexed; an index with an older version needs a rebuild (2: plural folding, 3: lowercase copies).
+TEXT_VERSION = 3
 # The keyword matching rule, measured on WANDS.
 MIN_SHOULD_MATCH = "2<75%"  # one or two words are all needed; longer queries about three quarters, across fields
 WIDEN_BELOW = 10  # fewer products than a first page: any word counts instead
@@ -120,17 +124,19 @@ def _vector_field(embedding: EmbeddingSpec) -> dict[str, object]:
 
 
 # Customer-defined attributes are mapped dynamically under ``attributes``; the first value seen fixes a key's type.
-# Strings are keywords (matched case-insensitively at query time, since a normalizer cannot be added to an open
-# index), whole and fractional numbers are doubles, booleans are booleans.
+# Strings are keywords, whole and fractional numbers are doubles, booleans are booleans.
+# A whole value in lowercase, so that values differing only in case are filtered and counted as one. The value as sent
+# stays in the parent field and labels the facet. ``lowercase`` is OpenSearch's built-in normalizer.
+LOWERCASE_COPY: dict[str, object] = {"type": "keyword", "ignore_above": 255, "normalizer": "lowercase"}
 ATTRIBUTES_PROPERTY: dict[str, object] = {"type": "object", "dynamic": True}
 ATTRIBUTE_DYNAMIC_TEMPLATES: list[dict[str, object]] = [
     {"attribute_strings": {
         "path_match": "attributes.*", "match_mapping_type": "string",
-        # Filters, facets and boosts use the keyword; keyword search uses ``.text``. ``product_text`` is in the
+        # Filters and facets use ``.lower``, boosts the keyword; keyword search uses ``.text``. ``product_text`` is in the
         # settings of every v2 index, so this template can also be added to one made before attributes existed.
         "mapping": {
             "type": "keyword", "ignore_above": 255,
-            "fields": {"text": {"type": "text", "analyzer": "product_text"}},
+            "fields": {"text": {"type": "text", "analyzer": "product_text"}, "lower": LOWERCASE_COPY},
         },
     }},
     {"attribute_longs": {"path_match": "attributes.*", "match_mapping_type": "long", "mapping": {"type": "double"}}},
@@ -146,8 +152,8 @@ def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]
     text = {"type": "text", "analyzer": "product_text"}
     index_settings: dict[str, object] = {
         "number_of_shards": 1, "number_of_replicas": 0,
-        # Twice the default: a text attribute is two fields, and a catalogue that fitted before must still fit.
-        "mapping": {"total_fields": {"limit": 2000}},
+        # Three times the default: a text attribute is three fields, and a catalogue that fitted before must still fit.
+        "mapping": {"total_fields": {"limit": 3000}},
     }
     meta: dict[str, object] = {"mapping_version": PRODUCT_MAPPING_VERSION, "text_version": TEXT_VERSION}
     properties: dict[str, object] = {
@@ -156,7 +162,9 @@ def product_mapping(embedding: EmbeddingSpec | None = None) -> dict[str, object]
         "title": text,
         "description": text,
         "bullets": text,
-        "brand": {"type": "text", "analyzer": "product_text", "fields": {"raw": {"type": "keyword", "ignore_above": 255}}},
+        "brand": {"type": "text", "analyzer": "product_text", "fields": {
+            "raw": {"type": "keyword", "ignore_above": 255}, "lower": LOWERCASE_COPY,
+        }},
         "color": text,
         "attributes": dict(ATTRIBUTES_PROPERTY),
     }
@@ -655,14 +663,20 @@ def _hit(hit: dict[str, Any], score: float) -> ProductHit:
 _RANGE_BOUNDS = ("gte", "gt", "lte", "lt")
 
 
+def _text_terms(path: str, value: str) -> list[dict[str, object]]:
+    """Ways a text value may match. The lowercase copy ignores case in every alphabet; an index made before it (where
+    the sub-field matches nothing) has only the first, which ignores case in A to Z alone."""
+    return [{"term": {path: {"value": value, "case_insensitive": True}}}, {"term": {f"{path}.lower": value}}]
+
+
 def _attribute_clause(key: str, value: object) -> dict[str, object]:
     path = f"attributes.{key}"
     if isinstance(value, bool):
         return {"term": {path: value}}
     if isinstance(value, str):
-        return {"term": {path: {"value": value, "case_insensitive": True}}}
+        return {"bool": {"should": _text_terms(path, value), "minimum_should_match": 1}}
     if isinstance(value, (list, tuple)):
-        terms = [{"term": {path: {"value": item, "case_insensitive": True}}} for item in value]
+        terms = [term for item in value for term in _text_terms(path, item)]
         return {"bool": {"should": terms, "minimum_should_match": 1}}
     if isinstance(value, Mapping):
         return {"range": {path: {bound: value[bound] for bound in _RANGE_BOUNDS if bound in value}}}
@@ -682,7 +696,11 @@ def attribute_filters(filters: Mapping[str, object] | None) -> list[dict[str, ob
 
 # What a facet key is, by index mapping: attribute keys map to their type; ``brand`` is the brand field; None means
 # no product has that key, so it has no values.
-FacetKind = Literal["keyword", "boolean", "double", "brand"]
+FacetKind = Literal["keyword", "boolean", "double", "brand", "folded"]
+_LABEL_AGG = "spellings"
+# Spellings read per counted value. In a list attribute they come mixed with the product's other values, of which a
+# product has at most this many, so a value with one spelling always finds it.
+_LABEL_SIZE = MAX_ATTRIBUTE_LIST
 _FACET_TYPES = ("keyword", "boolean", "double")
 
 
@@ -743,6 +761,12 @@ def attribute_stats(
     return int(total.get("value", 0) if isinstance(total, dict) else total), stats
 
 
+def fold(value: str) -> str:
+    """``value`` as the ``lowercase`` normalizer stores it: each character on its own (``str.lower`` turns a Turkish
+    capital dotted I into two characters and a Greek final sigma into another letter)."""
+    return value.lower() if value.isascii() else "".join("i" if c == "\u0130" else c.lower() for c in value)
+
+
 def _facet_field(key: str) -> str:
     return "brand.raw" if key == FACET_BRAND else f"attributes.{key}"
 
@@ -757,7 +781,7 @@ def disjunctive_keys(kinds: Mapping[str, str | None], filters: Mapping[str, obje
     ``brand`` is never one: it counts the brand field, while a filter named ``brand`` would be on an attribute.
     """
     return tuple(
-        key for key, kind in kinds.items() if key in (filters or {}) and kind is not None and kind != FACET_BRAND
+        key for key, kind in kinds.items() if key in (filters or {}) and kind is not None and key != FACET_BRAND
     )
 
 
@@ -771,6 +795,7 @@ def facet_aggregations(
     """OpenSearch ``aggs`` for the facets: ``terms`` for text and booleans, ``stats`` for numbers. Unknown keys get none.
 
     Brand asks for one more value, because products without a brand are indexed as an empty string, which is dropped.
+    ``folded`` text is counted on its lowercase copy, with the spellings behind each value to label it.
 
     ``filters`` are the request's filters. The disjunctive keys' filters go in the search's ``post_filter`` (see
     ``_lexical``'s ``post_filter_keys``), so every aggregation is wrapped in a ``filter`` aggregation holding those clauses except the
@@ -779,11 +804,16 @@ def facet_aggregations(
     disjunctive = disjunctive_keys(kinds, filters)
     aggs: dict[str, object] = {}
     for key, kind in kinds.items():
-        if kind in ("keyword", "boolean", "brand"):
-            agg: dict[str, object] = {"terms": {
-                "field": _facet_field(key), "size": size + (1 if kind == "brand" else 0),
-                "order": [{"_count": "desc"}, {"_key": "asc"}],
-            }}
+        if kind in ("keyword", "boolean", "brand", "folded"):
+            order = [{"_count": "desc"}, {"_key": "asc"}]
+            count = size + (1 if key == FACET_BRAND else 0)
+            agg: dict[str, object] = {"terms": {"field": _facet_field(key), "size": count, "order": order}}
+            if kind == FACET_FOLDED:
+                agg = {
+                    "terms": {"field": "brand.lower" if key == FACET_BRAND else f"attributes.{key}.lower",
+                              "size": count, "order": order},
+                    "aggs": {_LABEL_AGG: {"terms": {"field": _facet_field(key), "size": _LABEL_SIZE, "order": order}}},
+                }
         elif kind == "double":
             agg = {"stats": {"field": _facet_field(key)}}
         else:
@@ -796,6 +826,13 @@ def facet_aggregations(
 def _ordered(counts: Mapping[str | bool, int], size: int) -> tuple[FacetValue, ...]:
     ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     return tuple(FacetValue(value=value, count=count) for value, count in ranked[:size])
+
+
+def _label(bucket: Mapping[str, Any]) -> str:
+    """The commonest spelling of a folded value, or the lowercase value itself when none was read."""
+    folded = str(bucket["key"])
+    spelt = (str(each["key"]) for each in bucket.get(_LABEL_AGG, {}).get("buckets", []))
+    return next((each for each in spelt if fold(each) == folded), folded)
 
 
 def facets_from_aggregations(
@@ -817,6 +854,12 @@ def facets_from_aggregations(
             continue
         counts: dict[str | bool, int] = {}
         buckets = result.get("buckets", []) if kind is not None and isinstance(result, Mapping) else []
+        if kind == FACET_FOLDED:  # already in order: by count, then by the lowercase value
+            facets[key] = Facet(values=tuple(
+                FacetValue(value=_label(bucket), count=int(bucket.get("doc_count", 0)))
+                for bucket in buckets if bucket.get("key")
+            )[:size])
+            continue
         for bucket in buckets:
             if kind == "boolean":
                 raw = bucket.get("key_as_string", bucket.get("key"))
@@ -833,15 +876,16 @@ def facets_from_aggregations(
 def facets_from_hits(hits: Sequence[ProductHit], kinds: Mapping[str, str | None], size: int) -> dict[str, Facet]:
     """The same facets computed here, for results ranked in Python (hybrid fusion, merchandising rules).
 
-    Text is grouped as stored (case-sensitive), as the ``terms`` aggregation does; a list counts each distinct value
-    once per product; a value of a type other than the mapped one is ignored.
+    Text is grouped ignoring case and labelled with its commonest spelling, as ``folded`` facets are; that needs
+    nothing from the index, so it holds before a rebuild too. A list counts each distinct value once per product; a
+    value of a type other than the mapped one is ignored.
     """
     facets: dict[str, Facet] = {}
     for key, kind in kinds.items():
         if kind is None:
             facets[key] = Facet()
             continue
-        stored = [hit.brand if kind == "brand" else hit.attributes.get(key) for hit in hits]
+        stored = [hit.brand if key == FACET_BRAND else hit.attributes.get(key) for hit in hits]
         if kind == "double":
             numbers = [
                 float(v) for v in stored
@@ -852,12 +896,20 @@ def facets_from_hits(hits: Sequence[ProductHit], kinds: Mapping[str, str | None]
                 if numbers else Facet(type="range")
             )
             continue
-        counts: dict[str | bool, int] = {}
-        for value in stored:
-            items = value if isinstance(value, list) else [value]
-            for item in {i for i in items if (isinstance(i, bool) if kind == "boolean" else isinstance(i, str) and i)}:
-                counts[item] = counts.get(item, 0) + 1
-        facets[key] = Facet(values=_ordered(counts, size))
+        lists = [value if isinstance(value, list) else [value] for value in stored]
+        if kind == "boolean":
+            flags = Counter(item for items in lists for item in {i for i in items if isinstance(i, bool)})
+            facets[key] = Facet(values=_ordered(flags, size))
+            continue
+        texts = [{i for i in items if isinstance(i, str) and i} for items in lists]
+        spelled = Counter(item for items in texts for item in items)
+        labels: dict[str, str] = {}
+        for spelt, _ in sorted(spelled.items(), key=lambda item: (-item[1], item[0])):
+            labels.setdefault(fold(spelt), spelt)
+        counts = Counter(item for items in texts for item in {fold(i) for i in items})
+        facets[key] = Facet(values=tuple(
+            FacetValue(value=labels[str(each.value)], count=each.count) for each in _ordered(counts, size)
+        ))
     return facets
 
 

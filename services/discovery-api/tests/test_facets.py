@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from tests.test_catalog_api import (  # noqa: F401 - fixtures
     FakeEmbedder,
+    _job,
     _product,
     _sign_up,
     cluster,
@@ -32,6 +33,7 @@ from app.opensearch.products import (
     facet_kinds,
     facets_from_aggregations,
     facets_from_hits,
+    fold,
 )
 from app.routes import catalog, merchandising
 from app.routes.products import ProductSearchRequest
@@ -138,10 +140,10 @@ def test_text_boolean_numeric_and_brand_facets(cluster, api) -> None:  # noqa: F
     found = _search(api, key, facets=["category", "in_stock", "price", "brand"])
     assert list(found["facets"]) == ["category", "in_stock", "price", "brand"]
     assert found["total_matches"] == 5
-    # Case-sensitive grouping, like the terms aggregation: "sofas" is its own value.
+    # P5's "sofas" counts with the others, under the commonest spelling.
     assert found["facets"]["category"] == {
         "type": "values", "values": [
-            {"value": "Sofas", "count": 3}, {"value": "Tables", "count": 1}, {"value": "sofas", "count": 1},
+            {"value": "Sofas", "count": 4}, {"value": "Tables", "count": 1},
         ], "min": None, "max": None, "count": 0,
     }
     assert _values(found["facets"]["in_stock"]) == [(True, 3), (False, 1)]
@@ -175,7 +177,7 @@ def test_unknown_key_is_empty_and_sends_no_aggregation(cluster, api, monkeypatch
     )
     found = _search(api, key, facets=["nothing", "category"])
     assert found["facets"]["nothing"] == {"type": "values", "values": [], "min": None, "max": None, "count": 0}
-    assert _values(found["facets"]["category"])[0] == ("Sofas", 3)
+    assert _values(found["facets"]["category"])[0] == ("Sofas", 4)
     assert set(bodies[-1]["aggs"]) == {"facet_category"}
 
 
@@ -245,14 +247,17 @@ def test_one_filtered_key_keeps_its_other_values(cluster, api, monkeypatch) -> N
     bodies = _bodies(cluster, monkeypatch)
     found = _search(api, key, facets=["category", "brand"], filters={"category": "Sofas"})
     assert found["total_matches"] == 4  # P1, P2, P3 and P5 ("sofas"): the filter ignores case
-    assert _values(found["facets"]["category"]) == [("Sofas", 3), ("Tables", 1), ("sofas", 1)]
+    assert _values(found["facets"]["category"]) == [("Sofas", 4), ("Tables", 1)]
     assert _values(found["facets"]["brand"]) == [("Acme", 2), ("Zed", 1)]  # no filter on brand: the results
     _, body = bodies  # after the type vote, one request: the hits are post-filtered, the category aggregation is not
-    assert body["post_filter"] == {"term": {"attributes.category": {"value": "Sofas", "case_insensitive": True}}}
+    assert body["post_filter"] == {"bool": {"should": [
+        {"term": {"attributes.category": {"value": "Sofas", "case_insensitive": True}}},
+        {"term": {"attributes.category.lower": "Sofas"}},
+    ], "minimum_should_match": 1}}
     assert "Sofas" not in json.dumps(body["query"]["bool"]["filter"])  # nothing is left to filter in the query itself
     assert body["aggs"]["facet_category"] == {"terms": {
-        "field": "attributes.category", "size": 10, "order": [{"_count": "desc"}, {"_key": "asc"}],
-    }}
+        "field": "attributes.category.lower", "size": 10, "order": [{"_count": "desc"}, {"_key": "asc"}],
+    }, "aggs": body["aggs"]["facet_category"]["aggs"]}
     assert body["aggs"]["facet_brand"]["filter"] == {"bool": {"filter": [body["post_filter"]]}}
 
 
@@ -440,7 +445,7 @@ def test_a_pin_from_outside_the_list_counts_only_if_it_passes_every_filter(clust
     found = _search(api, key, facets=["category"], filters={"category": "Sofas"})
     assert "P6" not in [r["product_id"] for r in found["results"]]  # fails the filter, so it is not shown
     # Choosing Chairs would show the pinned chair, but the recount fetches it with category = Sofas, so no Chairs.
-    assert _values(found["facets"]["category"]) == [("Sofas", 3), ("Tables", 1), ("sofas", 1)]
+    assert _values(found["facets"]["category"]) == [("Sofas", 4), ("Tables", 1)]
 
 
 def test_a_ranked_search_with_no_filtered_faceted_key_sends_no_extra_request(cluster, api, monkeypatch) -> None:  # noqa: F811
@@ -498,7 +503,7 @@ def test_hybrid_facets_are_counted_in_python_with_the_same_shapes(cluster, model
 def test_rules_rerank_counts_the_ranked_list_hidden_out_pinned_in(cluster, api) -> None:  # noqa: F811
     key = _catalogue(api)
     before = _search(api, key, facets=["category", "brand"])
-    assert _values(before["facets"]["category"])[0] == ("Sofas", 3)
+    assert _values(before["facets"]["category"])[0] == ("Sofas", 4)
     rule = api.post("/v1/merchandising/rules", headers=key, json={
         "name": "hide and pin", "condition": {"match": "always"}, "hide": ["P1", "P2"],
         "pins": [{"product_id": "P6", "position": 1}],
@@ -508,16 +513,16 @@ def test_rules_rerank_counts_the_ranked_list_hidden_out_pinned_in(cluster, api) 
     assert found["total_matches"] == 4 and found["applied_rules"]
     assert [r["product_id"] for r in found["results"]] == ["P6"]
     assert _values(found["facets"]["category"]) == [
-        ("Chairs", 1), ("Sofas", 1), ("Tables", 1), ("sofas", 1),
+        ("Sofas", 2), ("Chairs", 1), ("Tables", 1),
     ]  # P1 and P2 are gone, the pinned chair is counted
     assert dict(_values(found["facets"]["brand"])) == {"Acme": 1, "Zed": 2}
     # The preview's two sides each count their own results.
     preview = api.post("/v1/merchandising/preview", headers=key, json={"query": "sofa", "facets": ["category"]}).json()
     assert dict(_values(preview["with_merchandising"]["facets"]["category"])) == {
-        "Chairs": 1, "Sofas": 1, "Tables": 1, "sofas": 1,
+        "Chairs": 1, "Sofas": 2, "Tables": 1,
     }
     assert dict(_values(preview["without_merchandising"]["facets"]["category"])) == {
-        "Sofas": 3, "Tables": 1, "sofas": 1,
+        "Sofas": 4, "Tables": 1,
     }
 
 
@@ -590,7 +595,10 @@ def test_facet_kinds_and_aggregation_bodies() -> None:
     filters = {"category": ["Sofas", "Tables"], "price": {"gte": 1}, "brand": "Acme", "gone": "x"}
     wrapped = facet_aggregations(kinds, 5, filters)
     category = {"bool": {"should": [
-        {"term": {"attributes.category": {"value": v, "case_insensitive": True}}} for v in ("Sofas", "Tables")
+        term for v in ("Sofas", "Tables") for term in (
+            {"term": {"attributes.category": {"value": v, "case_insensitive": True}}},
+            {"term": {"attributes.category.lower": v}},
+        )
     ], "minimum_should_match": 1}}
     price = {"range": {"attributes.price": {"gte": 1}}}
     assert wrapped["facet_category"] == {
@@ -601,6 +609,75 @@ def test_facet_kinds_and_aggregation_bodies() -> None:
     assert wrapped["facet_in_stock"]["filter"] == {"bool": {"filter": [category, price]}}
     assert disjunctive_keys(kinds, filters) == ("category", "price")
     assert disjunctive_keys(kinds, None) == ()
+
+
+def test_folded_text_is_counted_on_the_lowercase_copy_and_labelled_with_its_commonest_spelling() -> None:
+    kinds = facet_kinds(["brand", "tags", "price"], {"tags": "keyword", "price": "double"}, folded=True)
+    assert kinds == {"brand": "folded", "tags": "folded", "price": "double"}
+    assert disjunctive_keys(kinds, {"brand": "Acme", "tags": "x"}) == ("tags",)  # brand still counts the brand field
+    order = [{"_count": "desc"}, {"_key": "asc"}]
+    aggs = facet_aggregations(kinds, 5)
+    assert aggs["facet_brand"] == {
+        "terms": {"field": "brand.lower", "size": 6, "order": order},
+        "aggs": {"spellings": {"terms": {"field": "brand.raw", "size": 20, "order": order}}},
+    }
+    assert aggs["facet_tags"]["terms"] == {"field": "attributes.tags.lower", "size": 5, "order": order}
+
+    def bucket(key: str, count: int, *spellings: str) -> dict:
+        return {"key": key, "doc_count": count, "spellings": {"buckets": [{"key": s, "doc_count": 1} for s in spellings]}}
+
+    parsed = facets_from_aggregations({
+        "facet_brand": {"buckets": [bucket("", 9, ""), bucket("ikea", 3, "IKEA", "Ikea")]},
+        # A list's other values come mixed in, and may be commoner; without any spelling the lowercase value is shown.
+        "facet_tags": {"buckets": [bucket("oak", 4, "New", "Oak", "OAK"), bucket("new", 4, "New"), bucket("pine", 1, "New")]},
+    }, kinds, 5)
+    assert parsed["brand"].values == (FacetValue("IKEA", 3),)
+    assert parsed["tags"].values == (FacetValue("Oak", 4), FacetValue("New", 4), FacetValue("pine", 1))
+
+
+def test_lowercase_matches_the_engine_letter_by_letter() -> None:
+    assert [fold(v) for v in ("IKEA", "STÜHLE", "\u0130stanbul", "ΟΔΟΣ")] == ["ikea", "stühle", "istanbul", "οδοσ"]
+
+
+def _spelled(api: TestClient) -> dict:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    _load(
+        api, key,
+        _p("P1", "sofa one", "Acme", category="STÜHLE", tags=["Oak", "oak", "New"]),
+        _p("P2", "sofa two", "ACME", category="Stühle", tags=["OAK"]),
+        _p("P3", "sofa three", "ACME", category="Stühle", tags=["OAK", "New"]),
+        _p("P4", "sofa four", "Zed", category="Tables"),
+    )
+    return key
+
+
+@pytest.mark.parametrize("ranking", ["keyword", "rules", "hybrid"])
+def test_a_count_is_what_choosing_the_value_finds_however_it_is_spelled(cluster, api, request, ranking) -> None:  # noqa: F811
+    if ranking == "hybrid":
+        request.getfixturevalue("model")
+    key = _spelled(api)
+    if ranking == "rules":
+        _hide(api, key, "NONE")
+    found = _search(api, key, facets=["brand", "category", "tags"])
+    assert _values(found["facets"]["brand"]) == [("ACME", 3), ("Zed", 1)]
+    assert _values(found["facets"]["category"]) == [("Stühle", 3), ("Tables", 1)]
+    assert _values(found["facets"]["tags"]) == [("OAK", 3), ("New", 2)]  # P1 has two spellings and counts once
+    for field in ("category", "tags"):
+        for value, count in _values(found["facets"][field]):
+            for spelling in (value, value.upper(), value.lower()):
+                assert _search(api, key, filters={field: spelling})["total_matches"] == count
+
+
+def test_an_index_without_the_lowercase_copy_counts_as_stored_until_a_rebuild(cluster, api) -> None:  # noqa: F811
+    key = _spelled(api)
+    (index,) = cluster.indexes
+    cluster.mappings[index]["_meta"] = {"mapping_version": "v2", "text_version": 2}
+    catalog._attribute_types.clear()  # as after the cache ages
+    assert _values(_search(api, key, facets=["brand"])["facets"]["brand"]) == [("ACME", 2), ("Acme", 1), ("Zed", 1)]
+    assert api.get("/v1/account", headers=key).json()["reindex_needed"] is True
+    _job(api, key, api.post("/v1/catalog/reindex", headers=key))
+    assert api.get("/v1/account", headers=key).json()["reindex_needed"] is False
+    assert _values(_search(api, key, facets=["brand"])["facets"]["brand"]) == [("ACME", 3), ("Zed", 1)]
 
 
 def test_parsing_an_aggregation_response() -> None:
@@ -640,12 +717,12 @@ def test_counting_over_hits() -> None:
     kinds = {"brand": "brand", "category": "keyword", "in_stock": "boolean", "price": "double", "tags": "keyword", "x": None}
     result = facets_from_hits(hits, kinds, 10)
     assert result["brand"].values == (FacetValue("Acme", 2), FacetValue("Zed", 1))
-    assert result["category"].values == (FacetValue("Sofas", 2), FacetValue("sofas", 1))
+    assert result["category"].values == (FacetValue("Sofas", 3),)
     assert result["in_stock"].values == (FacetValue(True, 2), FacetValue(False, 1))
     assert result["price"] == Facet(type="range", min=2.5, max=10.0, count=2)  # a bool is not a number
     assert result["tags"].values == (FacetValue("a", 3), FacetValue("b", 1))
     assert result["x"] == Facet()
-    assert facets_from_hits(hits, {"category": "keyword"}, 1)["category"].values == (FacetValue("Sofas", 2),)
+    assert facets_from_hits(hits, {"category": "keyword"}, 1)["category"].values == (FacetValue("Sofas", 3),)
     assert facets_from_hits([], {"price": "double", "category": "keyword"}, 5) == {
         "price": Facet(type="range"), "category": Facet(),
     }

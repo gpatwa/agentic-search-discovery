@@ -135,11 +135,16 @@ def test_filter_clauses() -> None:
         "category": "Sofas", "in_stock": False, "size": ["S", "M"], "price": {"gte": 1.0, "lt": 5.0},
     })
     assert clauses == [
-        {"term": {"attributes.category": {"value": "Sofas", "case_insensitive": True}}},
+        {"bool": {"should": [
+            {"term": {"attributes.category": {"value": "Sofas", "case_insensitive": True}}},
+            {"term": {"attributes.category.lower": "Sofas"}},
+        ], "minimum_should_match": 1}},
         {"term": {"attributes.in_stock": False}},
         {"bool": {"should": [
             {"term": {"attributes.size": {"value": "S", "case_insensitive": True}}},
+            {"term": {"attributes.size.lower": "S"}},
             {"term": {"attributes.size": {"value": "M", "case_insensitive": True}}},
+            {"term": {"attributes.size.lower": "M"}},
         ], "minimum_should_match": 1}},
         {"range": {"attributes.price": {"gte": 1.0, "lt": 5.0}}},
     ]
@@ -148,7 +153,7 @@ def test_filter_clauses() -> None:
 
 def test_vector_queries_combine_locale_and_filters() -> None:
     filters = {"category": "sofas"}
-    term = {"term": {"attributes.category": {"value": "sofas", "case_insensitive": True}}}
+    (term,) = attribute_filters(filters)
     both = [{"term": {"locale": "us"}}, term]
     assert vector_query((1.0,), 5, locale="us", filters=filters)["knn"]["embedding"]["filter"] == {"bool": {"filter": both}}
     assert vector_query((1.0,), 5, filters=filters)["knn"]["embedding"]["filter"] == term
@@ -158,6 +163,9 @@ def test_vector_queries_combine_locale_and_filters() -> None:
 
 
 # Mapping ----------------------------------------------------------------------------------------------------------
+
+LOWER = {"type": "keyword", "ignore_above": 255, "normalizer": "lowercase"}
+
 
 def test_mapping_holds_attributes_and_the_dynamic_templates() -> None:
     mappings = product_mapping()["mappings"]
@@ -170,13 +178,15 @@ def test_mapping_holds_attributes_and_the_dynamic_templates() -> None:
     assert by_type == {
         "string": {
             "type": "keyword", "ignore_above": 255,
-            "fields": {"text": {"type": "text", "analyzer": "product_text"}},
+            "fields": {"text": {"type": "text", "analyzer": "product_text"}, "lower": LOWER},
         },
         "long": {"type": "double"},
         "double": {"type": "double"},
         "boolean": {"type": "boolean"},
     }
-    assert "normalizer" not in str(mappings)
+    assert mappings["properties"]["brand"]["fields"]["lower"] == LOWER
+    # The built-in normalizer: one defined here could not be added to an open index.
+    assert "normalizer" not in str(product_mapping()["settings"])
 
 
 # Loading and searching --------------------------------------------------------------------------------------------

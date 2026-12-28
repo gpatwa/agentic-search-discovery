@@ -138,7 +138,7 @@ def _old_index(cluster: FakeCluster, index: str) -> None:  # noqa: F811
 def test_text_attributes_get_a_text_sub_field_and_keep_the_keyword() -> None:
     (template,) = [t["attribute_strings"] for t in ATTRIBUTE_DYNAMIC_TEMPLATES if "attribute_strings" in t]
     assert template["mapping"]["type"] == "keyword"
-    assert template["mapping"]["fields"] == {"text": {"type": "text", "analyzer": "product_text"}}
+    assert template["mapping"]["fields"]["text"] == {"type": "text", "analyzer": "product_text"}
     assert "product_text" in product_mapping()["settings"]["analysis"]["analyzer"]
 
 

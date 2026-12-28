@@ -44,7 +44,7 @@ class AttributeMapping:
 
     types: Mapping[str, str] = field(default_factory=dict)  # key -> keyword, boolean or double
     text_keys: frozenset[str] = frozenset()  # text keys a keyword search can match (the rest are filter-only)
-    current_text: bool = True  # False: the index analyzes text the old way until it is rebuilt
+    current_text: bool = True  # False: the index stores text the old way until it is rebuilt
 
 
 @dataclass(frozen=True)
@@ -218,13 +218,17 @@ MAX_WINDOW = 1000  # deepest result position a caller can page to; keeps from+si
 MAX_VARIANTS = 5  # synonym variants of one query
 
 # Facet kinds. An engine reports each attribute key's type as ``keyword``, ``boolean`` or ``double`` (the OpenSearch
-# mapping types, which every engine uses as names); ``brand`` is its own kind.
+# mapping types, which every engine uses as names); ``brand`` is its own kind. ``folded`` is text, brand included, in an
+# index that can count it ignoring case.
 FACET_BRAND = "brand"
+FACET_FOLDED = "folded"
 
 
-def facet_kinds(keys: Sequence[str], types: Mapping[str, str]) -> dict[str, str | None]:
-    """The kind of each requested facet key, given the index's attribute types."""
-    return {key: FACET_BRAND if key == FACET_BRAND else types.get(key) for key in keys}
+def facet_kinds(keys: Sequence[str], types: Mapping[str, str], *, folded: bool = False) -> dict[str, str | None]:
+    """The kind of each requested facet key, given the index's attribute types. ``folded``: the index holds the
+    lowercase copies (``AttributeMapping.current_text``)."""
+    kinds = {key: FACET_BRAND if key == FACET_BRAND else types.get(key) for key in keys}
+    return {key: FACET_FOLDED if folded and kind in (FACET_BRAND, "keyword") else kind for key, kind in kinds.items()}
 
 
 @dataclass(frozen=True)

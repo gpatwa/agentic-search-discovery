@@ -24,8 +24,7 @@ remove it when the pull request that delivers it merges.
   passwordless cloud sign-in to the database (for example Entra tokens).
 - **Account deletion, follow-ups:** deletion exists (see CATALOG_API.md). Left: a grace period or undo; removing an
   account's queries from OpenSearch query-insights data and from backups.
-- **Facets, follow-ups:** facet counts exist (see CATALOG_API.md). Left: case-insensitive grouping (needs a keyword normalizer,
-  so a rebuild); facets over all matches for hybrid search, not just the top 100.
+- **Facets, follow-ups:** facet counts exist (see CATALOG_API.md). Left: facets over all matches for hybrid search, not just the top 100.
 - **Searchable attributes, follow-ups:** keyword search over chosen text attributes exists (see CATALOG_API.md).
   Left: a weight per attribute; attributes in the embedded text; a relevance benchmark, such as WANDS `product_class`.
 - **Changing an attribute's type:** a full catalogue sync does it, since its index starts empty (see CATALOG_API.md).

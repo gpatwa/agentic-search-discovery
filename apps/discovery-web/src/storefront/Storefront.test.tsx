@@ -133,6 +133,19 @@ describe('storefront search', () => {
     expect(last().filters).toEqual({});
   });
 
+  it('keeps a filter on, and listed once, when its label changes spelling', async () => {
+    const respelled = found({ facets: { category: { type: 'values', values: [{ value: 'SOFAS', count: 7 }] } } });
+    const search = vi.fn().mockReturnValueOnce(json(found())).mockImplementation(() => json(respelled));
+    const { sent } = setup({ search });
+    await searchFor('sofa');
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Sofas 20' }));
+    const box = await screen.findByRole('checkbox', { name: 'SOFAS 7' });
+    expect(box).toBeChecked();
+    expect(screen.queryByRole('checkbox', { name: /^Sofas/ })).not.toBeInTheDocument();
+    fireEvent.click(box);
+    expect(sent('/catalog/search').at(-1).filters).toEqual({});
+  });
+
   it('opens and closes the filters on a phone, and counts the ones that are on', async () => {
     setup();
     await searchFor('sofa');
