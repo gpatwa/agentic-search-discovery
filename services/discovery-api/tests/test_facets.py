@@ -11,7 +11,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from tests.test_catalog_api import FakeEmbedder, _product, _sign_up, cluster, is_search, model  # noqa: F401 - fixtures
+from tests.test_catalog_api import (  # noqa: F401 - fixtures
+    FakeEmbedder,
+    _product,
+    _sign_up,
+    cluster,
+    is_search,
+    model,
+    searches,
+)
 
 from app.engine.opensearch import OpenSearchEngine
 from app.opensearch.client import OpenSearchClient
@@ -114,8 +122,7 @@ def test_no_facets_requested_means_none_and_no_aggs_are_sent(cluster, api, monke
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if is_search(request):
-            bodies.append(json.loads(request.content))
+        bodies.extend(searches(request))
         return original(request)
 
     monkeypatch.setattr(
@@ -160,8 +167,7 @@ def test_unknown_key_is_empty_and_sends_no_aggregation(cluster, api, monkeypatch
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if is_search(request):
-            bodies.append(json.loads(request.content))
+        bodies.extend(searches(request))
         return original(request)
 
     monkeypatch.setattr(
@@ -225,8 +231,7 @@ def _bodies(cluster, monkeypatch) -> list[dict]:  # type: ignore[no-untyped-def]
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if is_search(request):
-            bodies.append(json.loads(request.content))
+        bodies.extend(searches(request))
         return original(request)
 
     monkeypatch.setattr(
@@ -328,15 +333,15 @@ def _rule(body: dict) -> str:
 
 
 def _failing_on(cluster, monkeypatch, failing: int) -> list[dict]:  # type: ignore[no-untyped-def]  # noqa: F811
-    """Search bodies sent from now on; the ``failing``-th search (1-based) answers 503."""
+    """Search bodies sent from now on; the request holding the ``failing``-th search (1-based) answers 503."""
     bodies: list[dict] = []
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if is_search(request):
-            bodies.append(json.loads(request.content))
-            if len(bodies) == failing:
-                return httpx.Response(503)
+        sent = searches(request)
+        bodies.extend(sent)
+        if sent and len(bodies) >= failing:
+            return httpx.Response(503)
         return original(request)
 
     monkeypatch.setattr(
@@ -362,12 +367,12 @@ def test_a_failed_recount_falls_back_to_counting_the_results(
     if not hybrid:
         _hide(api, key, "P2")  # rules rank the results here
     # Keyword with rules: the type vote, the main search, then the recount. Hybrid: the vote, main keyword, main
-    # vector, then the recount.
+    # vector, then the recount (keyword and vector in one request).
     bodies = _failing_on(cluster, monkeypatch, 4 if hybrid else 3)
     with caplog.at_level("WARNING", logger="app.opensearch.products"):
         found = _search(api, key, facets=["category", "brand"], filters={"category": "Sofas"})
     assert found.get("error") is None and found["retrieval"] == ("hybrid" if hybrid else "lexical")
-    assert len(bodies) == (4 if hybrid else 3)
+    assert len(bodies) == (5 if hybrid else 3)
     assert found["total_matches"] >= 3 and all(r["attributes"]["category"].lower() == "sofas" for r in found["results"])
     # category is counted over the results, as with no disjunctive facets.
     counted = dict(_values(found["facets"]["category"]))
@@ -375,6 +380,57 @@ def test_a_failed_recount_falls_back_to_counting_the_results(
     (record,) = [r for r in caplog.records if "recount failed" in r.getMessage()]
     # The error type only, never the query or the response.
     assert record.getMessage() == "disjunctive facet recount failed, counting the results instead: OpenSearchUnavailable"
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_every_recount_goes_in_one_request_without_the_long_texts(
+    cluster, api, monkeypatch, request, hybrid  # noqa: F811
+) -> None:
+    if hybrid:
+        request.getfixturevalue("model")
+    key = _catalogue(api)
+    if not hybrid:
+        _hide(api, key, "P2")
+    sent: list[list[dict]] = []
+    original = cluster.__call__
+
+    def spy(request: httpx.Request) -> httpx.Response:
+        sent.append(searches(request))
+        return original(request)
+
+    monkeypatch.setattr(
+        catalog, "engine", OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    )
+    filters = {"category": "Sofas", "in_stock": True, "price": {"gte": 1}}
+    _search(api, key, facets=["category", "in_stock", "price"], filters=filters)
+    *singles, recounts = [bodies for bodies in sent if bodies]
+    assert [len(bodies) for bodies in singles] == [1] * (3 if hybrid else 2)  # the type vote, then the results
+    assert len(recounts) == (6 if hybrid else 3)
+    assert all(not {"description", "bullets"} & set(body["_source"]) for body in recounts)
+    assert "description" in singles[-1][0]["_source"]
+
+
+def test_one_failed_search_in_a_batch_only_affects_its_own_key(cluster, api, monkeypatch) -> None:  # noqa: F811
+    key = _catalogue(api)
+    _hide(api, key, "P2")
+    asked = {"facets": ["category", "in_stock"], "filters": {"category": "Sofas", "in_stock": True}}
+    whole = _search(api, key, **asked)
+    original = cluster.__call__
+
+    def spy(request: httpx.Request) -> httpx.Response:
+        response = original(request)
+        if not request.url.path.endswith("/_msearch"):
+            return response
+        first, *others = response.json()["responses"]
+        return httpx.Response(200, json={"responses": [{"status": 503, "error": {"type": "x"}}, *others]})
+
+    monkeypatch.setattr(
+        catalog, "engine", OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
+    )
+    found = _search(api, key, **asked)
+    assert found["results"] and found["facets"]["in_stock"] == whole["facets"]["in_stock"]
+    assert [value for value, _ in _values(found["facets"]["category"])] == ["Sofas"]  # counted over the results
+    assert len(_values(whole["facets"]["category"])) > 1
 
 
 def test_a_pin_from_outside_the_list_counts_only_if_it_passes_every_filter(cluster, api) -> None:  # noqa: F811

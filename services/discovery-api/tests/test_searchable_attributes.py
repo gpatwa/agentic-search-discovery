@@ -17,6 +17,7 @@ from tests.test_catalog_api import (  # noqa: F401 - fixtures
     cluster,
     is_spelling,
     model,
+    searches,
 )
 
 from app.accounts.store import SqliteAccountStore, product_index_for
@@ -46,11 +47,14 @@ def api() -> TestClient:
 
 @pytest.fixture
 def requests(cluster: FakeCluster, monkeypatch) -> list[tuple[str, str, dict]]:  # noqa: F811
-    """Every request to the cluster, as (method, path, body)."""
+    """Every request to the cluster, as (method, path, body); each search of a batch is listed as its own."""
     seen: list[tuple[str, str, dict]] = []
 
     def spy(request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if path.endswith("/_msearch"):
+            seen.extend((request.method, path.replace("/_msearch", "/_search"), body) for body in searches(request))
+            return cluster(request)
         body = json.loads(request.content) if request.content and path != "/_bulk" else {}
         seen.append((request.method, path, body))
         return cluster(request)

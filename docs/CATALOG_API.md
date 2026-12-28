@@ -406,7 +406,8 @@ default 10) caps the values returned per text facet.
   `post_filter`, and each facet's aggregation applies the other keys' filters). They are filter clauses, which do not
   score, so the ranking is unchanged. When results are ranked here (hybrid search or merchandising rules), each
   filtered facet key costs one more retrieval of the top 100 (keyword and, for hybrid, vector) without its filter,
-  fused and reranked the same way, and the key is counted over that list; at most 10 keys can be filtered. One gap: a
+  fused and reranked the same way, and the key is counted over that list; at most 10 keys can be filtered. All of them
+  go in one `_msearch` request, so an OpenSearch account with limited rights needs `indices:data/read/msearch`. One gap: a
   pinned product from outside that list is checked against every filter, so it adds to a filtered key's counts only
   if it passes that key's filter too.
 - If one of those recounts fails, the search still answers: that key is counted over the results instead (its

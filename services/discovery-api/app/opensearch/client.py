@@ -207,3 +207,26 @@ class OpenSearchClient:
         if response.status_code != 200:
             raise OpenSearchError(f"search failed (HTTP {response.status_code})")
         return dict(response.json())
+
+    def search_many(self, index: str, bodies: Sequence[Mapping[str, Any]]) -> list[dict[str, Any] | OpenSearchError]:
+        """Several searches in one request, run side by side by the cluster. One result per body, in order; a search
+        that failed is returned as its error, so the others still count. Raises if the whole request fails."""
+        content = "".join(f"{{}}\n{json.dumps(body, separators=(',', ':'))}\n" for body in bodies)
+        response = self._request(
+            "POST", f"/{index}/_msearch", content=content, headers={"Content-Type": "application/x-ndjson"}
+        )
+        if response.status_code != 200:
+            raise OpenSearchError(f"multi search failed (HTTP {response.status_code})")
+        found = response.json().get("responses", [])
+        if len(found) != len(bodies):
+            raise OpenSearchError("multi search response did not match the request")
+
+        def result(one: Mapping[str, Any]) -> dict[str, Any] | OpenSearchError:
+            status = int(one.get("status", 200))
+            if status >= 500 or status == 429:
+                return OpenSearchUnavailable(f"opensearch unavailable (HTTP {status})")
+            if status != 200 or "error" in one:
+                return OpenSearchError(f"search failed (HTTP {status})")
+            return dict(one)
+
+        return [result(one) for one in found]
