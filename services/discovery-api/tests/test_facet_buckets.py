@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from tests.test_catalog_api import _sign_up, cluster, is_search, model  # noqa: F401 - fixtures
+from tests.test_catalog_api import _sign_up, cluster, model, searches  # noqa: F401 - fixtures
 from tests.test_facets import _hit, _load, _p, _search
 
 from app.engine.errors import BucketLimitExceeded
@@ -135,8 +135,7 @@ def test_the_request_sends_a_range_or_histogram_beside_the_stats(cluster, api, m
     real = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if is_search(request):
-            bodies.append(json.loads(request.content))
+        bodies.extend(searches(request))
         return real(request)
 
     monkeypatch.setattr(catalog, "engine", OpenSearchEngine(OpenSearchClient(
@@ -209,8 +208,7 @@ def test_buckets_ride_in_the_filtered_request_so_they_count_the_filtered_set(clu
     real = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if is_search(request):
-            bodies.append(json.loads(request.content))
+        bodies.extend(searches(request))
         return real(request)
 
     monkeypatch.setattr(catalog, "engine", OpenSearchEngine(OpenSearchClient(
@@ -350,8 +348,7 @@ def test_the_interval_bounds_follow_the_same_rule(cluster, api, monkeypatch) -> 
     real = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        if is_search(request):
-            bodies.append(json.loads(request.content))
+        bodies.extend(searches(request))
         return real(request)
 
     monkeypatch.setattr(catalog, "engine", OpenSearchEngine(OpenSearchClient(
@@ -396,7 +393,7 @@ def test_rules_mode_falls_back_to_the_results_when_the_recount_fails(cluster, ap
     seen = {"searches": 0}
 
     def flaky(request: httpx.Request) -> httpx.Response:
-        if is_search(request):
+        if searches(request):
             seen["searches"] += 1
             if seen["searches"] > 2:  # the vote and the main search worked; the recount does not
                 return httpx.Response(500, json={"error": "boom"})

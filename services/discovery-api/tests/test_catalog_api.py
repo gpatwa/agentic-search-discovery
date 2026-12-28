@@ -59,6 +59,13 @@ def is_search(request: httpx.Request) -> bool:
     return request.url.path.endswith("/_search") and not is_spelling(json.loads(request.content))
 
 
+def searches(request: httpx.Request) -> list[dict]:
+    """The search bodies in a request, one or several (``_msearch``), without spelling checks."""
+    if request.url.path.endswith("/_msearch"):
+        return [json.loads(line) for line in request.content.decode().splitlines()[1::2]]
+    return [json.loads(request.content)] if is_search(request) else []
+
+
 def _spelling(docs: dict[str, dict], body: dict) -> dict:
     """Products per word or candidate, and the catalogue's words one edit from a checked one."""
     def held(doc: dict, fields: list[str]) -> set[str]:
@@ -137,7 +144,7 @@ class FakeCluster:
         if self.fail:
             return httpx.Response(503)
         parts = request.url.path.strip("/").split("/")
-        body = json.loads(request.content) if request.content and parts != ["_bulk"] else {}
+        body = json.loads(request.content) if request.content and parts[-1] not in ("_bulk", "_msearch") else {}
         if request.method == "HEAD":
             return httpx.Response(200 if self.resolve(parts[0]) in self.indexes else 404)
         if request.method == "PUT" and parts[-1] == "_mapping":
@@ -253,6 +260,9 @@ class FakeCluster:
             return httpx.Response(200, json={"count": len(self.docs(parts[0]))})
         if parts[-1] == "_search":
             return self._search(self.docs(parts[0]), body)
+        if parts[-1] == "_msearch":
+            found = [self._search(self.docs(parts[0]), each) for each in searches(request)]
+            return httpx.Response(200, json={"responses": [{"status": r.status_code, **r.json()} for r in found]})
         return httpx.Response(404)
 
     def _update(self, meta: dict, params: dict) -> dict:

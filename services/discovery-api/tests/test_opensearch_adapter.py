@@ -131,6 +131,28 @@ def test_rejected_requests_raise_a_non_unavailable_error() -> None:
     assert not isinstance(caught.value, OpenSearchUnavailable)
 
 
+def test_several_searches_go_in_one_request_and_each_fails_on_its_own() -> None:
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"responses": [
+            {"status": 200, "hits": {"hits": []}}, {"status": 400, "error": {"reason": "secret"}},
+            {"status": 429, "error": {}},
+        ]})
+
+    client = OpenSearchClient("https://search.test", transport=httpx.MockTransport(answer))
+    good, rejected, busy = client.search_many("i", [{"size": 1}, {"size": 2}, {"size": 3}])
+    assert isinstance(good, dict) and good["hits"] == {"hits": []}
+    assert type(rejected) is OpenSearchError and "secret" not in str(rejected)
+    assert isinstance(busy, OpenSearchUnavailable)
+    (request,) = sent
+    assert request.url.path == "/i/_msearch"
+    assert request.content.decode() == '{}\n{"size":1}\n{}\n{"size":2}\n{}\n{"size":3}\n'
+    with pytest.raises(OpenSearchError):
+        client.search_many("i", [{"size": 1}])  # three answers to one search
+
+
 # ---- index and ingest ----
 
 
