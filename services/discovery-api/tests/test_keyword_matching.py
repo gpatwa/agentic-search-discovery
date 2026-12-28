@@ -91,10 +91,10 @@ def test_the_analyzer_folds_plurals_and_keeps_the_word_as_typed() -> None:
         "cjk_width", "lowercase", "cjk_bigram", "keyword_repeat", "plural_stem", "remove_duplicates",
     ]
     assert analysis["filter"]["plural_stem"] == {"type": "stemmer", "language": "minimal_english"}
-    assert mapping["mappings"]["_meta"] == {"mapping_version": "v2", "text_version": 2}
+    assert mapping["mappings"]["_meta"] == {"mapping_version": "v2", "text_version": 3}
 
 
-@pytest.mark.parametrize("version", [None, 1])
+@pytest.mark.parametrize("version", [None, 1, 2])
 def test_an_older_text_analysis_asks_for_a_reindex(cluster, api, version) -> None:  # noqa: F811
     key = _shop(api, ("grey sofa", "Sofas", None))
     assert api.get("/v1/account", headers=key).json()["reindex_needed"] is False
@@ -125,7 +125,7 @@ def test_rebuilds_and_sync_staging_get_the_new_analyzer() -> None:
     assert len(created) == 3
     for body in created:
         assert "keyword_repeat" in body["settings"]["analysis"]["analyzer"]["product_text"]["filter"]
-        assert body["mappings"]["_meta"]["text_version"] == 2
+        assert body["mappings"]["_meta"]["text_version"] == 3
 
 
 # The matching rule ------------------------------------------------------------------------------------------------

@@ -19,6 +19,7 @@ from app.analytics import QueryLog
 from app.embedding.azure_openai import EmbeddingError
 from app.engine.opensearch import OpenSearchEngine
 from app.opensearch.client import OpenSearchClient
+from app.opensearch.products import fold
 from app.routes import catalog
 from app.routes.rebuild_runner import RebuildRunner
 from app.security import public_keys, rate_limit
@@ -331,6 +332,8 @@ class FakeCluster:
         if kind == "exists":
             return args["field"].removeprefix("attributes.") in doc.get("attributes", {})
         (path, spec), = args.items()
+        if path.endswith(".lower"):  # the lowercase copy; the normalizer applies to the searched value too
+            path, spec = path.removesuffix(".lower"), {"value": spec, "case_insensitive": True}
         value = doc.get("attributes", {}).get(path.removeprefix("attributes.")) if path.startswith("attributes.") else doc.get(path)
         values = value if isinstance(value, list) else [value]
         if kind == "term":
@@ -441,8 +444,11 @@ class FakeCluster:
             return {"doc_count": len(narrowed), **{
                 name: cls._aggregate(sub, narrowed) for name, sub in spec.get("aggs", {}).items()
             }}
-        (kind, args), = spec.items()
+        subs = spec.get("aggs", {})
+        (kind, args), = ((k, v) for k, v in spec.items() if k != "aggs")
         path = args["field"]
+        lower, path = path.endswith(".lower"), path.removesuffix(".lower")
+        path = "brand.raw" if path == "brand" else path
         values: list[list] = []
         for doc in matched:
             if path == "brand.raw":
@@ -450,7 +456,10 @@ class FakeCluster:
             else:
                 raw = doc.get("attributes", {}).get(path.removeprefix("attributes."))
             if raw is not None:
-                values.append(raw if isinstance(raw, list) else [raw])
+                raw = raw if isinstance(raw, list) else [raw]
+                values.append([fold(v) for v in raw] if lower else raw)
+            elif subs:
+                values.append([])
         if kind == "cardinality":
             return {"value": len({v for vs in values for v in vs})}
         if kind == "stats":
@@ -471,9 +480,11 @@ class FakeCluster:
             bucket = {"key": key, "doc_count": count}
             if path != "brand.raw" and any(isinstance(v, bool) for vs in values for v in vs):
                 bucket["key_as_string"] = "true" if key else "false"
+            if subs:  # over the products that hold the value
+                held = [doc for doc, vs in zip(matched, values) if key in vs]
+                bucket |= {name: cls._aggregate(sub, held) for name, sub in subs.items()}
             buckets.append(bucket)
         return {"buckets": buckets}
-
 
     @staticmethod
     def _buckets(kind: str, args: dict, values: list[list]) -> dict:

@@ -230,7 +230,7 @@ rebuilt once, with `POST /v1/catalog/reindex` (no model needed) or a full catalo
 
 - Numbers and booleans are not searched. Send codes such as barcodes as text to have them searched.
 - A key that another API process first saw in a load is searched by this one within 60 seconds.
-- An index holds at most 2000 mapped fields. A text attribute key counts as two, a number or boolean as one.
+- An index holds at most 3000 mapped fields. A text attribute key counts as three, a number or boolean as one.
 
 ## Keyword matching
 
@@ -387,8 +387,11 @@ default 10) caps the values returned per text facet.
   pin, before paging. So a hybrid facet can count fewer products than the catalogue holds, and a hidden product is not
   counted. When a zero-result rewrite answers, the facets are the rewrite's. The merchandising preview counts each
   side on its own results.
-- Values are grouped as stored, so case matters: "Sofas" and "sofas" are two values (filters, by contrast, ignore
-  case). A list-valued attribute counts each distinct value once per product. Products without a brand are not counted
+- Case is ignored: "Sofas" and "sofas" are one value, as they are for a filter, so a value's count is what choosing it
+  finds. It is labelled with its commonest spelling, so the label can differ between searches; compare values ignoring
+  case. Only case is folded: "grey" and "gray" are two values. A catalogue loaded before this existed groups values as
+  stored in plain keyword search, and its filters ignore case for A to Z only, until it is rebuilt once
+  (`reindex_needed: true`; `POST /v1/catalog/reindex` or a full catalogue sync). A list-valued attribute counts each distinct value once per product. Products without a brand are not counted
   under `brand`.
 - **Facets are disjunctive.** A facet key that also has a filter is counted with every filter except its own; the
   other filters, `locale`, the query, synonyms, the `match` rule the results used, and merchandising

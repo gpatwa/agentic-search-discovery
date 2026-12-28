@@ -7,6 +7,9 @@ export const FACETS = [
 ] as const;
 export const PRICE_EDGES = [0, 50, 100, 250, 500, 1000];
 
+// The API counts a value whatever its case and labels it with the commonest spelling, which can change between answers.
+const sameValue = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
 export type Selection = { values: Partial<Record<string, string[]>>; price: { from: number; to: number | null } | null };
 
 export const NOTHING_SELECTED: Selection = { values: {}, price: null };
@@ -30,7 +33,7 @@ export function FacetPanel({ facets, selection, onChange }: { facets: Record<str
   const listId = useId();
   function toggle(key: string, value: string) {
     const chosen = selection.values[key] ?? [];
-    onChange({ ...selection, values: { ...selection.values, [key]: chosen.includes(value) ? chosen.filter((item) => item !== value) : [...chosen, value] } });
+    onChange({ ...selection, values: { ...selection.values, [key]: chosen.some((item) => sameValue(item, value)) ? chosen.filter((item) => !sameValue(item, value)) : [...chosen, value] } });
   }
   const samePrice = (bucket: FacetBucket) => selection.price?.from === bucket.from && selection.price.to === bucket.to;
   const buckets = (facets.price?.buckets ?? []).filter((bucket) => bucket.count > 0 || samePrice(bucket));
@@ -45,10 +48,10 @@ export function FacetPanel({ facets, selection, onChange }: { facets: Record<str
     {hasSelection(selection) && <button type="button" className="store-clear" onClick={() => onChange(NOTHING_SELECTED)}>Clear filters</button>}
     {FACETS.map(([key, label]) => {
       const counted = (facets[key]?.values ?? []).map((item) => ({ value: String(item.value), count: item.count }));
-      const missing = (selection.values[key] ?? []).filter((value) => !counted.some((item) => item.value === value)).map((value) => ({ value, count: 0 }));
+      const missing = (selection.values[key] ?? []).filter((value) => !counted.some((item) => sameValue(item.value, value))).map((value) => ({ value, count: 0 }));
       const items = [...counted, ...missing];
       if (!items.length) return null;
-      return <fieldset key={key}><legend>{label}</legend>{items.map((item) => <label key={item.value}><input type="checkbox" checked={(selection.values[key] ?? []).includes(item.value)} onChange={() => toggle(key, item.value)} /><span>{item.value}</span>{' '}<span className="store-count">{item.count}</span></label>)}</fieldset>;
+      return <fieldset key={key}><legend>{label}</legend>{items.map((item) => <label key={item.value}><input type="checkbox" checked={(selection.values[key] ?? []).some((value) => sameValue(value, item.value))} onChange={() => toggle(key, item.value)} /><span>{item.value}</span>{' '}<span className="store-count">{item.count}</span></label>)}</fieldset>;
     })}
     {buckets.length > 0 && <fieldset><legend>Price</legend>{buckets.map((bucket) => <label key={bucket.from}><input type="checkbox" checked={samePrice(bucket)} onChange={() => onChange({ ...selection, price: samePrice(bucket) ? null : { from: bucket.from, to: bucket.to } })} /><span>{priceLabel(bucket)}</span>{' '}<span className="store-count">{bucket.count}</span></label>)}</fieldset>}
     </div>

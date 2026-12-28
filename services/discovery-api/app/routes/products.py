@@ -329,10 +329,12 @@ class ProductSearchService:
         variants: tuple[str, ...] = (),
         rerank: Rerank | None = None,
         attribute_types: Mapping[str, str] | None = None,
+        fold_facets: bool = False,
         searchable: tuple[str, ...] = (),
     ) -> None:
         self._searchable = searchable  # text attribute keys the keyword side also matches
         self._attribute_types = attribute_types or {}
+        self._fold_facets = fold_facets  # the index holds the lowercase copies that facets are counted on
         self._variants = variants
         self._rerank = rerank
         self._engine = engine
@@ -355,7 +357,7 @@ class ProductSearchService:
         if not request.query.strip():
             return _error(request, "invalid_query", "Enter something to search for.")
         vector = self._query_vector(request.query)
-        kinds = facet_kinds(request.facets, self._attribute_types)
+        kinds = facet_kinds(request.facets, self._attribute_types, folded=self._fold_facets)
         bucket_specs = {key: spec.spec() for key, spec in request.facet_buckets.items()}
         try:
             found: ProductPage

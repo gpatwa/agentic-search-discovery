@@ -1629,6 +1629,7 @@ def _search_once(
         vector_profile=spec.profile if usable and spec else DEFAULT_VECTOR_PROFILE,
         variants=variants,
         attribute_types=mapping.types,
+        fold_facets=mapping.current_text,
         searchable=searchable,
         rerank=(lambda hits: apply_rules(hits, rules, fetch)) if rules else None,
     ).search(request)
