@@ -1,8 +1,9 @@
 """Apply an account's synonyms and rules to one search. Deterministic: same query, rules and results, same order.
 
-Order of operations on the ranked list (the top 100, after keyword and vector fusion):
+Order of operations on the ranked list (the top 100, or what keyword and vector fusion of two top 100s gives; the other
+keyword matches follow it unchanged):
 
-1. Hide: products a matching rule hides are removed.
+1. Hide: products a matching rule hides are removed (and from the matches that follow the top 100).
 2. Boost and bury: each product's score is multiplied by the factor of every matching boost, and the list is re-sorted
    (ties keep their original order).
 3. Pin: products are placed at fixed positions. Rules run in priority order, so the higher-priority rule wins a
@@ -111,11 +112,26 @@ def _factor(hit: ProductHit, boosts: Sequence[Boost]) -> float:
     return factor
 
 
+def hidden_products(rules: Iterable[Rule]) -> set[str]:
+    return {product_id for rule in rules for product_id in rule.hide}
+
+
+def pinned_positions(rules: Sequence[Rule]) -> dict[int, str]:
+    """The product pinned to each position; ``rules`` are in priority order, and a hidden product is not pinned."""
+    hidden = hidden_products(rules)
+    taken: dict[int, str] = {}
+    for rule in rules:
+        for pin in rule.pins:
+            if pin.position not in taken and pin.product_id not in taken.values() and pin.product_id not in hidden:
+                taken[pin.position] = pin.product_id
+    return taken
+
+
 def apply_rules(hits: list[ProductHit], rules: Sequence[Rule], fetch: FetchProducts) -> list[ProductHit]:
     """The ranked list after hiding, boosting and pinning (see the module docstring)."""
     if not rules:
         return hits
-    hidden = {product_id for rule in rules for product_id in rule.hide}
+    hidden = hidden_products(rules)
     ranked = [hit for hit in hits if hit.product_id not in hidden]
 
     boosts = [boost for rule in rules for boost in rule.boosts]
@@ -124,11 +140,7 @@ def apply_rules(hits: list[ProductHit], rules: Sequence[Rule], fetch: FetchProdu
         scored.sort(key=lambda item: (-item[0], item[1]))
         ranked = [replace(hit, score=round(score, 8)) for score, _, hit in scored]
 
-    taken: dict[int, str] = {}
-    for rule in rules:
-        for pin in rule.pins:
-            if pin.position not in taken and pin.product_id not in taken.values() and pin.product_id not in hidden:
-                taken[pin.position] = pin.product_id
+    taken = pinned_positions(rules)
     if not taken:
         return ranked
     by_id = {hit.product_id: hit for hit in ranked}

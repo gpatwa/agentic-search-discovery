@@ -328,6 +328,8 @@ class ProductSearchService:
         vector_profile: VectorProfile = DEFAULT_VECTOR_PROFILE,
         variants: tuple[str, ...] = (),
         rerank: Rerank | None = None,
+        hidden: tuple[str, ...] = (),
+        pinned: tuple[str, ...] = (),
         attribute_types: Mapping[str, str] | None = None,
         fold_facets: bool = False,
         searchable: tuple[str, ...] = (),
@@ -337,6 +339,8 @@ class ProductSearchService:
         self._fold_facets = fold_facets  # the index holds the lowercase copies that facets are counted on
         self._variants = variants
         self._rerank = rerank
+        self._hidden = hidden  # the products ``rerank`` takes out
+        self._pinned = pinned  # and the ones it puts in
         self._engine = engine
         self._vector_profile = vector_profile
         self._index = index
@@ -375,6 +379,8 @@ class ProductSearchService:
                     facet_size=request.facet_size,
                     buckets=bucket_specs,
                     searchable=self._searchable,
+                    hidden=self._hidden,
+                    pinned=self._pinned,
                 )
             else:
                 found = self._engine.hybrid_search(
@@ -393,6 +399,8 @@ class ProductSearchService:
                     facet_size=request.facet_size,
                     buckets=bucket_specs,
                     searchable=self._searchable,
+                    hidden=self._hidden,
+                    pinned=self._pinned,
                 )
         except BucketLimitExceeded as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None  # the request is wrong, not the engine

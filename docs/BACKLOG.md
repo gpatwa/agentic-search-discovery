@@ -24,7 +24,6 @@ remove it when the pull request that delivers it merges.
   passwordless cloud sign-in to the database (for example Entra tokens).
 - **Account deletion, follow-ups:** deletion exists (see CATALOG_API.md). Left: a grace period or undo; removing an
   account's queries from OpenSearch query-insights data and from backups.
-- **Facets, follow-ups:** facet counts exist (see CATALOG_API.md). Left: facets over all matches for hybrid search, not just the top 100.
 - **Searchable attributes, follow-ups:** keyword search over chosen text attributes exists (see CATALOG_API.md).
   Left: a weight per attribute; attributes in the embedded text; a relevance benchmark, such as WANDS `product_class`.
 - **Changing an attribute's type:** a full catalogue sync does it, since its index starts empty (see CATALOG_API.md).
@@ -59,7 +58,9 @@ remove it when the pull request that delivers it merges.
   - Order: after disjunctive facets. Move it first if the target customers browse for inspiration (home decor,
     fashion) more than they search a catalogue.
 - **Filter extraction from natural-language queries:** price limits ("red sofa under $500") are read by fixed rules
-  (see CATALOG_API.md, Price limits). Left: other attributes, such as colour or size, and vague prices ("cheap"). If
+  (see CATALOG_API.md, Price limits). Colours and materials were
+  tried and not built: ranking matching products higher did not help on WANDS (see
+  [research/retrieval-benchmarks.md](research/retrieval-benchmarks.md)). Left: sizes, and vague prices ("cheap"). If
   search logs show the need, a model could propose price ranges offline, for a person to approve.
 - **Click and conversion events, follow-ups:** the scoped public key and CORS are built (see CATALOG_API.md, Public
   keys and browsers) and wait for the owner's security review. Remaining: impressions (what was shown, not only what

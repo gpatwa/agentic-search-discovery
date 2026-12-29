@@ -353,7 +353,8 @@ class FakeCluster:
     @classmethod
     def _filtered(cls, docs: dict[str, dict], node: dict | None) -> dict[str, dict]:
         clauses = cls._filter_clauses(node)
-        return {pid: d for pid, d in docs.items() if all(cls._matches(d, c) for c in clauses)}
+        barred = {pid for clause in (node or {}).get("bool", {}).get("must_not", []) for pid in clause["ids"]["values"]}
+        return {pid: d for pid, d in docs.items() if pid not in barred and all(cls._matches(d, c) for c in clauses)}
 
     @classmethod
     def _score(cls, doc: dict, node: dict) -> float | None:
@@ -416,13 +417,17 @@ class FakeCluster:
         must = query.get("bool", {}).get("must", [])
         inner = query
         if must and "multi_match" not in must[0]:  # the locale and filter wrapper around the keyword query
-            docs = cls._filtered(docs, {"bool": {"filter": query["bool"]["filter"]}})
+            docs = cls._filtered(docs, {"bool": {k: v for k, v in query["bool"].items() if k in ("filter", "must_not")}})
             inner = must[0]
+        also: set[str] = set()  # products let in by ID beside the keyword query, with no score of their own
+        if "should" in inner.get("bool", {}) and "must" not in inner["bool"]:
+            inner, *ids = inner["bool"]["should"]
+            also = {pid for each in ids for pid in each["constant_score"]["filter"]["ids"]["values"]}
         if "ids" in inner:  # pinned products fetched by ID
             hits = [{"_id": pid, "_score": 1.0, "_source": docs[pid]} for pid in inner["ids"]["values"] if pid in docs]
             return httpx.Response(200, json={"hits": {"total": {"value": len(hits)}, "hits": hits}})
         scored = sorted(
-            ((cls._score(d, inner), pid) for pid, d in docs.items()), key=lambda item: (-(item[0] or 0), item[1])
+            ((0.0 if (own := cls._score(d, inner)) is None and pid in also else own, pid) for pid, d in docs.items()), key=lambda item: (-(item[0] or 0), item[1])
         )
         matched = [{"_id": pid, "_score": float(s), "_source": docs[pid]} for s, pid in scored if s is not None]
         # ``post_filter`` bounds the hits and the total but not the aggregations, as in OpenSearch.

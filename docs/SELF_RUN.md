@@ -169,7 +169,7 @@ never written to disk. If the stack was started before the storefront existed, r
 
 The page shows type-ahead, search results, filters with counts (category, brand, colour, material, room, price) and
 pages, and sends a click event when a result is opened. It cannot list the whole catalogue (search needs a query), so
-it starts with suggested searches. With hybrid search, a search counts and pages at most 100 results.
+it starts with suggested searches. A search counts every match and pages through the first 1,000.
 
 Running `seed` again replaces the products by `product_id` and writes a new public key. The older public keys keep
 working until you revoke them in the console (`/admin`, Keys). In open mode without `SEED_API_KEY`, each run makes a new

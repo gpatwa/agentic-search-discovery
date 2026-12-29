@@ -85,7 +85,14 @@ from app.engine.types import (
 )
 from app.ingest import ProductRecord
 from app.ingest.models import MAX_ATTRIBUTES, AttributeValue, check_attribute_key, clean_attributes
-from app.merchandising import MerchandisingStore, apply_rules, expand, matching_rules
+from app.merchandising import (
+    MerchandisingStore,
+    apply_rules,
+    expand,
+    hidden_products,
+    matching_rules,
+    pinned_positions,
+)
 from app.query.price import price_limit
 from app.query.spelling import words
 from app.routes.products import ProductSearchRequest, ProductSearchResponse, ProductSearchService, RangeFilter
@@ -1632,6 +1639,8 @@ def _search_once(
         fold_facets=mapping.current_text,
         searchable=searchable,
         rerank=(lambda hits: apply_rules(hits, rules, fetch)) if rules else None,
+        hidden=tuple(sorted(hidden_products(rules))),
+        pinned=tuple(pinned_positions(rules).values()),
     ).search(request)
     if response.error is not None:
         return response

@@ -194,11 +194,13 @@ class OpenSearchEngine:
         facet_size: int = 10,
         buckets: Mapping[str, BucketSpec] | None = None,
         searchable: Sequence[str] = (),
+        hidden: Sequence[str] = (),
+        pinned: Sequence[str] = (),
     ) -> ProductPage:
         return products.search_page(
             self.client, query, page=page, page_size=page_size, locale=locale, index=index, variants=variants,
             rerank=rerank, filters=filters, facets=facets, facet_size=facet_size,
-            buckets=buckets, searchable=searchable,
+            buckets=buckets, searchable=searchable, hidden=hidden, pinned=pinned,
         )
 
     def hybrid_search(
@@ -219,11 +221,13 @@ class OpenSearchEngine:
         facet_size: int = 10,
         buckets: Mapping[str, BucketSpec] | None = None,
         searchable: Sequence[str] = (),
+        hidden: Sequence[str] = (),
+        pinned: Sequence[str] = (),
     ) -> ProductPage:
         return products.hybrid_search_page(
             self.client, query, vector, vector_weight=vector_weight, profile=profile, page=page, page_size=page_size,
             locale=locale, index=index, variants=variants, rerank=rerank, filters=filters, facets=facets,
-            facet_size=facet_size, buckets=buckets, searchable=searchable,
+            facet_size=facet_size, buckets=buckets, searchable=searchable, hidden=hidden, pinned=pinned,
         )
 
     def correct(

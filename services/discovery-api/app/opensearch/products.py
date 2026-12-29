@@ -31,7 +31,6 @@ import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from itertools import islice, repeat
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator, Literal, Mapping, Sequence
 
@@ -636,8 +635,6 @@ RRF_K = 60
 # the same cut-off experience search uses (app/routes/search.py).
 MIN_VECTOR_SCORE = 0.625
 _DISPLAY_FIELDS = ["title", "brand", "color", "bullets", "description", "locale", "attributes"]
-# What a list that is only counted needs: facets and rules never read the long texts.
-_COUNT_FIELDS = ["title", "brand", "color", "locale", "attributes"]
 
 
 def _snippet(source: dict[str, object]) -> str:
@@ -1313,17 +1310,18 @@ def search_page(
     facet_size: int = 10,
     buckets: Mapping[str, BucketSpec] | None = None,
     searchable: Sequence[str] = (),
+    hidden: Sequence[str] = (),
+    pinned: Sequence[str] = (),
 ) -> ProductPage:
     """One page of ranked products with display fields. Raises ``OpenSearchError`` if the cluster fails.
 
-    Without ``rerank`` OpenSearch pages the results and ``total`` counts every match. With it, the top
-    ``HYBRID_DEPTH`` are reranked and paged here, as hybrid search does, and ``total`` counts that list.
+    ``total`` counts every match. With ``rerank`` the top ``HYBRID_DEPTH`` are reranked here and the other matches
+    follow them in keyword order (``_with_the_rest``); ``hidden`` and ``pinned`` name the products it takes out and
+    puts in, which must stay out of, or count among, the others too.
 
     ``facets`` maps each requested key to its kind (see ``facet_kinds``). They count the set ``total`` counts:
-    OpenSearch aggregations over every match, or this list when it is ranked here. A filtered key's own facet is
-    disjunctive (see ``disjunctive_keys``): counted with every filter but its own. In aggregations that is a
-    ``post_filter``; ranked here, the list is retrieved and reranked again without that filter. ``buckets`` adds bucket
-    counts to numeric facets (see ``SearchEngine.search``); they count exactly what the key's facet counts.
+    OpenSearch aggregations over every match. A filtered key's own facet is disjunctive (see ``disjunctive_keys``):
+    counted with every filter but its own, by moving it to a ``post_filter``. ``buckets`` adds bucket counts to numeric facets (see ``SearchEngine.search``); they count exactly what the key's facet counts.
     """
     text = query.strip()
     offset = (page - 1) * page_size
@@ -1358,77 +1356,105 @@ def search_page(
             understood=understood, facets=with_buckets_from_aggregations(found, specs, aggregations) if specs else found,
         )
 
-    def rank(hits: Sequence[dict[str, Any]]) -> list[ProductHit]:
-        return rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in hits])
-
-    def count_bodies(only: Mapping[str, object]) -> list[dict[str, object]]:
-        return [_lexical_body(
-            _texts(text, variants), match, offset=0, size=HYBRID_DEPTH, locale=locale, filters=only,
-            searchable=searchable, boosts=boosts, source=_COUNT_FIELDS,
-        )]
-
-    _, hits, match, _ = _lexical(
+    matches, top, match, _ = _lexical(
         client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters,
         match=match, searchable=searchable, boosts=boosts,
     )
-    ranked = rank(hits)
-    return ProductPage(
-        total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match, understood=understood,
-        facets=_ranked_facets(client, index, ranked, count_bodies, rank, filters, facets, facet_size, buckets),
+    ranked = rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in top])
+    total, page_hits, counted = _with_the_rest(
+        client, index, ranked, _keyword_query(_texts(text, variants), _search_fields(searchable), match, boosts),
+        more=matches > len(top), offset=offset, page_size=page_size, locale=locale, filters=filters, kinds=facets,
+        size=facet_size, buckets=buckets, hidden=hidden, also=pinned,
     )
+    return ProductPage(total=total, hits=page_hits, match=match, understood=understood, facets=counted)
 
 
-def _ranked_facets(
+def _with_the_rest(
     client: OpenSearchClient,
     index: str,
     ranked: Sequence[ProductHit],
-    count_bodies: Callable[[Mapping[str, object]], list[dict[str, object]]],
-    rank: Callable[..., list[ProductHit]],
+    keyword: dict[str, object],
+    *,
+    more: bool,
+    offset: int,
+    page_size: int,
+    locale: str | None,
     filters: Mapping[str, object] | None,
     kinds: Mapping[str, str | None] | None,
     size: int,
-    buckets: Mapping[str, BucketSpec] | None = None,
-) -> dict[str, Facet]:
-    """Facets for a list ranked here: each disjunctive key over the list found without that key's filter (same word
-    rule), every other key over ``ranked``. In the order the keys were asked for.
+    buckets: Mapping[str, BucketSpec] | None,
+    hidden: Sequence[str],
+    also: Collection[str] = (),
+    score: Callable[[int, float], float] = lambda _place, score: score,
+) -> tuple[int, tuple[ProductHit, ...], dict[str, Facet]]:
+    """The total, page and facets of a search whose first products, ``ranked``, were ordered here. The other products
+    the ``keyword`` query matches follow them in keyword order, so nothing a shopper can reach is left uncounted.
 
-    ``count_bodies`` gives the searches that make up such a list for a set of filters, and ``rank`` turns their hits
-    into it. The searches of every key go in one request.
+    One request answers all three. It matches every keyword match and the products only ``ranked`` or ``also`` has
+    (found by their vectors, or pinned), without the ``hidden`` ones; its hits leave out ``ranked``. Facet filters are
+    applied after the aggregations, as in a plain keyword search. ``more`` says there are keyword matches past the
+    ones that were ranked; without them, or facets, no request is needed. ``score`` gives a following product's score
+    from its place after ``ranked`` (from 1) and its keyword score.
 
-    The results already succeeded, so a recount the engine fails leaves that key counted over ``ranked`` (its ordinary,
-    non-disjunctive count) rather than failing the search; only the error's type is logged.
-
-    ``buckets`` are counted over the same list as their key's facet: the recount for a filtered key (so a price filter
-    does not shrink the price histogram), else ``ranked`` (also when the recount failed).
+    The ranked products are known by then, so when the engine fails this request and the page does not need it, the
+    search still answers, counting ``ranked`` alone; only the error's type is logged.
     """
-    if not kinds:
-        return {}
-    facets = facets_from_hits(ranked, kinds, size)
-    recounted: dict[str, list[ProductHit]] = {}
-    bodies = {key: count_bodies(_without(filters, key)) for key in disjunctive_keys(kinds, filters)}
-    answers: Iterator[dict[str, Any] | EngineError]
+    page = tuple(ranked[offset : offset + page_size])
+    if not kinds and not more:
+        return len(ranked), page, {}
+    kinds = kinds or {}
+    disjunctive = disjunctive_keys(kinds, filters)
+    filters = filters or {}
+    shown = [hit.product_id for hit in ranked]
+    extra = sorted({*shown, *also})
+    either: list[dict[str, object]] = [keyword]
+    if extra:
+        either.append({"constant_score": {"filter": {"ids": {"values": extra}}, "boost": 0}})
+    clauses = _filter_clauses(locale, {k: v for k, v in filters.items() if k not in disjunctive})
+    query = {"bool": {
+        "must": [{"bool": {"should": either, "minimum_should_match": 1}}],
+        "filter": clauses,
+        "must_not": [{"ids": {"values": list(hidden)}}] if hidden else [],
+    }}
+    missing = page_size - len(page) if more else 0
+    first = max(0, offset - len(ranked))
+
+    def run(aggs: Mapping[str, object], count: int) -> dict[str, Any]:
+        return client.search(index, {
+            "from": first if count else 0, "size": count, "track_total_hits": True, "_source": _DISPLAY_FIELDS,
+            "query": query,
+            "post_filter": {"bool": {
+                "filter": [_attribute_clause(k, filters[k]) for k in disjunctive],
+                "must_not": [{"ids": {"values": shown}}],
+            }},
+            "sort": ["_score", {"product_id": "asc"}],
+            **({"aggs": dict(aggs)} if aggs else {}),
+        })
+
+    specs = numeric_bucket_specs(kinds, buckets)
     try:
-        answers = iter(client.search_many(index, [body for each in bodies.values() for body in each]) if bodies else [])
+        aggs = facet_aggregations(kinds, size, filters)
+        if specs:
+            bounds = interval_bounds(lambda stats: run(stats, 0).get("aggregations") or {}, specs, kinds, filters)
+            aggs.update(bucket_aggregations(specs, bounds, kinds, filters))
+        response = run(aggs, missing)
+    except BucketLimitExceeded:
+        raise
     except EngineError as exc:
-        answers = repeat(exc)
-    for key, searches in bodies.items():
-        found = list(islice(answers, len(searches)))
-        try:
-            hits = [list(_or_raise(one).get("hits", {}).get("hits", [])) for one in found]
-            recounted[key] = rank(*hits)
-        except EngineError as exc:
-            logger.warning("disjunctive facet recount failed, counting the results instead: %s", type(exc).__name__)
-            continue
-        facets[key] = facets_from_hits(recounted[key], {key: kinds[key]}, size)[key]
-    for key, spec in numeric_bucket_specs(kinds, buckets).items():
-        facets = with_buckets_from_hits(facets, recounted.get(key, ranked), {key: spec})
-    return facets
-
-
-def _or_raise(found: dict[str, Any] | EngineError) -> dict[str, Any]:
-    if isinstance(found, EngineError):
-        raise found
-    return found
+        if missing:
+            raise
+        logger.warning("counting every match failed, counting the ranked results instead: %s", type(exc).__name__)
+        return len(ranked), page, with_buckets_from_hits(facets_from_hits(ranked, kinds, size), ranked, specs)
+    found = response.get("aggregations") or {}
+    rest = tuple(
+        _hit(hit, score(first + place, float(hit.get("_score") or 0.0)))
+        for place, hit in enumerate(response.get("hits", {}).get("hits", []), start=1)
+    )
+    facets = facets_from_aggregations(found, kinds, size)
+    return (
+        len(ranked) + _total(response), page + rest,
+        with_buckets_from_aggregations(facets, specs, found) if specs else facets,
+    )
 
 
 def fetch_products(
@@ -1567,18 +1593,19 @@ def hybrid_search_page(
     facet_size: int = 10,
     buckets: Mapping[str, BucketSpec] | None = None,
     searchable: Sequence[str] = (),
+    hidden: Sequence[str] = (),
+    pinned: Sequence[str] = (),
 ) -> ProductPage:
     """Keyword and vector results fused by weighted reciprocal rank fusion, optionally reranked, then paged.
 
     Synonym ``variants`` widen the keyword side only; the vector side embeds the query as typed.
 
-    Each side contributes its top ``HYBRID_DEPTH``, so ``total`` counts the fused list (at most twice that) and pages
-    past it are empty. A product found only by the vector side still ranks: that is how a query finds products that
+    Each side contributes its top ``HYBRID_DEPTH`` to the fused list. The other keyword matches follow it in keyword
+    order, and ``total`` and the facets count both (``_with_the_rest``). A product found only by the vector side still ranks: that is how a query finds products that
     share its meaning but not its words. The score is the fused score, not a BM25 score.
 
-    Facets are counted here over the fused (and reranked) list, before paging: the set ``total`` counts. A filtered
-    key's own facet is counted over the list fused and reranked again without that filter (both sides), with the
-    same word rule on the keyword side. Buckets follow the same rule (``_ranked_facets``).
+    A filtered key's own facet is counted without that filter on both sides. ``hidden`` and ``pinned`` are as in
+    ``search_page``.
     """
     text = query.strip()
     offset = (page - 1) * page_size
@@ -1589,44 +1616,56 @@ def hybrid_search_page(
         client, text, locale=locale, index=index, variants=variants, searchable=searchable
     )
 
-    def vector_body(only: Mapping[str, object] | None, source: Sequence[str]) -> dict[str, object]:
+    def nearest(only: Mapping[str, object] | None, source: object) -> dict[str, object]:
         return {
-            "size": HYBRID_DEPTH,
-            "_source": list(source),
+            "size": HYBRID_DEPTH, "_source": source,
             "query": vector_query(vector, HYBRID_DEPTH, profile=profile, locale=locale, filters=only),
         }
 
-    def rank(lexical: Sequence[dict[str, Any]], nearest: Sequence[dict[str, Any]]) -> list[ProductHit]:
-        dense = [hit for hit in nearest if float(hit.get("_score") or 0.0) >= MIN_VECTOR_SCORE]
-        scores: dict[str, float] = {}
-        sources: dict[str, dict[str, Any]] = {}
-        for weight, hits in ((1.0, lexical), (vector_weight, dense)):
-            for rank, hit in enumerate(hits, start=1):
-                product_id = str(hit["_id"])
-                scores[product_id] = scores.get(product_id, 0.0) + weight / (RRF_K + rank)
-                sources.setdefault(product_id, hit)
-        fused = sorted(scores, key=lambda product_id: (-scores[product_id], product_id))
-        ranked = [_hit(sources[pid], round(scores[pid], 8)) for pid in fused]
-        return rerank(ranked) if rerank is not None else ranked
+    def close(response: Mapping[str, Any]) -> list[dict[str, Any]]:
+        hits = response.get("hits", {}).get("hits", [])
+        return [hit for hit in hits if float(hit.get("_score") or 0.0) >= MIN_VECTOR_SCORE]
 
-    _, lexical, match, _ = _lexical(
+    matches, lexical, match, _ = _lexical(
         client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters,
         match=rule, searchable=searchable, boosts=boosts,
     )
-    nearest = client.search(index, vector_body(filters, _DISPLAY_FIELDS)).get("hits", {}).get("hits", [])
-    ranked = rank(lexical, nearest)
+    dense = close(client.search(index, nearest(filters, _DISPLAY_FIELDS)))
+    scores: dict[str, float] = {}
+    sources: dict[str, dict[str, Any]] = {}
+    for weight, hits in ((1.0, lexical), (vector_weight, dense)):
+        for rank, hit in enumerate(hits, start=1):
+            product_id = str(hit["_id"])
+            scores[product_id] = scores.get(product_id, 0.0) + weight / (RRF_K + rank)
+            sources.setdefault(product_id, hit)
+    fused = sorted(scores, key=lambda product_id: (-scores[product_id], product_id))
+    ranked = [_hit(sources[pid], round(scores[pid], 8)) for pid in fused]
+    if rerank is not None:
+        ranked = rerank(ranked)
 
-    def count_bodies(only: Mapping[str, object]) -> list[dict[str, object]]:
-        keyword = _lexical_body(
-            _texts(text, variants), match, offset=0, size=HYBRID_DEPTH, locale=locale, filters=only,
-            searchable=searchable, boosts=boosts, source=_COUNT_FIELDS,
-        )
-        return [keyword, vector_body(only, _COUNT_FIELDS)]
+    # A filtered key is counted without its filter, which also changes which products are nearest.
+    also = set(pinned)
+    keys = disjunctive_keys(facets or {}, filters)
+    answers: Sequence[dict[str, Any] | EngineError] = ()
+    if keys:
+        try:
+            answers = client.search_many(index, [nearest(_without(filters, key), False) for key in keys])
+        except EngineError as exc:
+            answers = [exc]
+    for found in answers:
+        if isinstance(found, EngineError):
+            logger.warning("vector search for a filter's counts failed, leaving it out: %s", type(found).__name__)
+        else:
+            also.update(str(hit["_id"]) for hit in close(found))
 
+    total, page_hits, counted = _with_the_rest(
+        client, index, ranked, _keyword_query(_texts(text, variants), _search_fields(searchable), match, boosts),
+        more=matches > len(lexical), offset=offset, page_size=page_size, locale=locale, filters=filters, kinds=facets,
+        size=facet_size, buckets=buckets, hidden=hidden, also=also,
+        score=lambda place, _: round(1 / (RRF_K + HYBRID_DEPTH + place), 8),  # as fusion scores a keyword match
+    )
     return ProductPage(
-        total=len(ranked), hits=tuple(ranked[offset : offset + page_size]), match=match, retrieval="hybrid",
-        understood=understood,
-        facets=_ranked_facets(client, index, ranked, count_bodies, rank, filters, facets, facet_size, buckets),
+        total=total, hits=page_hits, match=match, retrieval="hybrid", understood=understood, facets=counted,
     )
 
 
