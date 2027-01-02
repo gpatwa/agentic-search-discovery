@@ -118,6 +118,7 @@ class DiscoverySettings(BaseModel):
     # Index rebuilds run in the background (docs/CATALOG_API.md): worker threads per process, and how long an account's
     # rebuild lease lasts without renewal (a rebuild renews it every third of this).
     rebuild_workers: int = Field(default=1, ge=1, le=8)
+    search_concurrency: int = Field(default=8, ge=1, le=64)  # catalogue searches worked on at once, per process
     rebuild_lease_seconds: int = Field(default=60, ge=15, le=3600)
     # Query completions are mined in the background on the control plane (app/suggestions/job.py): how often each
     # account is mined (0 turns the schedule off; "Refresh now" still works), how often the scheduler looks for due
@@ -395,6 +396,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
         "MCP_ENABLED": "mcp_enabled",
         "QUERY_LOG_RETENTION_DAYS": "query_log_retention_days",
         "REBUILD_WORKERS": "rebuild_workers",
+        "SEARCH_CONCURRENCY": "search_concurrency",
         "REBUILD_LEASE_SECONDS": "rebuild_lease_seconds",
         "ROLE": "role",
         "SUGGESTION_MINING_SECONDS": "suggestion_mining_seconds",
@@ -448,7 +450,7 @@ def settings_from_env(environ: Mapping[str, str] | None = None) -> DiscoverySett
     }
     int_fields = {
         "port", "max_request_events", "candidate_cap", "embedding_dimensions", "embedding_max_texts",
-        "query_log_retention_days", "rebuild_workers", "rebuild_lease_seconds", "free_max_products",
+        "query_log_retention_days", "rebuild_workers", "search_concurrency", "rebuild_lease_seconds", "free_max_products",
         "free_max_searches_per_month", "database_pool_size", "config_max_stale_seconds",
         "write_queue_size", "suggestion_mining_seconds", "job_accounts_per_tick", "rewrite_seconds",
         "orphan_sweep_seconds", "orphan_min_age_seconds",

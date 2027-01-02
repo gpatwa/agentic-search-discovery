@@ -28,7 +28,8 @@ class StubClient:
         if "knn" in body["query"]:
             hits = [{"_id": pid, "_score": score, "_source": {"title": pid}} for pid, score in self.dense]
             return {"hits": {"hits": hits}}
-        hits = [{"_id": pid, "_score": 1.0, "_source": {"title": pid}} for pid in self.lexical]
+        wanted = body["query"].get("ids", {}).get("values", self.lexical)  # the page's products, read by ID
+        hits = [{"_id": pid, "_score": 1.0, "_source": {"title": pid}} for pid in wanted]
         return {"hits": {"total": {"value": len(hits)}, "hits": hits}}
 
     def get_mapping(self, index: str) -> dict:
@@ -69,7 +70,7 @@ def test_weak_vector_matches_are_dropped_and_pages_slice_the_fused_list() -> Non
 def test_locale_filters_both_sides() -> None:
     client = StubClient(lexical=[], dense=[])
     hybrid_search_page(client, "q", (1.0,), vector_weight=3.0, locale="jp")  # type: ignore[arg-type]
-    keyword, knn = client.bodies
+    keyword, knn, *_ = client.bodies
     assert keyword["query"]["bool"]["filter"] == [{"term": {"locale": "jp"}}]
     assert knn["query"]["knn"]["embedding"]["filter"] == {"term": {"locale": "jp"}}
 

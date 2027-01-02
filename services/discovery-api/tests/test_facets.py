@@ -337,15 +337,19 @@ def _rule(body: dict) -> str:
     return "all" if "minimum_should_match\": \"2<75%" in json.dumps(body["query"]) else "any"
 
 
-def _failing_on(cluster, monkeypatch, failing: int) -> list[dict]:  # type: ignore[no-untyped-def]  # noqa: F811
-    """Search bodies sent from now on; the request holding the ``failing``-th search (1-based) answers 503."""
+def _failing_on(cluster, monkeypatch, failing: int, *, once: bool = False) -> list[dict]:  # type: ignore[no-untyped-def]  # noqa: F811
+    """Search bodies sent from now on; the request holding the ``failing``-th search (1-based) answers 503, and so do
+    the ones after it unless ``once``."""
+    failed = False
     bodies: list[dict] = []
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
+        nonlocal failed
         sent = searches(request)
         bodies.extend(sent)
-        if sent and len(bodies) >= failing:
+        if sent and len(bodies) >= failing and not (once and failed):
+            failed = True
             return httpx.Response(503)
         return original(request)
 
@@ -374,11 +378,12 @@ def test_a_failed_count_falls_back_to_counting_the_ranked_results(
     # Keyword with rules: the type vote, the results, then the count. Hybrid: the vote, keyword results, vector results,
     # the vector search without the filter, then the count.
     failing = 5 if hybrid else 3
-    bodies = _failing_on(cluster, monkeypatch, failing)
+    bodies = _failing_on(cluster, monkeypatch, failing, once=True)
     with caplog.at_level("WARNING", logger="app.opensearch.products"):
         found = _search(api, key, facets=["category", "brand"], filters={"category": "Sofas"})
     assert found.get("error") is None and found["retrieval"] == ("hybrid" if hybrid else "lexical")
-    assert len(bodies) == failing
+    # The failed request held the count and the page's products; the ranked products are then read by ID.
+    assert len(bodies) == failing + 2
     assert found["total_matches"] >= 3 and all(r["attributes"]["category"].lower() == "sofas" for r in found["results"])
     assert _values(found["facets"]["category"]) == [("Sofas", found["total_matches"])]
     (record,) = [r for r in caplog.records if "failed" in r.getMessage()]
@@ -394,7 +399,8 @@ def test_a_failed_vector_search_for_a_filter_leaves_only_its_products_out(  # no
     original = cluster.__call__
 
     def spy(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(503) if request.url.path.endswith("/_msearch") else original(request)
+        nearest = any("knn" in body["query"] for body in searches(request))
+        return httpx.Response(503) if nearest and request.url.path.endswith("/_msearch") else original(request)
 
     monkeypatch.setattr(
         catalog, "engine", OpenSearchEngine(OpenSearchClient("http://fake:9200", transport=httpx.MockTransport(spy)))
@@ -428,7 +434,8 @@ def test_one_request_counts_every_filter(cluster, api, monkeypatch, request, hyb
     _search(api, key, facets=["category", "in_stock", "price"], filters=filters)
     sent = [bodies for bodies in sent if bodies]
     # The type vote and the results; for hybrid the vector results and, together, one vector search per filter.
-    assert [len(bodies) for bodies in sent] == ([1, 1, 1, 3, 1] if hybrid else [1, 1, 1])
+    # Last, together, the count and the texts of the products on the page.
+    assert [len(bodies) for bodies in sent] == ([1, 1, 1, 3, 2] if hybrid else [1, 1, 2])
     assert list(sent[-1][0]["aggs"]) == ["facet_category", "facet_in_stock", "facet_price"]
 
 
@@ -443,13 +450,28 @@ def test_a_pin_from_outside_the_matches_counts_where_choosing_a_value_would_show
     assert [r["product_id"] for r in chairs["results"]] == ["P6"] and chairs["total_matches"] == 1
 
 
-def test_a_ranked_search_that_fits_and_wants_no_facets_sends_no_extra_request(cluster, api, monkeypatch) -> None:  # noqa: F811
+def test_a_ranked_search_that_fits_and_wants_no_facets_counts_nothing(cluster, api, monkeypatch) -> None:  # noqa: F811
     key = _catalogue(api)
     _hide(api, key, "P1")
     bodies = _bodies(cluster, monkeypatch)
     found = _search(api, key, filters={"in_stock": True})
     assert found["applied_rules"] and found["total_matches"] == 2  # P3, P4: P1 is hidden
-    assert len(bodies) == 2  # the type vote and the results
+    assert len(bodies) == 3 and "aggs" not in bodies[2]  # the type vote, the results and the page's texts
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_texts_are_read_only_for_the_products_on_the_page(cluster, api, monkeypatch, request, hybrid) -> None:  # noqa: F811
+    if hybrid:
+        request.getfixturevalue("model")
+    key = _catalogue(api)
+    if not hybrid:
+        _hide(api, key, "P2")
+    bodies = _bodies(cluster, monkeypatch)
+    found = _search(api, key, facets=["category"], page_size=2)
+    assert [r["title"] for r in found["results"]] == [cluster.docs(next(iter(cluster.aliases)))[r["product_id"]]["title"] for r in found["results"]]
+    assert all(r["title"] and r["attributes"] for r in found["results"])
+    with_texts = [body for body in bodies if "description" in (body.get("_source") or [])]
+    assert sum(body["size"] for body in with_texts) == 2
 
 
 # Past the ranked results ------------------------------------------------------------------------------------------
@@ -501,7 +523,7 @@ def test_a_page_past_the_ranked_results_fails_when_it_cannot_be_read(cluster, ap
     _load(api, key, *[_p(f"S{i:02}", "grey sofa") for i in range(12)])
     _hide(api, key, "NONE")
     # No product has a category, so there is no type vote: the results, then the request for the rest.
-    _failing_on(cluster, monkeypatch, 2)
+    _failing_on(cluster, monkeypatch, 2, once=True)
     first = _search(api, key, page_size=2)  # the ranked results answer it
     assert first["error"] is None and len(first["results"]) == 2 and first["total_matches"] == 3
     _failing_on(cluster, monkeypatch, 2)

@@ -263,6 +263,35 @@ docker run --rm --entrypoint python -v discovery-self-run_accounts_data:/data:ro
 Back up with `pg_dump --schema=discovery` in place of the SQLite commands above. More settings, TLS and several hosts:
 [CATALOG_API.md](CATALOG_API.md#postgres-for-several-hosts).
 
+## How much traffic it takes
+
+Measured 2027-01-02 on a 4-core Linux machine running everything, the load generator included, with 43,000 products and
+the default settings. Each simulated shopper sends its next request as soon as the last is answered: 30% type-ahead,
+the rest searches with six filter counts, some filtered, misspelled or on page 2.
+
+| | Keyword search | Hybrid search |
+|---|---|---|
+| One search at a time, typical wait | 32 ms | 75 ms |
+| 8 at once: requests a second | about 83 | about 40 |
+| 8 at once: typical and slow (95%) wait | 110 and 170 ms | 250 and 400 ms |
+| 64 at once: requests a second | about 79 | about 41 |
+| 64 at once: typical wait | 0.8 s | 1.5 s |
+
+- A real shopper pauses. At one request every ten seconds each, 40 requests a second is about 400 shoppers at once;
+  leave at least half of it spare for busy moments.
+- No request failed at any level. Past the limit, searches wait longer.
+- **What runs out first.** With keyword search, the API: one process uses one core. With hybrid search, the whole
+  machine: OpenSearch takes about 1.7 cores, the embedder 1 and the API 0.8. More cores help hybrid search most.
+- **The hybrid figures are on the high side.** This test ran a smaller (int8) build of the same embedding model, not the
+  packaged container, which is likely slower per search.
+- Not measured: larger catalogues, loading products during searches, several accounts, Postgres.
+
+Measure your own machine and products with a test account's secret key:
+
+```bash
+DISCOVERY_API_KEY=dsk_... python3 scripts/load_test.py --queries queries.txt --facets category brand price
+```
+
 ## One process or two roles
 
 The package runs one API process with `DISCOVERY_ROLE=all` (the default), which serves every route. The same image can

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -127,6 +128,7 @@ def create_app() -> FastAPI:
         products.service = products.ProductSearchService(engine)
         products.suggest_engine = engine
         catalog.engine = engine
+        catalog.search_slots = threading.BoundedSemaphore(settings.search_concurrency)
         catalog.embedder = embedder if settings.features.hybrid else None
         search.service = OpenSearchSearchService(
             OpenSearchRetriever(client),

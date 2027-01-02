@@ -30,7 +30,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
@@ -116,6 +116,9 @@ REBUILD_POLL_SECONDS = 1.0  # how often a rebuild asks the cluster how far its c
 
 # Set by ``create_app``; None means the catalogue API is not configured.
 store: AccountStore | None = None
+# How many searches and suggestions this process works on at once; the rest wait their turn. Python runs one thread at
+# a time, and the more threads compete the more each search costs, so working on all of them lowers the throughput.
+search_slots = threading.BoundedSemaphore(8)  # replaced by create_app (DISCOVERY_SEARCH_CONCURRENCY)
 engine: SearchEngine | None = None  # set by create_app; None means the catalogue API is not configured
 signup_mode: str = "off"  # off, open or verified (see docs/CATALOG_API.md)
 signup_verifier: SignupIdentityVerifier | None = None
@@ -1449,17 +1452,18 @@ def suggest_catalog(
     completions, hidden = _completions(account, typed, body.limit, now)
     page = None
     if lookups_allowed(typed):
-        engine = _engine()
-        try:
-            if engine.index_exists(account.product_index):
-                types = _attribute_mapping(engine, account.product_index, ["category"]).types
-                category = types.get("category") == "keyword"
-                page = engine.suggest(
-                    account.product_index, typed, size=body.limit, locale=body.locale, hidden=hidden,
-                    category=category,
-                )
-        except EngineError as exc:
-            raise _unavailable(exc) from None
+        with search_slots:
+            engine = _engine()
+            try:
+                if engine.index_exists(account.product_index):
+                    types = _attribute_mapping(engine, account.product_index, ["category"]).types
+                    category = types.get("category") == "keyword"
+                    page = engine.suggest(
+                        account.product_index, typed, size=body.limit, locale=body.locale, hidden=hidden,
+                        category=category,
+                    )
+            except EngineError as exc:
+                raise _unavailable(exc) from None
     return suggestion_response(typed, body.limit, completions, page)
 
 
@@ -1518,11 +1522,12 @@ def run_search(
     (same filters, locale and paging), once. No model runs here: rewrites are proposed offline and approved by a person.
     """
     typed, limit = request.query, None
-    if interpret:
-        request, limit = _read_price_limit(account, request, engine or _engine())
-    response = _search_text(
-        account, request, merchandise=merchandise, rewrite=rewrite, engine=engine, correct=interpret, typed=typed
-    )
+    with search_slots if engine is None else nullcontext():  # a job never holds up a shopper
+        if interpret:
+            request, limit = _read_price_limit(account, request, engine or _engine())
+        response = _search_text(
+            account, request, merchandise=merchandise, rewrite=rewrite, engine=engine, correct=interpret, typed=typed
+        )
     return response if limit is None or response.error is not None else response.model_copy(update={"price_limit": limit})
 
 

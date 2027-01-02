@@ -395,7 +395,7 @@ def test_rules_mode_falls_back_to_the_results_when_the_recount_fails(cluster, ap
     def flaky(request: httpx.Request) -> httpx.Response:
         if searches(request):
             seen["searches"] += 1
-            if seen["searches"] > 2:  # the vote and the main search worked; the recount does not
+            if seen["searches"] == 3:  # the vote and the main search worked; the recount does not
                 return httpx.Response(500, json={"error": "boom"})
         return real(request)
 

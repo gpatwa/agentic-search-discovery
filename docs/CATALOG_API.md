@@ -28,6 +28,7 @@ covers keys and usage, product import, rules, synonyms, suggestions, proposals a
 | `DISCOVERY_QUERY_LOG_ENABLED` | `true` | Logs catalogue searches for search analytics (below) |
 | `DISCOVERY_QUERY_LOG_RETENTION_DAYS` | `90` | Log records older than this are deleted (1 to 365) |
 | `DISCOVERY_MCP_ENABLED` | `false` | Turns on the MCP tools for AI agents at `POST /v1/mcp` (below). While off, the route answers 404 |
+| `DISCOVERY_SEARCH_CONCURRENCY` | `8` | Searches and suggestions one API process works on at once (1 to 64); the rest wait their turn. More is slower: see [SELF_RUN.md](SELF_RUN.md), How much traffic it takes |
 | `DISCOVERY_REBUILD_WORKERS` | `1` | Background rebuild threads per API process (1 to 8) |
 | `DISCOVERY_REBUILD_LEASE_SECONDS` | `60` | How long a rebuild's hold on its account lasts without renewal (15 to 3600). A running rebuild renews it every third of this |
 | `DISCOVERY_ORPHAN_SWEEP_SECONDS` | `86400` | Control plane: how often each account is checked for unused dated indexes left by failed or interrupted rebuilds (`0` off, else at least 60). See Restarts below |
@@ -407,12 +408,13 @@ default 10) caps the values returned per text facet.
 - How it is counted: for a plain keyword search, in the same OpenSearch request (the filters on faceted keys move to
   `post_filter`, and each facet's aggregation applies the other keys' filters). They are filter clauses, which do not
   score, so the ranking is unchanged. When the top results are ranked here (hybrid search or merchandising rules), one
-  more request counts every match, and hybrid search also finds the nearest products without each filter, together in
-  one `_msearch` request (an OpenSearch account with limited rights needs `indices:data/read/msearch`).
+  more search counts every match, sent in one `_msearch` request with the texts of the products on the page. Hybrid
+  search also finds the nearest products without each filter, in another. So an OpenSearch account with limited rights
+  needs `indices:data/read/msearch`.
 - With hybrid search, choosing a value can find more than its count: with fewer products to choose from, more of them
   are among the 100 nearest.
-- If the counting request fails, the search still answers with `total_matches` and facets over the ranked results alone,
-  unless the page itself needs that request. The error type is logged.
+- If the count fails, the search still answers with `total_matches` and facets over the ranked results alone,
+  unless the page itself needs it. The error type is logged.
 - Each key's type comes from the index mapping, read once per account and refreshed after every load or rebuild.
 
 ### Numeric buckets (price sliders and ranges)

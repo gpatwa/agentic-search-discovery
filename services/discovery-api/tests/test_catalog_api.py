@@ -389,6 +389,28 @@ class FakeCluster:
 
     @classmethod
     def _search(cls, docs: dict[str, dict], body: dict) -> httpx.Response:
+        """The answer with only what the request asked each hit to carry."""
+        answer = cls._answer(docs, body).json()
+        for hit in answer.get("hits", {}).get("hits", []):
+            source = hit.pop("_source", {})
+            if body.get("stored_fields") == "_none_":
+                hit["fields"] = {"product_id": [hit.pop("_id")]}
+            elif "_source" not in body or body["_source"] is True:
+                hit["_source"] = source
+            elif body["_source"]:
+                hit["_source"] = cls._picked(source, body["_source"])
+        return httpx.Response(200, json=answer)
+
+    @staticmethod
+    def _picked(source: dict, fields: list[str]) -> dict:
+        kept = {key: value for key, value in source.items() if key in fields}
+        keys = {field.removeprefix("attributes.") for field in fields if field.startswith("attributes.")}
+        if keys and "attributes" not in fields:
+            kept["attributes"] = {key: value for key, value in source.get("attributes", {}).items() if key in keys}
+        return kept
+
+    @classmethod
+    def _answer(cls, docs: dict[str, dict], body: dict) -> httpx.Response:
         query = body.get("query", {})
         if is_spelling(body):
             return httpx.Response(200, json=_spelling(docs, body))
@@ -1049,3 +1071,51 @@ def test_disjunctive_facets_leave_the_results_and_total_unchanged(cluster, api, 
     counts = {k: {v["value"]: v["count"] for v in f["values"]} for k, f in faceted["facets"].items()}
     assert counts["category"] == {"Sofas": 1, "Beds": 1}  # the colour filter still applies; Tables are oak
     assert counts["color"] == {"grey": 2, "blue": 1}  # the category filter still applies; oak is a table
+
+
+def test_only_so_many_searches_are_worked_on_at_once(cluster, api, monkeypatch) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    api.put("/v1/catalog/products", headers=key, json={"products": [_product("P1", "grey sofa")]})
+    account = catalog.store.authenticate(key["X-API-Key"])
+    monkeypatch.setattr(catalog, "search_slots", threading.BoundedSemaphore(2))
+    lock, now, most = threading.Lock(), [0], [0]
+    original = catalog._search_text
+
+    def slow(*args, **kwargs):  # type: ignore[no-untyped-def]
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.02)
+        try:
+            return original(*args, **kwargs)
+        finally:
+            with lock:
+                now[0] -= 1
+
+    monkeypatch.setattr(catalog, "_search_text", slow)
+    answers: list[int] = []
+    request = catalog.ProductSearchRequest(query="sofa")
+    threads = [
+        threading.Thread(target=lambda: answers.append(catalog.run_search(account, request).total_matches))
+        for _ in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert answers == [1] * 8 and most == [2]
+
+
+def test_a_failed_search_gives_its_slot_back_and_a_job_takes_none(cluster, api, monkeypatch) -> None:
+    key = {"X-API-Key": _sign_up(api, "Acme")["api_key"]}
+    api.put("/v1/catalog/products", headers=key, json={"products": [_product("P1", "grey sofa")]})
+    monkeypatch.setattr(catalog, "search_slots", slots := threading.BoundedSemaphore(1))
+    cluster.fail = True
+    assert api.post("/v1/catalog/search", headers=key, json={"query": "sofa"}).status_code == 503
+    assert api.post("/v1/catalog/suggest", headers=key, json={"query": "sof"}).status_code == 503
+    cluster.fail = False
+    assert api.post("/v1/catalog/search", headers=key, json={"query": "sofa"}).json()["total_matches"] == 1
+    with slots:  # every slot taken: a background job, which brings its own engine, still runs
+        account = catalog.store.authenticate(key["X-API-Key"])
+        found = catalog.run_search(account, catalog.ProductSearchRequest(query="sofa"), engine=catalog.engine)
+        assert found.total_matches == 1

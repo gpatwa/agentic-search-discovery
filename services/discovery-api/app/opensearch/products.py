@@ -635,6 +635,20 @@ RRF_K = 60
 # the same cut-off experience search uses (app/routes/search.py).
 MIN_VECTOR_SCORE = 0.625
 _DISPLAY_FIELDS = ["title", "brand", "color", "bullets", "description", "locale", "attributes"]
+# The products ranked here are far more than a page shows, and reading their texts costs more than finding them. So
+# they are fetched with what ranking needs: for rules the fields a boost can match, otherwise the ID alone, from the
+# column store. The page's own products are read in full at the end.
+_RULE_FIELDS = ["brand", "color", "locale", "attributes"]
+_ID_ONLY: dict[str, object] = {"stored_fields": "_none_", "docvalue_fields": ["product_id"]}
+
+
+def _returned(source: Sequence[str] | None) -> dict[str, object]:
+    """What each hit carries: the ``source`` fields, or with None its ID alone (see ``_product_id``)."""
+    return dict(_ID_ONLY) if source is None else {"_source": list(source)}
+
+
+def _product_id(hit: Mapping[str, Any]) -> str:
+    return str(hit["_id"] if "_id" in hit else hit["fields"]["product_id"][0])
 
 
 def _snippet(source: dict[str, object]) -> str:
@@ -646,7 +660,7 @@ def _hit(hit: dict[str, Any], score: float) -> ProductHit:
     source = hit.get("_source", {})
     attributes = source.get("attributes")
     return ProductHit(
-        product_id=str(hit["_id"]),
+        product_id=_product_id(hit),
         title=str(source.get("title", "")),
         brand=str(source.get("brand", "")),
         color=str(source.get("color", "")),
@@ -1179,7 +1193,7 @@ def _lexical_body(
     post_filter_keys: Sequence[str] = (),
     searchable: Sequence[str] = (),
     boosts: Sequence[Mapping[str, object]] = (),
-    source: Sequence[str],
+    source: Sequence[str] | None,
 ) -> dict[str, object]:
     """The keyword search request for one word ``rule`` (see ``_lexical``)."""
     filters = filters or {}
@@ -1189,7 +1203,7 @@ def _lexical_body(
         "from": offset,
         "size": size,
         "track_total_hits": True,
-        "_source": list(source),
+        **_returned(source),
         "query": _filtered(_keyword_query(texts, _search_fields(searchable), rule, boosts), locale, query_filters),
         "sort": ["_score", {"product_id": "asc"}],
     }
@@ -1223,7 +1237,7 @@ def _lexical(
     match: str | None = None,
     searchable: Sequence[str] = (),
     boosts: Sequence[Mapping[str, object]] = (),
-    source: Sequence[str] = tuple(_DISPLAY_FIELDS),
+    source: Sequence[str] | None = tuple(_DISPLAY_FIELDS),
 ) -> tuple[int, list[dict[str, Any]], str, dict[str, Any]]:
     """Most words must match; any word counts when that finds too few products. Returns total, hits, match.
 
@@ -1358,7 +1372,7 @@ def search_page(
 
     matches, top, match, _ = _lexical(
         client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters,
-        match=match, searchable=searchable, boosts=boosts,
+        match=match, searchable=searchable, boosts=boosts, source=_RULE_FIELDS,
     )
     ranked = rerank([_hit(hit, float(hit.get("_score") or 0.0)) for hit in top])
     total, page_hits, counted = _with_the_rest(
@@ -1390,18 +1404,25 @@ def _with_the_rest(
     """The total, page and facets of a search whose first products, ``ranked``, were ordered here. The other products
     the ``keyword`` query matches follow them in keyword order, so nothing a shopper can reach is left uncounted.
 
+    ``ranked`` need not carry texts: the ones on the page are read here, beside the counting request.
+
     One request answers all three. It matches every keyword match and the products only ``ranked`` or ``also`` has
     (found by their vectors, or pinned), without the ``hidden`` ones; its hits leave out ``ranked``. Facet filters are
     applied after the aggregations, as in a plain keyword search. ``more`` says there are keyword matches past the
     ones that were ranked; without them, or facets, no request is needed. ``score`` gives a following product's score
     from its place after ``ranked`` (from 1) and its keyword score.
 
-    The ranked products are known by then, so when the engine fails this request and the page does not need it, the
-    search still answers, counting ``ranked`` alone; only the error's type is logged.
+    The ranked products are known by then, so when only this request fails and the page does not need it, the search
+    still answers, counting ``ranked`` alone; only the error's type is logged.
     """
-    page = tuple(ranked[offset : offset + page_size])
+    page = ranked[offset : offset + page_size]
+
+    def in_full(found: Mapping[str, ProductHit]) -> tuple[ProductHit, ...]:  # one deleted meanwhile is left out
+        return tuple(replace(found[h.product_id], score=h.score) for h in page if h.product_id in found)
+
+    page_ids = [hit.product_id for hit in page]
     if not kinds and not more:
-        return len(ranked), page, {}
+        return len(ranked), in_full(fetch_products(client, index, page_ids)), {}
     kinds = kinds or {}
     disjunctive = disjunctive_keys(kinds, filters)
     filters = filters or {}
@@ -1419,8 +1440,8 @@ def _with_the_rest(
     missing = page_size - len(page) if more else 0
     first = max(0, offset - len(ranked))
 
-    def run(aggs: Mapping[str, object], count: int) -> dict[str, Any]:
-        return client.search(index, {
+    def body(aggs: Mapping[str, object], count: int) -> dict[str, object]:
+        return {
             "from": first if count else 0, "size": count, "track_total_hits": True, "_source": _DISPLAY_FIELDS,
             "query": query,
             "post_filter": {"bool": {
@@ -1429,22 +1450,36 @@ def _with_the_rest(
             }},
             "sort": ["_score", {"product_id": "asc"}],
             **({"aggs": dict(aggs)} if aggs else {}),
-        })
+        }
 
     specs = numeric_bucket_specs(kinds, buckets)
     try:
         aggs = facet_aggregations(kinds, size, filters)
         if specs:
-            bounds = interval_bounds(lambda stats: run(stats, 0).get("aggregations") or {}, specs, kinds, filters)
+            bounds = interval_bounds(
+                lambda stats: client.search(index, body(stats, 0)).get("aggregations") or {}, specs, kinds, filters
+            )
             aggs.update(bucket_aggregations(specs, bounds, kinds, filters))
-        response = run(aggs, missing)
+        response, *read = client.search_many(
+            index, [body(aggs, missing), *([_products_body(page_ids)] if page_ids else [])]
+        )
+        if isinstance(response, EngineError):
+            raise response
     except BucketLimitExceeded:
         raise
     except EngineError as exc:
         if missing:
             raise
         logger.warning("counting every match failed, counting the ranked results instead: %s", type(exc).__name__)
-        return len(ranked), page, with_buckets_from_hits(facets_from_hits(ranked, kinds, size), ranked, specs)
+        known = fetch_products(client, index, shown if kinds else page_ids)
+        counted = [known[pid] for pid in shown if pid in known]
+        return len(ranked), in_full(known), with_buckets_from_hits(
+            facets_from_hits(counted, kinds, size), counted, specs
+        )
+    for answer in read:
+        if isinstance(answer, EngineError):
+            raise answer
+    top = in_full(_by_id(read[0])) if read else ()
     found = response.get("aggregations") or {}
     rest = tuple(
         _hit(hit, score(first + place, float(hit.get("_score") or 0.0)))
@@ -1452,7 +1487,7 @@ def _with_the_rest(
     )
     facets = facets_from_aggregations(found, kinds, size)
     return (
-        len(ranked) + _total(response), page + rest,
+        len(ranked) + _total(response), top + rest,
         with_buckets_from_aggregations(facets, specs, found) if specs else facets,
     )
 
@@ -1468,13 +1503,22 @@ def fetch_products(
     locale or failing the attribute filters, are left out."""
     if not product_ids:
         return {}
-    body = {
+    return _by_id(client.search(index, _products_body(product_ids, locale, filters)))
+
+
+def _products_body(
+    product_ids: Sequence[str], locale: str | None = None, filters: Mapping[str, object] | None = None
+) -> dict[str, object]:
+    return {
         "size": len(product_ids),
         "_source": _DISPLAY_FIELDS,
         "query": _filtered({"ids": {"values": list(product_ids)}}, locale, filters),
     }
-    hits = client.search(index, body).get("hits", {}).get("hits", [])
-    return {str(hit["_id"]): _hit(hit, 0.0) for hit in hits}
+
+
+def _by_id(response: Mapping[str, Any]) -> dict[str, ProductHit]:
+    hits = [_hit(hit, 0.0) for hit in response.get("hits", {}).get("hits", [])]
+    return {hit.product_id: hit for hit in hits}
 
 
 _SUGGEST_AGG_ORDER = [{"_count": "desc"}, {"_key": "asc"}]
@@ -1616,9 +1660,11 @@ def hybrid_search_page(
         client, text, locale=locale, index=index, variants=variants, searchable=searchable
     )
 
-    def nearest(only: Mapping[str, object] | None, source: object) -> dict[str, object]:
+    needed = None if rerank is None else _RULE_FIELDS
+
+    def nearest(only: Mapping[str, object] | None, source: Sequence[str] | None) -> dict[str, object]:
         return {
-            "size": HYBRID_DEPTH, "_source": source,
+            "size": HYBRID_DEPTH, **_returned(source),
             "query": vector_query(vector, HYBRID_DEPTH, profile=profile, locale=locale, filters=only),
         }
 
@@ -1628,14 +1674,14 @@ def hybrid_search_page(
 
     matches, lexical, match, _ = _lexical(
         client, text, offset=0, size=HYBRID_DEPTH, locale=locale, index=index, variants=variants, filters=filters,
-        match=rule, searchable=searchable, boosts=boosts,
+        match=rule, searchable=searchable, boosts=boosts, source=needed,
     )
-    dense = close(client.search(index, nearest(filters, _DISPLAY_FIELDS)))
+    dense = close(client.search(index, nearest(filters, needed)))
     scores: dict[str, float] = {}
     sources: dict[str, dict[str, Any]] = {}
     for weight, hits in ((1.0, lexical), (vector_weight, dense)):
         for rank, hit in enumerate(hits, start=1):
-            product_id = str(hit["_id"])
+            product_id = _product_id(hit)
             scores[product_id] = scores.get(product_id, 0.0) + weight / (RRF_K + rank)
             sources.setdefault(product_id, hit)
     fused = sorted(scores, key=lambda product_id: (-scores[product_id], product_id))
@@ -1649,14 +1695,14 @@ def hybrid_search_page(
     answers: Sequence[dict[str, Any] | EngineError] = ()
     if keys:
         try:
-            answers = client.search_many(index, [nearest(_without(filters, key), False) for key in keys])
+            answers = client.search_many(index, [nearest(_without(filters, key), None) for key in keys])
         except EngineError as exc:
             answers = [exc]
     for found in answers:
         if isinstance(found, EngineError):
             logger.warning("vector search for a filter's counts failed, leaving it out: %s", type(found).__name__)
         else:
-            also.update(str(hit["_id"]) for hit in close(found))
+            also.update(_product_id(hit) for hit in close(found))
 
     total, page_hits, counted = _with_the_rest(
         client, index, ranked, _keyword_query(_texts(text, variants), _search_fields(searchable), match, boosts),
